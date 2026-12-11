@@ -189,3 +189,134 @@ fun AddEditRecurringSheetContent(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ConfirmRecurringSheetContent(
+    uiState: com.example.ui.ExpenseUiState,
+    recurring: RecurringEntity,
+    monthName: String,
+    onConfirmDone: (actualAmount: Double, paymentMode: String, dateYmd: String) -> Unit,
+    onNotYet: () -> Unit,
+    onSkipMonth: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    val cat = uiState.categoryInfo(recurring.category)
+    val accountOptions = uiState.accountOptions()
+    val defaultPm = remember(uiState.prefs.lastPaymentMode, accountOptions) {
+        val last = uiState.prefs.lastPaymentMode
+        if (accountOptions.any { it.key == last }) last
+        else accountOptions.firstOrNull()?.key ?: ""
+    }
+
+    var amountText by remember(recurring.id) { mutableStateOf(recurring.amount.toString()) }
+    var selectedPm by remember(recurring.id) { mutableStateOf(defaultPm) }
+    var dateYmd by remember(recurring.id) { mutableStateOf(com.example.domain.MoneyUtils.todayYmd()) }
+    var err by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Did you pay ${recurring.name}?",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "${cat.emoji} ${recurring.category} · Due day ${recurring.dayOfMonth} ($monthName). Confirm to log it into your expenses.",
+            style = MaterialTheme.typography.bodySmall,
+            color = mc.mutedText
+        )
+
+        MoneyTextField(
+            value = amountText,
+            onValueChange = { amountText = it; err = "" },
+            label = "Amount paid (${uiState.currency})",
+            placeholder = recurring.amount.toString(),
+            keyboardType = KeyboardType.Decimal,
+            modifier = Modifier.testTag("confirm_recurring_amount_input")
+        )
+
+        if (accountOptions.isNotEmpty()) {
+            Text(
+                text = "Paid from",
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                accountOptions.forEach { opt ->
+                    PillChip(
+                        label = if (opt.isCard) "💳 ${opt.label}" else opt.label,
+                        selected = selectedPm == opt.key,
+                        onClick = { selectedPm = opt.key }
+                    )
+                }
+            }
+        }
+
+        com.example.ui.components.DatePickerField(
+            label = "Payment date",
+            dateYmd = dateYmd,
+            onDateSelected = { dateYmd = it }
+        )
+
+        if (err.isNotEmpty()) {
+            Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+        }
+
+        PrimaryActionButton(
+            text = "Yes, Mark Done & Log",
+            onClick = {
+                val parsed = amountText.toDoubleOrNull()
+                if (parsed == null || parsed <= 0.0) {
+                    err = "Enter a valid amount."
+                } else {
+                    onConfirmDone(parsed, selectedPm, dateYmd)
+                    onDismiss()
+                }
+            },
+            modifier = Modifier.testTag("confirm_recurring_yes_btn")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            androidx.compose.material3.OutlinedButton(
+                onClick = {
+                    onNotYet()
+                    onDismiss()
+                },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 46.dp)
+                    .testTag("confirm_recurring_not_yet_btn")
+            ) {
+                Text("Not yet", fontWeight = FontWeight.SemiBold)
+            }
+            androidx.compose.material3.OutlinedButton(
+                onClick = {
+                    onSkipMonth()
+                    onDismiss()
+                },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 46.dp)
+                    .testTag("confirm_recurring_skip_btn")
+            ) {
+                Text("Skip month", fontWeight = FontWeight.SemiBold, color = mc.mutedText)
+            }
+        }
+    }
+}

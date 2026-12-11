@@ -59,7 +59,7 @@
             </intent-filter>
         </service>
 
-        <!-- Rebind listener and refresh Home screen widget after device reboot -->
+        <!-- Rebind listener, reschedule reminders, and refresh Home screen widget after device reboot -->
         <receiver
             android:name=".domain.BootReceiver"
             android:exported="true">
@@ -68,6 +68,16 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Daily Background Recurring Bill Reminder Alarm Receiver -->
+        <receiver
+            android:name=".domain.RecurringReminderReceiver"
+            android:exported="false" />
+
+        <!-- Background Handler for Notification Mark Done / Not Yet / Skip Actions -->
+        <receiver
+            android:name=".domain.RecurringActionReceiver"
+            android:exported="false" />
 
         <!-- Home Screen Widget: Today's Spending + Quick Add -->
         <receiver

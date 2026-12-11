@@ -35,7 +35,11 @@ data class AppPreferences(
     val lastDriveSyncAt: Long = 0L,
     val autoSmsDetect: Boolean = true,
     val autoNotifDetect: Boolean = true,
-    val autoDetectedCount: Int = 0
+    val autoDetectedCount: Int = 0,
+    val recurringRemindersEnabled: Boolean = true,
+    val recurringReminderHour: Int = 9,
+    val skippedRecurringKeys: Set<String> = emptySet(),   // "<recId>:<ym>"
+    val notifiedRecurringKeys: Set<String> = emptySet()   // "<recId>:<yyyy-MM-dd>"
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -58,7 +62,14 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_SMS_DETECT = booleanPreferencesKey("auto_sms_detect")
         val AUTO_NOTIF_DETECT = booleanPreferencesKey("auto_notif_detect")
         val AUTO_DETECTED_COUNT = intPreferencesKey("auto_detected_count")
+        val RECURRING_REMINDERS_ENABLED = booleanPreferencesKey("recurring_reminders_enabled")
+        val RECURRING_REMINDER_HOUR = intPreferencesKey("recurring_reminder_hour")
+        val SKIPPED_RECURRING_CSV = stringPreferencesKey("skipped_recurring_csv")
+        val NOTIFIED_RECURRING_CSV = stringPreferencesKey("notified_recurring_csv")
     }
+
+    private fun parseCsvSet(raw: String?): Set<String> =
+        raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
         val savedRepo = prefs[Keys.GITHUB_REPO]?.trim().orEmpty()
@@ -80,7 +91,11 @@ class PreferencesRepository(private val context: Context) {
             lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L,
             autoSmsDetect = prefs[Keys.AUTO_SMS_DETECT] ?: true,
             autoNotifDetect = prefs[Keys.AUTO_NOTIF_DETECT] ?: true,
-            autoDetectedCount = prefs[Keys.AUTO_DETECTED_COUNT] ?: 0
+            autoDetectedCount = prefs[Keys.AUTO_DETECTED_COUNT] ?: 0,
+            recurringRemindersEnabled = prefs[Keys.RECURRING_REMINDERS_ENABLED] ?: true,
+            recurringReminderHour = (prefs[Keys.RECURRING_REMINDER_HOUR] ?: 9).coerceIn(6, 22),
+            skippedRecurringKeys = parseCsvSet(prefs[Keys.SKIPPED_RECURRING_CSV]),
+            notifiedRecurringKeys = parseCsvSet(prefs[Keys.NOTIFIED_RECURRING_CSV])
         )
     }
 
@@ -151,6 +166,39 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit {
             val cur = it[Keys.AUTO_DETECTED_COUNT] ?: 0
             it[Keys.AUTO_DETECTED_COUNT] = cur + by
+        }
+    }
+
+    suspend fun setRecurringRemindersEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.RECURRING_REMINDERS_ENABLED] = enabled }
+    }
+
+    suspend fun setRecurringReminderHour(hour: Int) {
+        context.settingsDataStore.edit { it[Keys.RECURRING_REMINDER_HOUR] = hour.coerceIn(6, 22) }
+    }
+
+    suspend fun markRecurringSkipped(recId: Long, ym: Int) {
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.SKIPPED_RECURRING_CSV]).toMutableSet()
+            set.add("$recId:$ym")
+            // Keep bounded size by trimming very old entries
+            it[Keys.SKIPPED_RECURRING_CSV] = set.toList().takeLast(200).joinToString(",")
+        }
+    }
+
+    suspend fun clearRecurringSkipped(recId: Long, ym: Int) {
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.SKIPPED_RECURRING_CSV]).toMutableSet()
+            set.remove("$recId:$ym")
+            it[Keys.SKIPPED_RECURRING_CSV] = set.joinToString(",")
+        }
+    }
+
+    suspend fun markRecurringNotified(recId: Long, dateYmd: String) {
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.NOTIFIED_RECURRING_CSV]).toMutableSet()
+            set.add("$recId:$dateYmd")
+            it[Keys.NOTIFIED_RECURRING_CSV] = set.toList().takeLast(120).joinToString(",")
         }
     }
 

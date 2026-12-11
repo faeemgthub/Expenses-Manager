@@ -528,6 +528,8 @@ fun RecurringTransactionsCard(
     monthName: String,
     onAddRecurring: () -> Unit,
     onEditRecurring: (RecurringEntity) -> Unit,
+    onConfirmRecurring: (RecurringEntity) -> Unit,
+    onUnskipRecurring: (Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -681,6 +683,59 @@ fun RecurringTransactionsCard(
                 }
             }
         } else {
+            // Pending Confirmation Alert Banner if any recurring bills are due today or overdue
+            if (summary.pendingCount > 0) {
+                val firstPending = summary.items.firstOrNull { it.isPendingConfirmation }
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = mc.warning.copy(alpha = if (mc.isDark) 0.16f else 0.12f),
+                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = "Pending recurring confirmation",
+                            tint = mc.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (summary.pendingCount == 1) "1 recurring bill due — confirm if done"
+                            else "${summary.pendingCount} recurring bills due — confirm if done",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (firstPending != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onConfirmRecurring(firstPending.entity) }
+                                    .testTag("banner_confirm_recurring_btn"),
+                                shape = CircleShape,
+                                color = mc.warning
+                            ) {
+                                Text(
+                                    text = "Confirm",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1F160E),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Posted vs Upcoming Progress Bar
             Spacer(modifier = Modifier.height(12.dp))
             val postedFraction = if (summary.totalRecurring > 0.0) {
@@ -693,14 +748,14 @@ fun RecurringTransactionsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Posted ${MoneyUtils.displayMoney(summary.postedAmount, uiState.currency, uiState.hideBalances, compact = true)}",
+                    text = "Done ${MoneyUtils.displayMoney(summary.postedAmount, uiState.currency, uiState.hideBalances, compact = true)}",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = mc.income
                 )
                 Text(
-                    text = if (summary.upcomingAmount > 0.0) "Upcoming ${MoneyUtils.displayMoney(summary.upcomingAmount, uiState.currency, uiState.hideBalances, compact = true)}"
-                    else "All posted for $monthName",
+                    text = if (summary.upcomingAmount > 0.0) "Remaining ${MoneyUtils.displayMoney(summary.upcomingAmount, uiState.currency, uiState.hideBalances, compact = true)}"
+                    else "All settled for $monthName",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (summary.upcomingAmount > 0.0) mc.warning else mc.income
@@ -729,6 +784,8 @@ fun RecurringTransactionsCard(
                     uiState = uiState,
                     isArmed = armedDeleteId == item.entity.id,
                     onClick = { onEditRecurring(item.entity) },
+                    onConfirmClick = { onConfirmRecurring(item.entity) },
+                    onUnskipClick = { onUnskipRecurring(item.entity.id) },
                     onDeleteClick = {
                         if (armedDeleteId == item.entity.id) {
                             armedDeleteId = null
@@ -794,6 +851,8 @@ private fun RecurringItemRow(
     uiState: ExpenseUiState,
     isArmed: Boolean,
     onClick: () -> Unit,
+    onConfirmClick: () -> Unit,
+    onUnskipClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -821,7 +880,7 @@ private fun RecurringItemRow(
             Text(text = cat.emoji, fontSize = 18.sp)
         }
 
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = r.name,
                 style = MaterialTheme.typography.bodyMedium,
@@ -842,7 +901,8 @@ private fun RecurringItemRow(
                 )
                 val statusColor = when {
                     item.isPostedForMonth -> mc.income
-                    item.isDueSoon -> mc.danger
+                    item.isSkippedForMonth -> mc.mutedText
+                    item.isPendingConfirmation || item.isDueSoon -> mc.danger
                     else -> mc.warning
                 }
                 Surface(
@@ -873,12 +933,55 @@ private fun RecurringItemRow(
             }
         }
 
-        Text(
-            text = MoneyUtils.displayMoney(r.amount, uiState.currency, uiState.hideBalances),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = MoneyUtils.displayMoney(r.amount, uiState.currency, uiState.hideBalances),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (item.isSkippedForMonth) mc.mutedText else MaterialTheme.colorScheme.onSurface
+            )
+            when {
+                item.isSkippedForMonth -> {
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onUnskipClick)
+                            .testTag("unskip_recurring_${r.id}"),
+                        shape = CircleShape,
+                        color = mc.surfacePill
+                    ) {
+                        Text(
+                            text = "Undo skip",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                !item.isPostedForMonth -> {
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onConfirmClick)
+                            .testTag("confirm_recurring_done_${r.id}"),
+                        shape = CircleShape,
+                        color = (if (item.isPendingConfirmation) mc.income else MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (item.isPendingConfirmation) "✓ Confirm" else "✓ Done",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (item.isPendingConfirmation) mc.income else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
 
         TextButton(
             onClick = onDeleteClick,

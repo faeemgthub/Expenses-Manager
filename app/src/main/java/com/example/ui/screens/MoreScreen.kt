@@ -99,6 +99,9 @@ fun MoreScreen(
     onOpenBatteryOptimizationSettings: () -> Unit,
     onOpenAppBatteryDetails: () -> Unit,
     onAddHomeWidget: () -> Unit,
+    onSetRecurringRemindersEnabled: (Boolean) -> Unit,
+    onSetRecurringReminderHour: (Int) -> Unit,
+    onTestRecurringReminder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -950,6 +953,68 @@ fun MoreScreen(
                     modifier = Modifier.testTag("add_recurring_button")
                 ) {
                     Text("+ Add recurring", fontWeight = FontWeight.SemiBold)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Due-date confirmation reminders",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Notifies you on each due date with Mark Done / Not Yet buttons",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    Switch(
+                        checked = uiState.prefs.recurringRemindersEnabled,
+                        onCheckedChange = onSetRecurringRemindersEnabled,
+                        modifier = Modifier.testTag("recurring_reminders_switch")
+                    )
+                }
+
+                if (uiState.prefs.recurringRemindersEnabled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Reminder time",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.mutedText
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(8 to "8 AM", 9 to "9 AM", 10 to "10 AM", 18 to "6 PM", 20 to "8 PM").forEach { (hr, lbl) ->
+                            PillChip(
+                                label = lbl,
+                                selected = uiState.prefs.recurringReminderHour == hr,
+                                onClick = { onSetRecurringReminderHour(hr) },
+                                modifier = Modifier.testTag("reminder_hour_$hr")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onTestRecurringReminder,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("test_recurring_reminder_btn")
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Send reminder notification now", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

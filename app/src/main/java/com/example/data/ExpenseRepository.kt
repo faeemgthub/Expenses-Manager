@@ -38,43 +38,6 @@ class ExpenseRepository(
                 )
             )
         }
-        processRecurringEntries()
-    }
-
-    private suspend fun processRecurringEntries() {
-        val now = Calendar.getInstance()
-        val curYm = now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
-        val recs = dao.getAllRecurring()
-        var seq = 0L
-        for (r in recs) {
-            val from = if (r.lastPostedYearMonth == null) curYm else r.lastPostedYearMonth + 1
-            var latestPosted = r.lastPostedYearMonth
-            for (ym in from..curYm) {
-                val cal = MoneyUtils.clampDate(ym / 12, ym % 12, r.dayOfMonth)
-                if (!cal.after(now)) {
-                    val dt = MoneyUtils.formatYmd(
-                        cal.get(Calendar.YEAR),
-                        cal.get(Calendar.MONTH),
-                        cal.get(Calendar.DAY_OF_MONTH)
-                    )
-                    dao.upsertTransaction(
-                        TransactionEntity(
-                            id = System.currentTimeMillis() + (seq++),
-                            amount = r.amount,
-                            category = r.category,
-                            isIncome = false,
-                            note = r.name,
-                            tags = "recurring",
-                            date = dt
-                        )
-                    )
-                    latestPosted = ym
-                }
-            }
-            if (latestPosted != r.lastPostedYearMonth) {
-                dao.upsertRecurring(r.copy(lastPostedYearMonth = latestPosted))
-            }
-        }
     }
 
     suspend fun adjustAccountOrCard(paymentKey: String, delta: Double) {
@@ -376,7 +339,9 @@ class ExpenseRepository(
         dayOfMonth: Int
     ) = withContext(Dispatchers.IO) {
         val now = Calendar.getInstance()
-        val lastYm = existing?.lastPostedYearMonth ?: if (dayOfMonth <= now.get(Calendar.DAY_OF_MONTH)) {
+        // Only mark already posted if dayOfMonth strictly passed earlier in the month;
+        // if due today or later, leave pending so user receives reminder & confirmation.
+        val lastYm = existing?.lastPostedYearMonth ?: if (dayOfMonth < now.get(Calendar.DAY_OF_MONTH)) {
             now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
         } else null
         dao.upsertRecurring(
@@ -389,6 +354,42 @@ class ExpenseRepository(
                 lastPostedYearMonth = lastYm
             )
         )
+    }
+
+    /** Logs a recurring entry once the user confirms it was done/paid, deducting from chosen paymentMode if set. */
+    suspend fun confirmRecurringDone(
+        rec: RecurringEntity,
+        year: Int,
+        monthZeroBased: Int,
+        actualAmount: Double = rec.amount,
+        paymentMode: String = "",
+        dateYmd: String = MoneyUtils.todayYmd()
+    ): TransactionEntity = withContext(Dispatchers.IO) {
+        val ym = year * 12 + monthZeroBased
+        val tx = TransactionEntity(
+            id = System.currentTimeMillis(),
+            amount = MoneyUtils.round2(actualAmount.coerceAtLeast(0.01)),
+            category = rec.category,
+            isIncome = false,
+            note = rec.name,
+            tags = "recurring",
+            date = dateYmd,
+            paymentMode = paymentMode
+        )
+        dao.upsertTransaction(tx)
+        applyTxBalanceEffect(tx, 1)
+        val updatedLastYm = max(rec.lastPostedYearMonth ?: -1, ym)
+        dao.upsertRecurring(rec.copy(lastPostedYearMonth = updatedLastYm))
+        prefs.clearRecurringSkipped(rec.id, ym)
+        tx
+    }
+
+    suspend fun skipRecurringForMonth(recId: Long, year: Int, monthZeroBased: Int) = withContext(Dispatchers.IO) {
+        prefs.markRecurringSkipped(recId, year * 12 + monthZeroBased)
+    }
+
+    suspend fun unskipRecurringForMonth(recId: Long, year: Int, monthZeroBased: Int) = withContext(Dispatchers.IO) {
+        prefs.clearRecurringSkipped(recId, year * 12 + monthZeroBased)
     }
 
     suspend fun deleteRecurring(id: Long) = withContext(Dispatchers.IO) {
@@ -408,6 +409,8 @@ class ExpenseRepository(
     suspend fun setAutoSmsDetect(enabled: Boolean) = prefs.setAutoSmsDetect(enabled)
     suspend fun setAutoNotifDetect(enabled: Boolean) = prefs.setAutoNotifDetect(enabled)
     suspend fun incrementAutoDetectedCount(by: Int = 1) = prefs.incrementAutoDetectedCount(by)
+    suspend fun setRecurringRemindersEnabled(enabled: Boolean) = prefs.setRecurringRemindersEnabled(enabled)
+    suspend fun setRecurringReminderHour(hour: Int) = prefs.setRecurringReminderHour(hour)
     suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
     suspend fun markBackupNow() = prefs.markBackupNow()
 

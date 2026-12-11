@@ -10,6 +10,7 @@ import com.example.domain.AppUpdateInfo
 import com.example.domain.AppUpdateManager
 import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.MoneyUtils
+import com.example.domain.RecurringReminderManager
 import com.example.domain.SecurityUtils
 import com.example.domain.TransactionAutoProcessor
 import com.example.domain.UpdateCheckResult
@@ -19,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import kotlin.math.min
 
 enum class MainTab(val title: String) {
     SPEND("Home"),
@@ -49,6 +51,8 @@ enum class TxTypeFilter(val label: String) {
 data class RecurringItemStatus(
     val entity: RecurringEntity,
     val isPostedForMonth: Boolean,
+    val isSkippedForMonth: Boolean,
+    val isPendingConfirmation: Boolean,
     val dueLabel: String,
     val isDueSoon: Boolean
 )
@@ -57,6 +61,8 @@ data class RecurringMonthSummary(
     val items: List<RecurringItemStatus>,
     val totalRecurring: Double,
     val postedCount: Int,
+    val pendingCount: Int,
+    val skippedCount: Int,
     val postedAmount: Double,
     val upcomingAmount: Double,
     val nonRecurringSpent: Double,
@@ -249,8 +255,12 @@ data class ExpenseUiState(
     fun recurringMonthSummary(year: Int = viewYear, month: Int = viewMonth): RecurringMonthSummary {
         val monthItems = transactionsForMonth(year, month)
         val viewYm = year * 12 + month
-        val (curY, curM) = MoneyUtils.currentYearMonth()
+        val now = Calendar.getInstance()
+        val curY = now.get(Calendar.YEAR)
+        val curM = now.get(Calendar.MONTH)
         val curYm = curY * 12 + curM
+        val todayDay = now.get(Calendar.DAY_OF_MONTH)
+        val maxDayInView = MoneyUtils.daysInMonth(year, month)
 
         fun hasRecurringTag(tx: TransactionEntity): Boolean =
             tx.tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("recurring", ignoreCase = true) }
@@ -262,25 +272,36 @@ data class ExpenseUiState(
         val statuses = recurring.sortedBy { it.dayOfMonth }.map { r ->
             val matchedTx = postedRecurringTxs.any { it.note.equals(r.name, ignoreCase = true) }
             val postedForMonth = matchedTx || (viewYm <= curYm && (r.lastPostedYearMonth ?: -1) >= viewYm)
+            val skippedForMonth = !postedForMonth && ("${r.id}:$viewYm" in prefs.skippedRecurringKeys)
+            val clampedDue = min(r.dayOfMonth.coerceAtLeast(1), maxDayInView)
+            val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
+            val pendingConfirmation = isDueOrOverdueNow && !postedForMonth && !skippedForMonth
+
             val (dueLabel, dueSoon) = when {
-                postedForMonth -> "Posted" to false
+                postedForMonth -> "Done" to false
+                skippedForMonth -> "Skipped" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Confirm?" else "Due day $clampedDue · Confirm?") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(r.dayOfMonth)
                     info.label to (info.daysUntil <= 3)
                 }
-                viewYm > curYm -> "Day ${r.dayOfMonth}" to false
                 else -> "Day ${r.dayOfMonth}" to false
             }
             RecurringItemStatus(
                 entity = r,
                 isPostedForMonth = postedForMonth,
+                isSkippedForMonth = skippedForMonth,
+                isPendingConfirmation = pendingConfirmation,
                 dueLabel = dueLabel,
                 isDueSoon = dueSoon
             )
         }
 
-        val totalRecurring = recurring.sumOf { it.amount }
+        val activeStatuses = statuses.filter { !it.isSkippedForMonth }
+        val totalRecurring = activeStatuses.sumOf { it.entity.amount }
         val postedCount = statuses.count { it.isPostedForMonth }
+        val pendingCount = statuses.count { it.isPendingConfirmation }
+        val skippedCount = statuses.count { it.isSkippedForMonth }
         val postedAmount = statuses.filter { it.isPostedForMonth }.sumOf { it.entity.amount }
         val upcomingAmount = (totalRecurring - postedAmount).coerceAtLeast(0.0)
         val liquidInHand = accounts.sumOf { it.balance }
@@ -315,9 +336,9 @@ data class ExpenseUiState(
             }
         }
 
-        val totalDays = MoneyUtils.daysInMonth(year, month)
+        val totalDays = maxDayInView
         val remainingDays = if (viewYm == curYm) {
-            (totalDays - Calendar.getInstance().get(Calendar.DAY_OF_MONTH) + 1).coerceAtLeast(1)
+            (totalDays - todayDay + 1).coerceAtLeast(1)
         } else {
             totalDays
         }
@@ -326,6 +347,8 @@ data class ExpenseUiState(
             items = statuses,
             totalRecurring = totalRecurring,
             postedCount = postedCount,
+            pendingCount = pendingCount,
+            skippedCount = skippedCount,
             postedAmount = postedAmount,
             upcomingAmount = upcomingAmount,
             nonRecurringSpent = nonRecurringSpent,
@@ -523,6 +546,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             }
             _isInitialized.value = true
             TodaySpendWidgetProvider.updateAllWidgets(getApplication())
+            if (prefs.recurringRemindersEnabled) {
+                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
+            }
         }
         startAutoDriveSyncObserver()
         startWidgetRefreshObserver()
@@ -871,21 +898,107 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     // Recurring
     fun addRecurring(name: String, amount: Double, category: String, dayOfMonth: Int) {
-        viewModelScope.launch {
-            repo.addRecurring(name, amount, category, dayOfMonth)
-            showToast("Will post automatically each month")
-        }
+        saveRecurring(null, name, amount, category, dayOfMonth)
     }
 
     fun saveRecurring(existing: RecurringEntity?, name: String, amount: Double, category: String, dayOfMonth: Int) {
         viewModelScope.launch {
             repo.saveRecurring(existing, name, amount, category, dayOfMonth)
-            showToast(if (existing == null) "Recurring entry added" else "Recurring entry updated")
+            val prefs = prefsRepo.getSnapshot()
+            if (prefs.recurringRemindersEnabled) {
+                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
+            }
+            showToast(if (existing == null) "Reminder set for day $dayOfMonth each month" else "Recurring entry updated")
+        }
+    }
+
+    fun confirmRecurringDone(
+        rec: RecurringEntity,
+        actualAmount: Double = rec.amount,
+        paymentMode: String = "",
+        dateYmd: String = MoneyUtils.todayYmd()
+    ) {
+        viewModelScope.launch {
+            val (y, m) = _viewYearMonth.value
+            repo.confirmRecurringDone(
+                rec = rec,
+                year = y,
+                monthZeroBased = m,
+                actualAmount = actualAmount,
+                paymentMode = paymentMode,
+                dateYmd = dateYmd
+            )
+            RecurringReminderManager.cancelNotificationFor(getApplication(), rec.id)
+            showToast("Marked ${rec.name} as done")
+        }
+    }
+
+    fun skipRecurringForMonth(recId: Long) {
+        viewModelScope.launch {
+            val (y, m) = _viewYearMonth.value
+            repo.skipRecurringForMonth(recId, y, m)
+            RecurringReminderManager.cancelNotificationFor(getApplication(), recId)
+            showToast("Skipped for this month")
+        }
+    }
+
+    fun unskipRecurringForMonth(recId: Long) {
+        viewModelScope.launch {
+            val (y, m) = _viewYearMonth.value
+            repo.unskipRecurringForMonth(recId, y, m)
+            showToast("Restored for this month")
+        }
+    }
+
+    fun setRecurringRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setRecurringRemindersEnabled(enabled)
+            val prefs = prefsRepo.getSnapshot()
+            if (enabled) {
+                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
+                showToast("Recurring due-date reminders enabled")
+            } else {
+                RecurringReminderManager.cancelScheduledCheck(getApplication())
+                showToast("Recurring reminders paused")
+            }
+        }
+    }
+
+    fun setRecurringReminderHour(hour: Int) {
+        viewModelScope.launch {
+            repo.setRecurringReminderHour(hour)
+            if (prefsRepo.getSnapshot().recurringRemindersEnabled) {
+                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), hour)
+            }
+            val label = if (hour == 12) "12:00 PM" else if (hour > 12) "${hour - 12}:00 PM" else "$hour:00 AM"
+            showToast("Daily reminder time set to $label")
+        }
+    }
+
+    fun triggerTestRecurringReminder() {
+        viewModelScope.launch {
+            val count = RecurringReminderManager.checkAndNotifyDueRecurring(
+                context = getApplication(),
+                forceIncludeAlreadyNotifiedToday = true,
+                sendSampleIfNoneDue = true
+            )
+            if (count > 0) {
+                showToast("Sent reminder notification ($count)")
+            } else if (!RecurringReminderManager.hasNotificationPermission(getApplication())) {
+                showToast("Allow notification permission first")
+            } else {
+                showToast("Add at least one recurring entry first")
+            }
         }
     }
 
     fun deleteRecurring(id: Long) {
-        viewModelScope.launch { repo.deleteRecurring(id) }
+        viewModelScope.launch {
+            RecurringReminderManager.cancelNotificationFor(getApplication(), id)
+            repo.deleteRecurring(id)
+        }
     }
 
     // Backup & Restore

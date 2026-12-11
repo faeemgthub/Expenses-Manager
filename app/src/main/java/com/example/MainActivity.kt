@@ -51,6 +51,7 @@ import com.example.domain.AppUpdateManager
 import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
+import com.example.domain.RecurringReminderManager
 import com.example.domain.TransactionAutoProcessor
 import com.example.domain.TransactionNotificationListener
 import com.example.ui.ExpenseViewModel
@@ -61,6 +62,7 @@ import com.example.ui.screens.*
 import com.example.ui.sheets.AddEditRecurringSheetContent
 import com.example.ui.sheets.AddEditTransactionSheetContent
 import com.example.ui.sheets.AddSheetMode
+import com.example.ui.sheets.ConfirmRecurringSheetContent
 import com.example.ui.sheets.MonthlyBudgetSheetContent
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
@@ -84,12 +86,14 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenUpdate = mutableStateOf(false)
     private val pendingQuickAddMode = mutableStateOf<String?>(null)
     private val pendingEditTxId = mutableStateOf<Long?>(null)
+    private val pendingConfirmRecurringId = mutableStateOf<Long?>(null)
     private val resumeCounter = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppUpdateManager.ensureNotificationChannel(this)
         TransactionAutoProcessor.ensureNotificationChannel(this)
+        RecurringReminderManager.ensureNotificationChannel(this)
         TransactionNotificationListener.requestRebindSafe(this)
         handleIncomingIntent(intent)
         enableEdgeToEdge()
@@ -119,6 +123,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeQuickAddMode = { pendingQuickAddMode.value = null },
                     editTxIdFromNotification = pendingEditTxId.value,
                     onConsumeEditTxId = { pendingEditTxId.value = null },
+                    confirmRecurringIdFromNotification = pendingConfirmRecurringId.value,
+                    onConsumeConfirmRecurringId = { pendingConfirmRecurringId.value = null },
                     resumeCounter = resumeCounter.intValue
                 )
             }
@@ -162,6 +168,10 @@ class MainActivity : ComponentActivity() {
         if (editId > 0L) {
             pendingEditTxId.value = editId
         }
+        val recConfirmId = intent?.getLongExtra(RecurringReminderManager.EXTRA_CONFIRM_RECURRING_ID, -1L) ?: -1L
+        if (recConfirmId > 0L) {
+            pendingConfirmRecurringId.value = recConfirmId
+        }
     }
 }
 
@@ -177,6 +187,8 @@ private fun ExpenseManagerApp(
     onConsumeQuickAddMode: () -> Unit,
     editTxIdFromNotification: Long?,
     onConsumeEditTxId: () -> Unit,
+    confirmRecurringIdFromNotification: Long?,
+    onConsumeConfirmRecurringId: () -> Unit,
     resumeCounter: Int
 ) {
     val context = LocalContext.current
@@ -220,6 +232,7 @@ private fun ExpenseManagerApp(
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
+    var confirmingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
@@ -286,6 +299,18 @@ private fun ExpenseManagerApp(
                 addSheetInitialPm = found.paymentMode
                 showAddTxSheet = true
                 onConsumeEditTxId()
+            }
+        }
+    }
+
+    // Open Recurring Confirmation Sheet when user taps a due-date reminder notification
+    LaunchedEffect(confirmRecurringIdFromNotification, uiState.recurring) {
+        if (confirmRecurringIdFromNotification != null && uiState.recurring.isNotEmpty()) {
+            val found = uiState.recurring.firstOrNull { it.id == confirmRecurringIdFromNotification }
+            if (found != null) {
+                viewModel.selectTab(MainTab.SPEND)
+                confirmingRecurring = found
+                onConsumeConfirmRecurringId()
             }
         }
     }
@@ -658,6 +683,7 @@ private fun ExpenseManagerApp(
                                         },
                                         onDeleteTransaction = viewModel::deleteTransaction,
                                         onAddRecurring = {
+                                            requestNotificationsIfNeeded()
                                             editingRecurring = null
                                             showRecurringSheet = true
                                         },
@@ -665,6 +691,10 @@ private fun ExpenseManagerApp(
                                             editingRecurring = rec
                                             showRecurringSheet = true
                                         },
+                                        onConfirmRecurring = { rec ->
+                                            confirmingRecurring = rec
+                                        },
+                                        onUnskipRecurring = viewModel::unskipRecurringForMonth,
                                         onDeleteRecurring = viewModel::deleteRecurring
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
@@ -809,6 +839,15 @@ private fun ExpenseManagerApp(
                                             if (!TodaySpendWidgetProvider.requestPinWidget(context)) {
                                                 viewModel.showToast("Long-press your home screen → Widgets → Expense Manager")
                                             }
+                                        },
+                                        onSetRecurringRemindersEnabled = { enabled ->
+                                            if (enabled) requestNotificationsIfNeeded()
+                                            viewModel.setRecurringRemindersEnabled(enabled)
+                                        },
+                                        onSetRecurringReminderHour = viewModel::setRecurringReminderHour,
+                                        onTestRecurringReminder = {
+                                            requestNotificationsIfNeeded()
+                                            viewModel.triggerTestRecurringReminder()
                                         }
                                     )
                                 }
@@ -879,6 +918,33 @@ private fun ExpenseManagerApp(
                     onSave = viewModel::saveRecurring,
                     onDelete = viewModel::deleteRecurring,
                     onDismiss = { showRecurringSheet = false }
+                )
+            }
+        }
+
+        // Confirm Recurring Bill Done / Not Yet / Skip Sheet
+        confirmingRecurring?.let { rec ->
+            val confirmSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { confirmingRecurring = null },
+                sheetState = confirmSheetState,
+                containerColor = mc.cardBackground
+            ) {
+                ConfirmRecurringSheetContent(
+                    uiState = uiState,
+                    recurring = rec,
+                    monthName = MoneyUtils.monthNameOnly(uiState.viewYear, uiState.viewMonth),
+                    onConfirmDone = { amount, pm, dateYmd ->
+                        viewModel.confirmRecurringDone(rec, amount, pm, dateYmd)
+                    },
+                    onNotYet = {
+                        RecurringReminderManager.cancelNotificationFor(context, rec.id)
+                        viewModel.showToast("Kept pending — we'll remind you again tomorrow")
+                    },
+                    onSkipMonth = {
+                        viewModel.skipRecurringForMonth(rec.id)
+                    },
+                    onDismiss = { confirmingRecurring = null }
                 )
             }
         }

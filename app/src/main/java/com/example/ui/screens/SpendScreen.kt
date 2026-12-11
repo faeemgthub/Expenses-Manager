@@ -89,6 +89,8 @@ fun SpendScreen(
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onAddRecurring: () -> Unit,
     onEditRecurring: (RecurringEntity) -> Unit,
+    onConfirmRecurring: (RecurringEntity) -> Unit,
+    onUnskipRecurring: (Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -162,6 +164,7 @@ fun SpendScreen(
         uiState.transactions,
         uiState.accounts,
         uiState.prefs.monthlyBudget,
+        uiState.prefs.skippedRecurringKeys,
         uiState.viewYear,
         uiState.viewMonth
     ) {
@@ -481,6 +484,8 @@ fun SpendScreen(
                 monthName = viewMonthName,
                 onAddRecurring = onAddRecurring,
                 onEditRecurring = onEditRecurring,
+                onConfirmRecurring = onConfirmRecurring,
+                onUnskipRecurring = onUnskipRecurring,
                 onDeleteRecurring = onDeleteRecurring
             )
         }
