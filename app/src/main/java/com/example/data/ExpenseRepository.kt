@@ -1,0 +1,659 @@
+package com.example.data
+
+import com.example.domain.MoneyUtils
+import com.example.domain.SecurityUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import kotlin.math.max
+
+class ExpenseRepository(
+    private val dao: ExpenseDao,
+    private val prefs: PreferencesRepository
+) {
+    val transactions: Flow<List<TransactionEntity>> = dao.observeTransactions()
+    val categories: Flow<List<CategoryEntity>> = dao.observeCategories()
+    val accounts: Flow<List<AccountEntity>> = dao.observeAccounts()
+    val loans: Flow<List<LoanEntity>> = dao.observeLoans()
+    val cards: Flow<List<CreditCardEntity>> = dao.observeCards()
+    val transfers: Flow<List<TransferEntity>> = dao.observeTransfers()
+    val ious: Flow<List<IouEntity>> = dao.observeIous()
+    val goals: Flow<List<SavingsGoalEntity>> = dao.observeGoals()
+    val recurring: Flow<List<RecurringEntity>> = dao.observeRecurring()
+    val rules: Flow<List<CategoryRuleEntity>> = dao.observeRules()
+    val preferences: Flow<AppPreferences> = prefs.preferencesFlow
+
+    suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
+        if (dao.getAllCategories().isEmpty()) {
+            dao.upsertCategories(MoneyUtils.DEFAULT_CATEGORIES)
+        }
+        if (dao.getAllAccounts().isEmpty()) {
+            dao.upsertAccounts(
+                listOf(
+                    AccountEntity(1L, "UPI / Bank", 0.0),
+                    AccountEntity(2L, "Cash", 0.0)
+                )
+            )
+        }
+        processRecurringEntries()
+    }
+
+    private suspend fun processRecurringEntries() {
+        val now = Calendar.getInstance()
+        val curYm = now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
+        val recs = dao.getAllRecurring()
+        var seq = 0L
+        for (r in recs) {
+            val from = if (r.lastPostedYearMonth == null) curYm else r.lastPostedYearMonth + 1
+            var latestPosted = r.lastPostedYearMonth
+            for (ym in from..curYm) {
+                val cal = MoneyUtils.clampDate(ym / 12, ym % 12, r.dayOfMonth)
+                if (!cal.after(now)) {
+                    val dt = MoneyUtils.formatYmd(
+                        cal.get(Calendar.YEAR),
+                        cal.get(Calendar.MONTH),
+                        cal.get(Calendar.DAY_OF_MONTH)
+                    )
+                    dao.upsertTransaction(
+                        TransactionEntity(
+                            id = System.currentTimeMillis() + (seq++),
+                            amount = r.amount,
+                            category = r.category,
+                            isIncome = false,
+                            note = r.name,
+                            tags = "recurring",
+                            date = dt
+                        )
+                    )
+                    latestPosted = ym
+                }
+            }
+            if (latestPosted != r.lastPostedYearMonth) {
+                dao.upsertRecurring(r.copy(lastPostedYearMonth = latestPosted))
+            }
+        }
+    }
+
+    suspend fun adjustAccountOrCard(paymentKey: String, delta: Double) {
+        if (paymentKey.startsWith("a:")) {
+            val id = paymentKey.removePrefix("a:").toLongOrNull() ?: return
+            val acc = dao.getAccountById(id) ?: return
+            dao.upsertAccount(acc.copy(balance = MoneyUtils.round2(acc.balance + delta)))
+        } else if (paymentKey.startsWith("c:")) {
+            val id = paymentKey.removePrefix("c:").toLongOrNull() ?: return
+            val card = dao.getCardById(id) ?: return
+            dao.upsertCard(card.copy(outstanding = MoneyUtils.round2(max(0.0, card.outstanding - delta))))
+        }
+    }
+
+    private suspend fun applyTxBalanceEffect(tx: TransactionEntity, sign: Int) {
+        if (tx.paymentMode.isNotBlank()) {
+            val delta = sign * (if (tx.isIncome) tx.amount else -tx.amount)
+            adjustAccountOrCard(tx.paymentMode, delta)
+        }
+    }
+
+    suspend fun saveTransaction(tx: TransactionEntity, existing: TransactionEntity?) = withContext(Dispatchers.IO) {
+        if (existing != null) {
+            applyTxBalanceEffect(existing, -1)
+        }
+        dao.upsertTransaction(tx)
+        applyTxBalanceEffect(tx, 1)
+        if (!tx.isIncome) {
+            prefs.setLastSelection(tx.category, tx.paymentMode)
+            if (tx.note.length in 3..30) {
+                dao.upsertRule(CategoryRuleEntity(tx.note.lowercase(), tx.category))
+            }
+        }
+    }
+
+    suspend fun deleteTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
+        applyTxBalanceEffect(tx, -1)
+        dao.deleteTransaction(tx.id)
+    }
+
+    suspend fun addImportedTransactions(list: List<TransactionEntity>): Int = withContext(Dispatchers.IO) {
+        val existing = dao.getAllTransactions()
+        val cats = dao.getAllCategories().map { it.name }.toSet()
+        var added = 0
+        var seq = 0L
+        val toInsert = mutableListOf<TransactionEntity>()
+        for (raw in list) {
+            val validCat = if (raw.isIncome) "Income" else if (raw.category in cats) raw.category else "Other"
+            val dup = existing.any { y ->
+                (raw.ref != null && y.ref == raw.ref) ||
+                    (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
+            } || toInsert.any { y ->
+                (raw.ref != null && y.ref == raw.ref) ||
+                    (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
+            }
+            if (!dup) {
+                toInsert.add(raw.copy(id = System.currentTimeMillis() + (seq++), category = validCat))
+                added++
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            dao.upsertTransactions(toInsert)
+        }
+        added
+    }
+
+    suspend fun recordSplit(
+        note: String,
+        date: String,
+        paymentMode: String,
+        parts: List<Pair<String, Double>>
+    ) = withContext(Dispatchers.IO) {
+        val baseId = System.currentTimeMillis()
+        parts.forEachIndexed { idx, (cat, amt) ->
+            val tx = TransactionEntity(
+                id = baseId + idx,
+                amount = amt,
+                category = cat,
+                isIncome = false,
+                note = note,
+                tags = "split",
+                date = date,
+                paymentMode = paymentMode
+            )
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+        }
+        parts.firstOrNull()?.let { prefs.setLastCategory(it.first) }
+    }
+
+    suspend fun recordTransfer(fromKey: String, toKey: String, amount: Double, date: String) = withContext(Dispatchers.IO) {
+        dao.upsertTransfer(
+            TransferEntity(
+                id = System.currentTimeMillis(),
+                amount = amount,
+                fromAccount = fromKey,
+                toAccount = toKey,
+                date = date
+            )
+        )
+        adjustAccountOrCard(fromKey, -amount)
+        adjustAccountOrCard(toKey, amount)
+    }
+
+    suspend fun deleteTransfer(tr: TransferEntity) = withContext(Dispatchers.IO) {
+        adjustAccountOrCard(tr.fromAccount, tr.amount)
+        adjustAccountOrCard(tr.toAccount, -tr.amount)
+        dao.deleteTransfer(tr.id)
+    }
+
+    suspend fun saveAccount(account: AccountEntity) = withContext(Dispatchers.IO) {
+        dao.upsertAccount(account)
+    }
+
+    suspend fun saveLoan(loan: LoanEntity) = withContext(Dispatchers.IO) {
+        dao.upsertLoan(loan)
+    }
+
+    suspend fun deleteLoan(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteLoan(id)
+    }
+
+    suspend fun payLoanEmi(loan: LoanEntity, emiAmount: Double, extraPrepayment: Double, date: String) = withContext(Dispatchers.IO) {
+        val principalPaid = max(0.0, emiAmount - loan.outstanding * loan.interestRate / 1200.0) + extraPrepayment
+        val newOut = max(0.0, MoneyUtils.round2(loan.outstanding - principalPaid))
+        dao.upsertLoan(loan.copy(outstanding = newOut))
+        val nowId = System.currentTimeMillis()
+        dao.upsertTransaction(
+            TransactionEntity(
+                id = nowId,
+                amount = emiAmount,
+                category = "Bills",
+                isIncome = false,
+                note = "EMI – ${loan.name}",
+                tags = "emi",
+                date = date,
+                paymentMode = "Bank"
+            )
+        )
+        if (extraPrepayment > 0) {
+            dao.upsertTransaction(
+                TransactionEntity(
+                    id = nowId + 1,
+                    amount = extraPrepayment,
+                    category = "Bills",
+                    isIncome = false,
+                    note = "Prepayment – ${loan.name}",
+                    tags = "emi",
+                    date = date,
+                    paymentMode = "Bank"
+                )
+            )
+        }
+    }
+
+    suspend fun saveCard(card: CreditCardEntity) = withContext(Dispatchers.IO) {
+        dao.upsertCard(card)
+    }
+
+    suspend fun deleteCard(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteCard(id)
+    }
+
+    suspend fun payCardBill(card: CreditCardEntity, amount: Double, logInLedger: Boolean) = withContext(Dispatchers.IO) {
+        val newOut = max(0.0, MoneyUtils.round2(card.outstanding - amount))
+        dao.upsertCard(card.copy(outstanding = newOut))
+        if (logInLedger) {
+            dao.upsertTransaction(
+                TransactionEntity(
+                    id = System.currentTimeMillis(),
+                    amount = amount,
+                    category = "Bills",
+                    isIncome = false,
+                    note = "Card bill – ${card.name}",
+                    tags = "card-payment",
+                    date = MoneyUtils.todayYmd(),
+                    paymentMode = "Bank"
+                )
+            )
+        }
+    }
+
+    suspend fun addIou(iou: IouEntity) = withContext(Dispatchers.IO) {
+        dao.upsertIou(iou)
+        adjustAccountOrCard(iou.accountKey, if (iou.isLent) -iou.amount else iou.amount)
+    }
+
+    suspend fun settleIou(iou: IouEntity, settleAccountKey: String) = withContext(Dispatchers.IO) {
+        adjustAccountOrCard(settleAccountKey, if (iou.isLent) iou.amount else -iou.amount)
+        dao.upsertIou(iou.copy(isSettled = true))
+    }
+
+    suspend fun deleteIou(iou: IouEntity) = withContext(Dispatchers.IO) {
+        if (!iou.isSettled) {
+            adjustAccountOrCard(iou.accountKey, if (iou.isLent) iou.amount else -iou.amount)
+        }
+        dao.deleteIou(iou.id)
+    }
+
+    suspend fun createGoal(name: String, target: Double, targetDate: String) = withContext(Dispatchers.IO) {
+        dao.upsertGoal(
+            SavingsGoalEntity(
+                id = System.currentTimeMillis(),
+                name = name,
+                targetAmount = target,
+                savedAmount = 0.0,
+                targetDate = targetDate
+            )
+        )
+    }
+
+    suspend fun addFundsToGoal(goal: SavingsGoalEntity, amount: Double, fromAccountKey: String) = withContext(Dispatchers.IO) {
+        adjustAccountOrCard(fromAccountKey, -amount)
+        dao.upsertGoal(goal.copy(savedAmount = MoneyUtils.round2(goal.savedAmount + amount)))
+    }
+
+    suspend fun deleteGoal(goal: SavingsGoalEntity, returnAccountKey: String) = withContext(Dispatchers.IO) {
+        if (goal.savedAmount > 0) {
+            adjustAccountOrCard(returnAccountKey, goal.savedAmount)
+        }
+        dao.deleteGoal(goal.id)
+    }
+
+    suspend fun saveCategory(oldName: String?, newCat: CategoryEntity) = withContext(Dispatchers.IO) {
+        if (oldName != null && oldName != newCat.name) {
+            val oldEntity = dao.getAllCategories().firstOrNull { it.name == oldName }
+            dao.deleteCategory(oldName)
+            dao.upsertCategory(newCat.copy(budgetLimit = oldEntity?.budgetLimit ?: newCat.budgetLimit))
+            dao.renameTransactionCategory(oldName, newCat.name)
+            dao.renameRecurringCategory(oldName, newCat.name)
+            dao.renameRuleCategory(oldName, newCat.name)
+        } else {
+            dao.upsertCategory(newCat)
+        }
+    }
+
+    suspend fun setCategoryBudget(name: String, limit: Double) = withContext(Dispatchers.IO) {
+        val cat = dao.getAllCategories().firstOrNull { it.name == name } ?: return@withContext
+        dao.upsertCategory(cat.copy(budgetLimit = limit.coerceAtLeast(0.0)))
+    }
+
+    suspend fun deleteCategory(name: String) = withContext(Dispatchers.IO) {
+        if (name == "Other") return@withContext
+        dao.renameTransactionCategory(name, "Other")
+        dao.renameRecurringCategory(name, "Other")
+        dao.renameRuleCategory(name, "Other")
+        dao.deleteCategory(name)
+    }
+
+    suspend fun addRecurring(name: String, amount: Double, category: String, dayOfMonth: Int) = withContext(Dispatchers.IO) {
+        val now = Calendar.getInstance()
+        val lastYm = if (dayOfMonth <= now.get(Calendar.DAY_OF_MONTH)) {
+            now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
+        } else null
+        dao.upsertRecurring(
+            RecurringEntity(
+                id = System.currentTimeMillis(),
+                name = name,
+                amount = amount,
+                category = category,
+                dayOfMonth = dayOfMonth,
+                lastPostedYearMonth = lastYm
+            )
+        )
+    }
+
+    suspend fun deleteRecurring(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteRecurring(id)
+    }
+
+    suspend fun setBudgetAndCurrency(budget: Double, currency: String) = prefs.setBudgetAndCurrency(budget, currency)
+    suspend fun setPalette(key: String) = prefs.setPalette(key)
+    suspend fun setThemeMode(mode: String) = prefs.setThemeMode(mode)
+    suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
+    suspend fun markBackupNow() = prefs.markBackupNow()
+
+    /** Exports complete state as encrypted XPM1 backup string interoperable with the web Expense Manager. */
+    suspend fun createEncryptedBackup(passphrase: String): String = withContext(Dispatchers.IO) {
+        val p = prefs.getSnapshot()
+        val root = JSONObject()
+        root.put("budget", p.monthlyBudget)
+        root.put("cur", p.currency)
+        root.put("last", p.lastCategory)
+        root.put("lpm", p.lastPaymentMode)
+        root.put("ui", JSONObject().apply {
+            put("pal", p.paletteKey)
+            put("mode", p.themeMode)
+        })
+
+        val itemsArr = JSONArray()
+        dao.getAllTransactions().forEach { tx ->
+            itemsArr.put(JSONObject().apply {
+                put("id", tx.id)
+                put("amt", tx.amount)
+                put("cat", tx.category)
+                if (tx.isIncome) put("t", "i")
+                put("note", tx.note)
+                put("tags", tx.tags)
+                put("date", tx.date)
+                if (tx.paymentMode.isNotEmpty()) put("pm", tx.paymentMode)
+                if (tx.ref != null) put("ref", tx.ref)
+            })
+        }
+        root.put("items", itemsArr)
+
+        val clArr = JSONArray()
+        val budObj = JSONObject()
+        dao.getAllCategories().forEach { c ->
+            clArr.put(JSONArray().apply { put(c.name); put(c.emoji); put(c.colorHex) })
+            if (c.budgetLimit > 0) budObj.put(c.name, c.budgetLimit)
+        }
+        root.put("cl", clArr)
+        root.put("bud", budObj)
+
+        val accArr = JSONArray()
+        dao.getAllAccounts().forEach { a ->
+            accArr.put(JSONObject().apply { put("id", a.id); put("name", a.name); put("bal", a.balance) })
+        }
+        root.put("acc", accArr)
+
+        val loansArr = JSONArray()
+        dao.getAllLoans().forEach { l ->
+            loansArr.put(JSONObject().apply {
+                put("id", l.id); put("name", l.name); put("orig", l.originalAmount)
+                put("out", l.outstanding); put("emi", l.emi); put("rate", l.interestRate); put("day", l.dueDay)
+            })
+        }
+        root.put("loans", loansArr)
+
+        val cardsArr = JSONArray()
+        dao.getAllCards().forEach { c ->
+            cardsArr.put(JSONObject().apply {
+                put("id", c.id); put("name", c.name); put("last4", c.last4)
+                put("limit", c.creditLimit); put("out", c.outstanding); put("day", c.dueDay)
+            })
+        }
+        root.put("cards", cardsArr)
+
+        val trArr = JSONArray()
+        dao.getAllTransfers().forEach { tr ->
+            trArr.put(JSONObject().apply {
+                put("id", tr.id); put("amt", tr.amount); put("from", tr.fromAccount)
+                put("to", tr.toAccount); put("date", tr.date)
+            })
+        }
+        root.put("tr", trArr)
+
+        val iouArr = JSONArray()
+        dao.getAllIous().forEach { o ->
+            iouArr.put(JSONObject().apply {
+                put("id", o.id); put("who", o.person); put("amt", o.amount)
+                put("dir", if (o.isLent) "l" else "b"); put("note", o.note)
+                put("date", o.date); put("p", o.accountKey)
+                if (o.isSettled) put("done", 1)
+            })
+        }
+        root.put("iou", iouArr)
+
+        val goalsArr = JSONArray()
+        dao.getAllGoals().forEach { g ->
+            goalsArr.put(JSONObject().apply {
+                put("id", g.id); put("name", g.name); put("target", g.targetAmount)
+                put("saved", g.savedAmount); put("date", g.targetDate)
+            })
+        }
+        root.put("goals", goalsArr)
+
+        val recArr = JSONArray()
+        dao.getAllRecurring().forEach { r ->
+            recArr.put(JSONObject().apply {
+                put("id", r.id); put("name", r.name); put("amt", r.amount)
+                put("cat", r.category); put("day", r.dayOfMonth)
+                if (r.lastPostedYearMonth != null) put("last", r.lastPostedYearMonth)
+            })
+        }
+        root.put("rec", recArr)
+
+        val rulesObj = JSONObject()
+        dao.getAllRules().forEach { r -> rulesObj.put(r.keyword, r.categoryName) }
+        root.put("rules", rulesObj)
+
+        prefs.markBackupNow()
+        SecurityUtils.encryptBackup(root.toString(), passphrase)
+    }
+
+    suspend fun restoreEncryptedBackup(payload: String, passphrase: String) = withContext(Dispatchers.IO) {
+        val plain = SecurityUtils.decryptBackup(payload, passphrase)
+        val root = JSONObject(plain)
+
+        val budget = root.optDouble("budget", 0.0)
+        val cur = root.optString("cur", "₹").ifBlank { "₹" }
+        val lastCat = root.optString("last", "Food").ifBlank { "Food" }
+        val lastPm = root.optString("lpm", "a:1").ifBlank { "a:1" }
+        val ui = root.optJSONObject("ui")
+        val pal = ui?.optString("pal", "emerald")?.ifBlank { "emerald" } ?: "emerald"
+        val mode = ui?.optString("mode", "auto")?.ifBlank { "auto" } ?: "auto"
+
+        val budObj = root.optJSONObject("bud") ?: JSONObject()
+        val clArr = root.optJSONArray("cl")
+        val cats = mutableListOf<CategoryEntity>()
+        if (clArr != null && clArr.length() > 0) {
+            for (i in 0 until clArr.length()) {
+                val arr = clArr.optJSONArray(i) ?: continue
+                val name = arr.optString(0)
+                if (name.isBlank()) continue
+                cats.add(
+                    CategoryEntity(
+                        name = name,
+                        emoji = arr.optString(1, "🏷️"),
+                        colorHex = arr.optString(2, "#64748B"),
+                        budgetLimit = budObj.optDouble(name, 0.0),
+                        sortOrder = i
+                    )
+                )
+            }
+        } else {
+            MoneyUtils.DEFAULT_CATEGORIES.forEach {
+                cats.add(it.copy(budgetLimit = budObj.optDouble(it.name, 0.0)))
+            }
+        }
+
+        val items = mutableListOf<TransactionEntity>()
+        val itemsArr = root.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until itemsArr.length()) {
+            val o = itemsArr.optJSONObject(i) ?: continue
+            items.add(
+                TransactionEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    amount = o.optDouble("amt", 0.0),
+                    category = o.optString("cat", "Other"),
+                    isIncome = o.optString("t", "") == "i",
+                    note = o.optString("note", ""),
+                    tags = o.optString("tags", ""),
+                    date = o.optString("date", MoneyUtils.todayYmd()),
+                    paymentMode = o.optString("pm", ""),
+                    ref = if (o.has("ref") && !o.isNull("ref")) o.optString("ref") else null
+                )
+            )
+        }
+
+        val accounts = mutableListOf<AccountEntity>()
+        val accArr = root.optJSONArray("acc")
+        if (accArr != null && accArr.length() > 0) {
+            for (i in 0 until accArr.length()) {
+                val o = accArr.optJSONObject(i) ?: continue
+                accounts.add(AccountEntity(o.optLong("id", i + 1L), o.optString("name", "Account"), o.optDouble("bal", 0.0)))
+            }
+        } else {
+            accounts.add(AccountEntity(1L, "UPI / Bank", 0.0))
+            accounts.add(AccountEntity(2L, "Cash", 0.0))
+        }
+
+        val loans = mutableListOf<LoanEntity>()
+        val loansArr = root.optJSONArray("loans") ?: JSONArray()
+        for (i in 0 until loansArr.length()) {
+            val o = loansArr.optJSONObject(i) ?: continue
+            loans.add(
+                LoanEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    name = o.optString("name", "Loan"),
+                    originalAmount = o.optDouble("orig", 0.0),
+                    outstanding = o.optDouble("out", 0.0),
+                    emi = o.optDouble("emi", 0.0),
+                    interestRate = o.optDouble("rate", 0.0),
+                    dueDay = o.optInt("day", 1)
+                )
+            )
+        }
+
+        val cards = mutableListOf<CreditCardEntity>()
+        val cardsArr = root.optJSONArray("cards") ?: JSONArray()
+        for (i in 0 until cardsArr.length()) {
+            val o = cardsArr.optJSONObject(i) ?: continue
+            cards.add(
+                CreditCardEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    name = o.optString("name", "Card"),
+                    last4 = o.optString("last4", ""),
+                    creditLimit = o.optDouble("limit", 0.0),
+                    outstanding = o.optDouble("out", 0.0),
+                    dueDay = o.optInt("day", 1)
+                )
+            )
+        }
+
+        val transfers = mutableListOf<TransferEntity>()
+        val trArr = root.optJSONArray("tr") ?: JSONArray()
+        for (i in 0 until trArr.length()) {
+            val o = trArr.optJSONObject(i) ?: continue
+            transfers.add(
+                TransferEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    amount = o.optDouble("amt", 0.0),
+                    fromAccount = o.optString("from", "a:1"),
+                    toAccount = o.optString("to", "a:2"),
+                    date = o.optString("date", MoneyUtils.todayYmd())
+                )
+            )
+        }
+
+        val ious = mutableListOf<IouEntity>()
+        val iouArr = root.optJSONArray("iou") ?: JSONArray()
+        for (i in 0 until iouArr.length()) {
+            val o = iouArr.optJSONObject(i) ?: continue
+            ious.add(
+                IouEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    person = o.optString("who", ""),
+                    amount = o.optDouble("amt", 0.0),
+                    isLent = o.optString("dir", "l") == "l",
+                    note = o.optString("note", ""),
+                    date = o.optString("date", MoneyUtils.todayYmd()),
+                    accountKey = o.optString("p", "a:1"),
+                    isSettled = o.optInt("done", 0) == 1 || o.optBoolean("done", false)
+                )
+            )
+        }
+
+        val goals = mutableListOf<SavingsGoalEntity>()
+        val goalsArr = root.optJSONArray("goals") ?: JSONArray()
+        for (i in 0 until goalsArr.length()) {
+            val o = goalsArr.optJSONObject(i) ?: continue
+            goals.add(
+                SavingsGoalEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    name = o.optString("name", "Goal"),
+                    targetAmount = o.optDouble("target", 0.0),
+                    savedAmount = o.optDouble("saved", 0.0),
+                    targetDate = o.optString("date", "")
+                )
+            )
+        }
+
+        val recs = mutableListOf<RecurringEntity>()
+        val recArr = root.optJSONArray("rec") ?: JSONArray()
+        for (i in 0 until recArr.length()) {
+            val o = recArr.optJSONObject(i) ?: continue
+            recs.add(
+                RecurringEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    name = o.optString("name", ""),
+                    amount = o.optDouble("amt", 0.0),
+                    category = o.optString("cat", "Bills"),
+                    dayOfMonth = o.optInt("day", 1),
+                    lastPostedYearMonth = if (o.has("last") && !o.isNull("last")) o.optInt("last") else null
+                )
+            )
+        }
+
+        val rulesList = mutableListOf<CategoryRuleEntity>()
+        val rulesObj = root.optJSONObject("rules") ?: JSONObject()
+        val keys = rulesObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            rulesList.add(CategoryRuleEntity(k, rulesObj.optString(k, "Other")))
+        }
+
+        dao.clearTransactions()
+        dao.clearCategories()
+        dao.clearAccounts()
+        dao.clearLoans()
+        dao.clearCards()
+        dao.clearTransfers()
+        dao.clearIous()
+        dao.clearGoals()
+        dao.clearRecurring()
+        dao.clearRules()
+
+        dao.upsertCategories(cats)
+        dao.upsertAccounts(accounts)
+        dao.upsertTransactions(items)
+        dao.upsertLoans(loans)
+        dao.upsertCards(cards)
+        dao.upsertTransfers(transfers)
+        dao.upsertIous(ious)
+        dao.upsertGoals(goals)
+        dao.upsertRecurrings(recs)
+        dao.upsertRules(rulesList)
+
+        prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)
+    }
+}

@@ -1,0 +1,565 @@
+package com.example.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.MoneyUtils
+import com.example.ui.AlertBannerItem
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LocalMoneyColors
+import java.util.Calendar
+import java.util.TimeZone
+
+@Composable
+fun MoneyCard(
+    modifier: Modifier = Modifier,
+    contentPadding: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = mc.cardBackground,
+        tonalElevation = if (mc.isDark) 2.dp else 0.dp,
+        shadowElevation = if (mc.isDark) 4.dp else 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun SectionHeading(text: String, modifier: Modifier = Modifier) {
+    val mc = LocalMoneyColors.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = mc.mutedText,
+        modifier = modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp)
+    )
+}
+
+@Composable
+fun AnimatedProgressBar(
+    fraction: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 10.dp,
+    trackColor: Color = LocalMoneyColors.current.dividerLine
+) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "bar_progress"
+    )
+    val animatedColor by animateColorAsState(
+        targetValue = color,
+        label = "bar_color"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(height / 2))
+            .background(trackColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(animatedFraction)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(height / 2))
+                .background(animatedColor)
+        )
+    }
+}
+
+@Composable
+fun SegmentedHeroProgressBar(
+    fraction: Float,
+    isOverBudget: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "hero_bar"
+    )
+    val fillColor = if (isOverBudget) Color(0xFFFECACA) else Color.White
+    val trackColor = Color.White.copy(alpha = 0.25f)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(12.dp)
+    ) {
+        val segments = 10
+        val gap = 3.dp.toPx()
+        val segWidth = (size.width - gap * (segments - 1)) / segments
+        val corner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        val filledTotalWidth = size.width * animatedFraction
+
+        for (i in 0 until segments) {
+            val left = i * (segWidth + gap)
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(left, 0f),
+                size = Size(segWidth, size.height),
+                cornerRadius = corner
+            )
+            val overlap = (filledTotalWidth - left).coerceIn(0f, segWidth)
+            if (overlap > 0f) {
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(left, 0f),
+                    size = Size(overlap, size.height),
+                    cornerRadius = corner
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AlertBanner(alert: AlertBannerItem, modifier: Modifier = Modifier) {
+    val mc = LocalMoneyColors.current
+    val bgColor = if (alert.isUrgent) mc.danger.copy(alpha = 0.14f) else mc.warning.copy(alpha = 0.16f)
+    val borderColor = if (alert.isUrgent) mc.danger else mc.warning
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = "Alert",
+                tint = borderColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = alert.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+fun PillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    dotColor: Color? = null
+) {
+    val mc = LocalMoneyColors.current
+    val bg = if (selected) MaterialTheme.colorScheme.primary else mc.surfacePill
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+
+    Surface(
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = bg
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = fg
+            )
+        }
+    }
+}
+
+@Composable
+fun MoneyTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    isPassword: Boolean = false,
+    readOnly: Boolean = false
+) {
+    val mc = LocalMoneyColors.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+            )
+        }
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = if (placeholder.isNotEmpty()) {
+                { Text(placeholder, color = mc.mutedText) }
+            } else null,
+            singleLine = singleLine,
+            minLines = minLines,
+            readOnly = readOnly,
+            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            shape = RoundedCornerShape(16.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = mc.surfacePill,
+                unfocusedContainerColor = mc.surfacePill,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MoneyDropdown(
+    label: String,
+    selectedLabel: String,
+    options: List<String>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+            )
+        }
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = !expanded }
+        ) {
+            TextField(
+                value = selectedLabel,
+                onValueChange = {},
+                readOnly = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = mc.surfacePill,
+                    unfocusedContainerColor = mc.surfacePill,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEachIndexed { idx, opt ->
+                    DropdownMenuItem(
+                        text = { Text(opt) },
+                        onClick = {
+                            onSelect(idx)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DatePickerField(
+    label: String,
+    dateYmd: String,
+    onDateSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    allowClear: Boolean = false
+) {
+    val mc = LocalMoneyColors.current
+    var showPicker by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+            )
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { showPicker = true },
+            shape = RoundedCornerShape(16.dp),
+            color = mc.surfacePill
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (dateYmd.isBlank()) "Select date" else dateYmd,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (dateYmd.isBlank()) mc.mutedText else MaterialTheme.colorScheme.onSurface
+                )
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = "Choose date",
+                    tint = mc.mutedText,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+
+    if (showPicker) {
+        val initialMillis = remember(dateYmd) {
+            val parts = dateYmd.split("-")
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            if (parts.size == 3) {
+                val y = parts[0].toIntOrNull()
+                val m = parts[1].toIntOrNull()?.minus(1)
+                val d = parts[2].toIntOrNull()
+                if (y != null && m != null && d != null) {
+                    cal.set(y, m, d, 12, 0, 0)
+                }
+            }
+            cal.timeInMillis
+        }
+        val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { ms ->
+                        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+                        cal.timeInMillis = ms
+                        onDateSelected(
+                            MoneyUtils.formatYmd(
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            )
+                        )
+                    }
+                    showPicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                Row {
+                    if (allowClear && dateYmd.isNotBlank()) {
+                        TextButton(onClick = {
+                            onDateSelected("")
+                            showPicker = false
+                        }) { Text("Clear") }
+                    }
+                    TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+                }
+            }
+        ) {
+            DatePicker(state = state)
+        }
+    }
+}
+
+@Composable
+fun CalculatorKeypad(
+    onKeyPress: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    val rows = listOf(
+        listOf("1", "2", "3", "+"),
+        listOf("4", "5", "6", "-"),
+        listOf("7", "8", "9", "*"),
+        listOf(".", "0", "b", "=")
+    )
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                row.forEach { key ->
+                    val isOp = key in listOf("+", "-", "*", "=")
+                    val display = when (key) {
+                        "-" -> "−"
+                        "*" -> "×"
+                        "b" -> "⌫"
+                        else -> key
+                    }
+                    val bgColor = if (isOp) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    } else {
+                        mc.surfacePill
+                    }
+                    val fgColor = if (isOp) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onKeyPress(key) }
+                            .testTag("calc_key_$key"),
+                        shape = RoundedCornerShape(18.dp),
+                        color = bgColor
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = display,
+                                fontFamily = JetBrainsMono,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fgColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyStateBox(
+    icon: ImageVector,
+    title: String,
+    subtitle: String = "",
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 28.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = mc.mutedText.copy(alpha = 0.6f),
+            modifier = Modifier.size(40.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = mc.mutedText,
+            textAlign = TextAlign.Center
+        )
+        if (subtitle.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = mc.mutedText.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+fun PrimaryActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}

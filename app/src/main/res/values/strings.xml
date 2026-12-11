@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Expense Manager</string>
+    <string name="nav_title_money">Money</string>
+    <string name="tab_spend">Spend</string>
+    <string name="tab_debts">Debts</string>
+    <string name="tab_insights">Insights</string>
+    <string name="tab_more">More</string>
+    <string name="action_add">Add</string>
+    <string name="search_hint">Search note, category, mode or #tag</string>
+    <string name="spent_this_month">Spent this month</string>
+    <string name="privacy_notice">Data stays on this device. No ads, no tracking.</string>
+    <string name="pdf_footer">Generated offline by Expense Manager · 100% Private Local Data</string>
+</resources>

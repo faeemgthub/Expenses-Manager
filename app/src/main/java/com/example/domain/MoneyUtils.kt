@@ -1,0 +1,429 @@
+package com.example.domain
+
+import com.example.data.CategoryEntity
+import com.example.data.CategoryRuleEntity
+import com.example.data.TransactionEntity
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.round
+
+object MoneyUtils {
+    val DEFAULT_CATEGORIES = listOf(
+        CategoryEntity("Food", "🍽️", "#F97316", 0.0, 0),
+        CategoryEntity("Transport", "🚌", "#3B82F6", 0.0, 1),
+        CategoryEntity("Shopping", "🛍️", "#EC4899", 0.0, 2),
+        CategoryEntity("Bills", "💡", "#EAB308", 0.0, 3),
+        CategoryEntity("Health", "💊", "#10B981", 0.0, 4),
+        CategoryEntity("Fun", "🎬", "#8B5CF6", 0.0, 5),
+        CategoryEntity("Other", "📦", "#64748B", 0.0, 6)
+    )
+
+    val CATEGORY_COLORS = listOf(
+        "Orange" to "#F97316",
+        "Blue" to "#3B82F6",
+        "Pink" to "#EC4899",
+        "Yellow" to "#EAB308",
+        "Green" to "#10B981",
+        "Purple" to "#8B5CF6",
+        "Slate" to "#64748B",
+        "Sky" to "#0EA5E9",
+        "Red" to "#EF4444",
+        "Teal" to "#14B8A6",
+        "Violet" to "#A855F7",
+        "Lime" to "#84CC16"
+    )
+
+    val CURRENCIES = listOf("₹", "$", "€", "£")
+
+    fun round2(value: Double): Double = round(value * 100.0) / 100.0
+
+    fun formatMoney(amount: Double, currency: String): String {
+        val df = DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.getDefault()))
+        return if (amount < 0) "-$currency${df.format(abs(amount))}"
+        else "$currency${df.format(amount)}"
+    }
+
+    fun formatBigParts(amount: Double, currency: String): Triple<String, String, String> {
+        val sign = if (amount < 0) "-" else ""
+        val formatted = String.format(Locale.US, "%.2f", abs(amount))
+        val parts = formatted.split(".")
+        val intPart = parts[0].toLongOrNull() ?: 0L
+        val df = DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.getDefault()))
+        return Triple("$sign$currency", df.format(intPart), ".${parts[1]}")
+    }
+
+    /** Safe recursive-descent math expression evaluator supporting +, -, *, /, parentheses. */
+    fun evalMathExpression(raw: String): Double? {
+        val s = raw
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace("−", "-")
+            .replace(",", "")
+            .replace(" ", "")
+        if (s.isEmpty() || !s.matches(Regex("""^[0-9+\-*/().]+$"""))) return null
+        return try {
+            val parser = ExprParser(s)
+            val result = parser.parseExpression()
+            if (parser.pos != s.length || result.isNaN() || result.isInfinite()) null
+            else round2(result)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private class ExprParser(private val s: String) {
+        var pos = 0
+
+        fun parseExpression(): Double {
+            var x = parseTerm()
+            while (pos < s.length) {
+                when (s[pos]) {
+                    '+' -> { pos++; x += parseTerm() }
+                    '-' -> { pos++; x -= parseTerm() }
+                    else -> break
+                }
+            }
+            return x
+        }
+
+        private fun parseTerm(): Double {
+            var x = parseFactor()
+            while (pos < s.length) {
+                when (s[pos]) {
+                    '*' -> { pos++; x *= parseFactor() }
+                    '/' -> {
+                        pos++
+                        val d = parseFactor()
+                        if (d == 0.0) return Double.NaN
+                        x /= d
+                    }
+                    else -> break
+                }
+            }
+            return x
+        }
+
+        private fun parseFactor(): Double {
+            if (pos < s.length && s[pos] == '+') { pos++; return parseFactor() }
+            if (pos < s.length && s[pos] == '-') { pos++; return -parseFactor() }
+            if (pos < s.length && s[pos] == '(') {
+                pos++
+                val x = parseExpression()
+                if (pos >= s.length || s[pos] != ')') throw IllegalArgumentException("Unclosed (")
+                pos++
+                return x
+            }
+            val start = pos
+            while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
+            if (start == pos) throw IllegalArgumentException("Expected number")
+            return s.substring(start, pos).toDouble()
+        }
+    }
+
+    fun todayYmd(): String {
+        val c = Calendar.getInstance()
+        return formatYmd(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+    }
+
+    fun currentYearMonth(): Pair<Int, Int> {
+        val c = Calendar.getInstance()
+        return c.get(Calendar.YEAR) to c.get(Calendar.MONTH)
+    }
+
+    fun formatYmd(year: Int, monthZeroBased: Int, day: Int): String =
+        String.format(Locale.US, "%04d-%02d-%02d", year, monthZeroBased + 1, day)
+
+    fun yearMonthKey(year: Int, monthZeroBased: Int): String =
+        String.format(Locale.US, "%04d-%02d", year, monthZeroBased + 1)
+
+    fun daysInMonth(year: Int, monthZeroBased: Int): Int {
+        val c = Calendar.getInstance()
+        c.set(year, monthZeroBased, 1)
+        return c.getActualMaximum(Calendar.DAY_OF_MONTH)
+    }
+
+    fun firstDayOfWeekInMonth(year: Int, monthZeroBased: Int): Int {
+        val c = Calendar.getInstance()
+        c.set(year, monthZeroBased, 1)
+        return c.get(Calendar.DAY_OF_WEEK) - 1 // 0 = Sunday .. 6 = Saturday
+    }
+
+    fun clampDate(year: Int, monthZeroBased: Int, day: Int): Calendar {
+        val c = Calendar.getInstance()
+        c.set(Calendar.YEAR, year)
+        c.set(Calendar.MONTH, monthZeroBased)
+        c.set(Calendar.DAY_OF_MONTH, 1)
+        val maxD = c.getActualMaximum(Calendar.DAY_OF_MONTH)
+        c.set(Calendar.DAY_OF_MONTH, min(day.coerceAtLeast(1), maxD))
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        return c
+    }
+
+    fun monthLongLabel(year: Int, monthZeroBased: Int): String {
+        val c = Calendar.getInstance()
+        c.set(year, monthZeroBased, 1)
+        return String.format(Locale.getDefault(), "%tB %tY", c, c)
+    }
+
+    fun monthShortLabel(year: Int, monthZeroBased: Int): String {
+        val c = Calendar.getInstance()
+        c.set(year, monthZeroBased, 1)
+        return String.format(Locale.getDefault(), "%tb", c)
+    }
+
+    fun friendlyDateHeader(ymd: String): String {
+        val parts = ymd.split("-")
+        if (parts.size != 3) return ymd
+        val c = Calendar.getInstance()
+        c.set(parts[0].toIntOrNull() ?: return ymd, (parts[1].toIntOrNull() ?: 1) - 1, parts[2].toIntOrNull() ?: 1)
+        return String.format(Locale.getDefault(), "%ta, %te %tb", c, c, c)
+    }
+
+    fun todayDayOfMonth(): Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
+
+    data class DueInfo(val daysUntil: Int, val label: String)
+
+    fun dueInfo(dayOfMonth: Int): DueInfo {
+        val now = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        var target = clampDate(now.get(Calendar.YEAR), now.get(Calendar.MONTH), dayOfMonth)
+        if (target.before(now)) {
+            val nextM = now.get(Calendar.MONTH) + 1
+            val y = now.get(Calendar.YEAR) + if (nextM > 11) 1 else 0
+            target = clampDate(y, nextM % 12, dayOfMonth)
+        }
+        val days = round((target.timeInMillis - now.timeInMillis) / 86_400_000.0).toInt()
+        val dateStr = String.format(Locale.getDefault(), "%te %tb", target, target).trim()
+        val prefix = when (days) {
+            0 -> "Due today"
+            1 -> "Due tomorrow"
+            else -> "Due in $days days"
+        }
+        return DueInfo(days, "$prefix · $dateStr")
+    }
+
+    fun goalMonthlyNeed(saved: Double, target: Double, targetDateYmd: String, currency: String): String {
+        if (saved >= target || targetDateYmd.isBlank()) return ""
+        val parts = targetDateYmd.split("-")
+        if (parts.size != 3) return ""
+        val cal = Calendar.getInstance()
+        cal.set(parts[0].toIntOrNull() ?: return "", (parts[1].toIntOrNull() ?: 1) - 1, parts[2].toIntOrNull() ?: 1)
+        val monthsLeft = ceil((cal.timeInMillis - System.currentTimeMillis()) / 2_592_000_000.0).toInt().coerceAtLeast(1)
+        return " · ${formatMoney((target - saved) / monthsLeft, currency)}/month"
+    }
+
+    fun ruleCategory(text: String, rules: List<CategoryRuleEntity>): String? {
+        val lower = text.lowercase(Locale.getDefault())
+        val sorted = rules.sortedByDescending { it.keyword.length }
+        for (rule in sorted) {
+            if (rule.keyword.isNotEmpty() && lower.contains(rule.keyword)) {
+                return rule.categoryName
+            }
+        }
+        return null
+    }
+
+    fun guessCategory(text: String, rules: List<CategoryRuleEntity>): String {
+        ruleCategory(text, rules)?.let { return it }
+        val s = text.lowercase(Locale.getDefault())
+        val patterns = listOf(
+            "Food" to Regex("swiggy|zomato|restaurant|cafe|food|pizza|dominos|mcdonald"),
+            "Transport" to Regex("uber|ola|rapido|irctc|metro|fuel|petrol|fastag|redbus"),
+            "Shopping" to Regex("amazon|flipkart|myntra|ajio|mart|store"),
+            "Bills" to Regex("electric|bescom|jio|airtel|recharge|bill|insurance|gas|broadband"),
+            "Health" to Regex("pharma|apollo|hospital|clinic|medic"),
+            "Fun" to Regex("netflix|prime|hotstar|spotify|bookmyshow|movie")
+        )
+        for ((cat, regex) in patterns) {
+            if (regex.containsMatchIn(s)) return cat
+        }
+        return "Other"
+    }
+
+    fun parseSmsDate(msg: String): String {
+        val months = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+        var d = 0
+        var mo = 0
+        var y = 0
+        val r1 = Regex("""\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b""").find(msg)
+        if (r1 != null) {
+            d = r1.groupValues[1].toIntOrNull() ?: 0
+            mo = r1.groupValues[2].toIntOrNull() ?: 0
+            y = r1.groupValues[3].toIntOrNull() ?: 0
+        } else {
+            val r2 = Regex("""\b(\d{1,2})[-/. ]?([A-Za-z]{3})[a-z]*[-/., ]*(\d{2,4})\b""").find(msg)
+            if (r2 != null) {
+                val idx = months.indexOf(r2.groupValues[2].lowercase(Locale.US))
+                if (idx >= 0) {
+                    d = r2.groupValues[1].toIntOrNull() ?: 0
+                    mo = idx + 1
+                    y = r2.groupValues[3].toIntOrNull() ?: 0
+                }
+            }
+        }
+        if (d <= 0 || y <= 0 || mo !in 1..12 || d > 31) return todayYmd()
+        if (y < 100) y += 2000
+        val cal = Calendar.getInstance()
+        cal.set(y, mo - 1, d, 0, 0, 0)
+        return if (cal.timeInMillis > System.currentTimeMillis() + 86_400_000L) todayYmd()
+        else formatYmd(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+    }
+
+    fun parseBankSms(text: String, rules: List<CategoryRuleEntity>): List<TransactionEntity> {
+        val results = mutableListOf<TransactionEntity>()
+        val amountRe = Regex("""(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+        val debitRe = Regex("""debited|spent|paid|sent|withdrawn|purchase|txn""", RegexOption.IGNORE_CASE)
+        val creditRe = Regex("""credited|received|deposited""", RegexOption.IGNORE_CASE)
+        val merchantRe = Regex("""(?:\bto\b|\bat\b|\bfrom\b|info[:-]?)\s+([A-Za-z0-9][A-Za-z0-9 &._@-]{2,28})""", RegexOption.IGNORE_CASE)
+        val trimTailRe = Regex("""\s+(on|ref|upi|avl|bal|is|via)\b.*$""", RegexOption.IGNORE_CASE)
+        val refRe = Regex("""(?:upi\s*ref(?:erence)?(?:\s*no)?|ref(?:erence)?\s*no\.?|rrn|ref)\s*[:.-]?\s*(\d{6,})""", RegexOption.IGNORE_CASE)
+
+        val blocks = text.split(Regex("""\n\s*\n"""))
+        var seq = 0L
+        for (m in blocks) {
+            val aMatch = amountRe.find(m) ?: continue
+            val isOut = debitRe.containsMatchIn(m)
+            val isInc = creditRe.containsMatchIn(m) && !isOut
+            if (!isOut && !isInc) continue
+            val amt = aMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
+            if (amt <= 0) continue
+            val wMatch = merchantRe.find(m)
+            val note = wMatch?.groupValues?.get(1)?.replace(trimTailRe, "")?.trim()?.ifEmpty { "Bank SMS" } ?: "Bank SMS"
+            val ref = refRe.find(m)?.groupValues?.get(1)
+            results.add(
+                TransactionEntity(
+                    id = System.currentTimeMillis() + (seq++),
+                    amount = amt,
+                    category = if (isInc) "Income" else guessCategory(m, rules),
+                    isIncome = isInc,
+                    note = note,
+                    tags = "sms",
+                    date = parseSmsDate(m),
+                    paymentMode = "",
+                    ref = ref
+                )
+            )
+        }
+        return results
+    }
+
+    fun parseCsv(text: String, rules: List<CategoryRuleEntity>): Pair<List<TransactionEntity>, String?> {
+        val lines = text.split(Regex("""\r?\n""")).filter { it.trim().isNotEmpty() }
+        if (lines.size < 2) return emptyList<TransactionEntity>() to "No rows found"
+
+        fun splitLine(line: String): List<String> {
+            val cols = mutableListOf<String>()
+            val sb = StringBuilder()
+            var inQuotes = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                if (c == '"') {
+                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                        sb.append('"')
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                    }
+                } else if (c == ',' && !inQuotes) {
+                    cols.add(sb.toString().trim())
+                    sb.clear()
+                } else {
+                    sb.append(c)
+                }
+                i++
+            }
+            cols.add(sb.toString().trim())
+            return cols
+        }
+
+        val headers = splitLine(lines[0]).map { it.lowercase(Locale.US) }
+        fun idxOf(re: Regex): Int = headers.indexOfFirst { re.containsMatchIn(it) }
+
+        val cd = idxOf(Regex("date"))
+        val cn = idxOf(Regex("desc|narr|particular|detail|remark|note"))
+        val cdr = idxOf(Regex("debit|withdraw"))
+        val ccr = idxOf(Regex("credit|deposit"))
+        val ca = idxOf(Regex("^amount|amt"))
+
+        if (cd < 0 || (ca < 0 && cdr < 0 && ccr < 0)) {
+            return emptyList<TransactionEntity>() to "Need a Date column and Amount or Debit/Credit columns"
+        }
+
+        fun parseNum(v: String?): Double =
+            (v ?: "").replace(Regex("""[^\d.-]"""), "").toDoubleOrNull() ?: 0.0
+
+        val dmyRe = Regex("""^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$""")
+        val isoRe = Regex("""^\d{4}-\d{2}-\d{2}""")
+        val out = mutableListOf<TransactionEntity>()
+        var seq = 0L
+
+        for (line in lines.drop(1)) {
+            val cols = splitLine(line)
+            val dStr = cols.getOrNull(cd) ?: ""
+            val m = dmyRe.find(dStr)
+            val dt = when {
+                m != null -> {
+                    val yr = m.groupValues[3].let { if (it.length == 2) "20$it" else it }
+                    val mo = m.groupValues[2].padStart(2, '0')
+                    val dy = m.groupValues[1].padStart(2, '0')
+                    "$yr-$mo-$dy"
+                }
+                isoRe.containsMatchIn(dStr) -> dStr.take(10)
+                else -> continue
+            }
+            val dr = if (cdr >= 0) parseNum(cols.getOrNull(cdr)) else 0.0
+            val cr = if (ccr >= 0) parseNum(cols.getOrNull(ccr)) else 0.0
+            val a = if (ca >= 0) parseNum(cols.getOrNull(ca)) else 0.0
+            var isInc = false
+            var amt = 0.0
+            when {
+                dr > 0 -> amt = dr
+                cr > 0 -> { amt = cr; isInc = true }
+                a != 0.0 -> { amt = abs(a); isInc = a > 0 }
+            }
+            if (amt <= 0) continue
+            val note = (if (cn >= 0) cols.getOrNull(cn) else "Bank")?.take(40) ?: "Bank"
+            out.add(
+                TransactionEntity(
+                    id = System.currentTimeMillis() + (seq++),
+                    amount = amt,
+                    category = if (isInc) "Income" else guessCategory(note, rules),
+                    isIncome = isInc,
+                    note = note,
+                    tags = "import",
+                    date = dt
+                )
+            )
+        }
+        return out to null
+    }
+
+    fun exportToCsv(items: List<TransactionEntity>): String {
+        fun q(s: Any?): String = "\"${(s ?: "").toString().replace("\"", "\"\"")}\""
+        val header = "Date,Type,Category,Note,Tags,Amount"
+        val rows = items.sortedBy { it.date }.map { tx ->
+            listOf(
+                tx.date,
+                if (tx.isIncome) "Income" else "Expense",
+                tx.category,
+                tx.note,
+                tx.tags,
+                tx.amount
+            ).joinToString(",") { q(it) }
+        }
+        return (listOf(header) + rows).joinToString("\n")
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Expense Manager",
+  "description": "Offline-first personal expense, budget, debt, and savings manager with insights, SMS/CSV import, PIN lock, encrypted backup, and PDF statements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
