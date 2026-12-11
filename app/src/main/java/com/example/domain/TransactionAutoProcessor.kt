@@ -223,14 +223,25 @@ object TransactionAutoProcessor {
         }
     }
 
+    data class ScannedSmsCandidate(
+        val id: Long,
+        val tx: TransactionEntity,
+        val sender: String,
+        val rawSnippet: String
+    )
+
     /**
-     * Scans recent SMS messages from the device inbox (requires READ_SMS permission) and imports
-     * any bank/UPI transactions not already present.
+     * Scans recent SMS messages from the device inbox (requires READ_SMS permission) and returns
+     * candidate bank/UPI transactions for explicit user confirmation — never auto-saving or
+     * auto-deducting from current account balances.
      */
-    suspend fun scanRecentSmsInbox(context: Context, daysBack: Int = 7): Int = withContext(Dispatchers.IO) {
+    suspend fun findRecentSmsCandidates(
+        context: Context,
+        daysBack: Int = 7
+    ): List<ScannedSmsCandidate> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val hasRead = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
-        if (!hasRead) return@withContext 0
+        if (!hasRead) return@withContext emptyList()
 
         processMutex.withLock {
             val db = ExpenseDatabase.getInstance(appCtx)
@@ -245,7 +256,7 @@ object TransactionAutoProcessor {
             val existing = dao.getAllTransactions().toMutableList()
 
             val cutoffMs = System.currentTimeMillis() - (daysBack.toLong() * 86_400_000L)
-            var added = 0
+            val candidates = mutableListOf<ScannedSmsCandidate>()
             var seq = 0L
 
             try {
@@ -292,21 +303,24 @@ object TransactionAutoProcessor {
                         }
                         if (isDup) continue
 
-                        val finalTx = parsed.copy(id = System.currentTimeMillis() + (seq++))
-                        repo.saveTransaction(finalTx, null)
+                        val candidateId = System.currentTimeMillis() + (seq++)
+                        val finalTx = parsed.copy(id = candidateId)
                         existing.add(finalTx)
-                        added++
+                        candidates.add(
+                            ScannedSmsCandidate(
+                                id = candidateId,
+                                tx = finalTx,
+                                sender = sender.ifBlank { "Bank SMS" },
+                                rawSnippet = body.replace(Regex("""\s+"""), " ").trim().take(160)
+                            )
+                        )
                     }
                 }
             } catch (_: Exception) {
                 // Provider unavailable or permission revoked
             }
 
-            if (added > 0) {
-                repo.incrementAutoDetectedCount(added)
-                TodaySpendWidgetProvider.updateAllWidgets(appCtx)
-            }
-            added
+            candidates
         }
     }
 

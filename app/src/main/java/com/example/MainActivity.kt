@@ -26,8 +26,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -56,13 +58,16 @@ import com.example.domain.TransactionAutoProcessor
 import com.example.domain.TransactionNotificationListener
 import com.example.ui.ExpenseViewModel
 import com.example.ui.MainTab
+import com.example.ui.UpdateInstallState
 import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.screens.*
 import com.example.ui.sheets.AddEditRecurringSheetContent
 import com.example.ui.sheets.AddEditTransactionSheetContent
 import com.example.ui.sheets.AddSheetMode
+import com.example.ui.sheets.AdjustBalancesSheetContent
 import com.example.ui.sheets.ConfirmRecurringSheetContent
+import com.example.ui.sheets.ReviewScannedSmsSheetContent
 import com.example.ui.sheets.MonthlyBudgetSheetContent
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
@@ -212,6 +217,7 @@ private fun ExpenseManagerApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
     val mc = LocalMoneyColors.current
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -251,6 +257,7 @@ private fun ExpenseManagerApp(
     var showRecurringSheet by remember { mutableStateOf(false) }
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
     var confirmingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
+    var showAdjustBalancesSheet by remember { mutableStateOf(false) }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
@@ -745,7 +752,8 @@ private fun ExpenseManagerApp(
                                         onPayCard = { card ->
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.PayCard(card)
-                                        }
+                                        },
+                                        onAdjustBalances = { showAdjustBalancesSheet = true }
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
                                         uiState = uiState,
@@ -778,7 +786,8 @@ private fun ExpenseManagerApp(
                                         onAddCardOutstanding = viewModel::addCardOutstanding,
                                         onAddIou = viewModel::addIou,
                                         onSettleIou = viewModel::settleIou,
-                                        onDeleteIou = viewModel::deleteIou
+                                        onDeleteIou = viewModel::deleteIou,
+                                        onAdjustBalances = { showAdjustBalancesSheet = true }
                                     )
                                     MainTab.INSIGHTS -> InsightsScreen(
                                         uiState = uiState,
@@ -965,7 +974,17 @@ private fun ExpenseManagerApp(
                 AddEditRecurringSheetContent(
                     categories = uiState.categories,
                     editing = editingRecurring,
-                    onSave = viewModel::saveRecurring,
+                    onSave = { existing, name, amt, cat, day, alreadyPaid, logHistory ->
+                        viewModel.saveRecurring(
+                            existing = existing,
+                            name = name,
+                            amount = amt,
+                            category = cat,
+                            dayOfMonth = day,
+                            alreadyPaidThisMonth = alreadyPaid,
+                            logHistoryWithoutBalanceChange = logHistory
+                        )
+                    },
                     onDelete = viewModel::deleteRecurring,
                     onDismiss = { showRecurringSheet = false }
                 )
@@ -984,8 +1003,8 @@ private fun ExpenseManagerApp(
                     uiState = uiState,
                     recurring = rec,
                     monthName = MoneyUtils.monthNameOnly(uiState.viewYear, uiState.viewMonth),
-                    onConfirmDone = { amount, pm, dateYmd ->
-                        viewModel.confirmRecurringDone(rec, amount, pm, dateYmd)
+                    onConfirmDone = { amount, pm, dateYmd, adjustBalance ->
+                        viewModel.confirmRecurringDone(rec, amount, pm, dateYmd, adjustBalance)
                     },
                     onNotYet = {
                         RecurringReminderManager.cancelNotificationFor(context, rec.id)
@@ -995,6 +1014,46 @@ private fun ExpenseManagerApp(
                         viewModel.skipRecurringForMonth(rec.id)
                     },
                     onDismiss = { confirmingRecurring = null }
+                )
+            }
+        }
+
+        // Quick Adjust Current Bank & Cash Balances Sheet
+        if (showAdjustBalancesSheet) {
+            val adjSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showAdjustBalancesSheet = false },
+                sheetState = adjSheetState,
+                containerColor = mc.cardBackground
+            ) {
+                AdjustBalancesSheetContent(
+                    accounts = uiState.accounts,
+                    currency = uiState.currency,
+                    onSaveBalances = viewModel::updateAccountBalances,
+                    onAddNewAccount = {
+                        viewModel.selectTab(MainTab.DEBTS)
+                        debtSheet = DebtSheetState.EditAccount(null)
+                    },
+                    onDismiss = { showAdjustBalancesSheet = false }
+                )
+            }
+        }
+
+        // Review & Confirm Scanned 7-Day SMS Sheet (never auto-deducts or auto-saves without confirmation)
+        if (uiState.pendingScannedSms.isNotEmpty()) {
+            val smsReviewSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.dismissAllScannedSms() },
+                sheetState = smsReviewSheetState,
+                containerColor = mc.cardBackground
+            ) {
+                ReviewScannedSmsSheetContent(
+                    uiState = uiState,
+                    candidates = uiState.pendingScannedSms,
+                    onConfirmOne = viewModel::confirmScannedSmsItem,
+                    onConfirmAll = viewModel::confirmAllScannedSms,
+                    onSkipOne = viewModel::skipScannedSmsItem,
+                    onDismissAll = viewModel::dismissAllScannedSms
                 )
             }
         }
@@ -1056,17 +1115,32 @@ private fun ExpenseManagerApp(
             )
         }
 
-        // In-App GitHub Update Details Bottom Sheet
+        // In-App GitHub Update Details & PackageInstaller Bottom Sheet
         if (showUpdateSheet) {
             val info = uiState.updateInfo
             val driveLinked = uiState.prefs.driveSyncUri.isNotBlank()
+            val installedKeyFull = remember { AppUpdateManager.getInstalledSignatureSha256(context) }
+            val installedKeyShort = remember(installedKeyFull) { AppUpdateManager.shortFingerprint(installedKeyFull) }
+            val preflightSigMismatch = remember(info, installedKeyFull) {
+                val remote = info?.signingSha256.orEmpty()
+                remote.isNotBlank() && installedKeyFull.isNotBlank() && !remote.equals(installedKeyFull, ignoreCase = true)
+            }
+            val updateSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
             ModalBottomSheet(
-                onDismissRequest = { showUpdateSheet = false },
+                onDismissRequest = {
+                    showUpdateSheet = false
+                    if (updateInstallState !is UpdateInstallState.Downloading) {
+                        viewModel.resetUpdateInstallState()
+                    }
+                },
+                sheetState = updateSheetState,
                 containerColor = mc.cardBackground
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1096,7 +1170,7 @@ private fun ExpenseManagerApp(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                text = "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · Key $installedKeyShort",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = mc.mutedText
                             )
@@ -1123,9 +1197,14 @@ private fun ExpenseManagerApp(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                if (info.commitSha.isNotBlank()) {
+                                val metaParts = buildList {
+                                    if (info.commitSha.isNotBlank()) add("Commit ${info.commitSha}")
+                                    if (info.versionCode > 0) add("Build ${info.versionCode}")
+                                    if (info.signingSha256.isNotBlank()) add("Key ${AppUpdateManager.shortFingerprint(info.signingSha256)}")
+                                }
+                                if (metaParts.isNotEmpty()) {
                                     Text(
-                                        text = "Commit ${info.commitSha} · Build ${info.versionCode}",
+                                        text = metaParts.joinToString(" · "),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = mc.mutedText
                                     )
@@ -1134,56 +1213,260 @@ private fun ExpenseManagerApp(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = mc.income.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, mc.income.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VerifiedUser,
-                                contentDescription = null,
-                                tint = mc.income,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Zero data loss: Android updates this app in-place, keeping all your transactions, accounts, cards & settings intact.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                    // Live install status / diagnostic cards
+                    when (val st = updateInstallState) {
+                        is UpdateInstallState.Downloading -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Downloading APK inside app...", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        Text("${st.progressPct}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (st.progressPct / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                                    )
+                                }
+                            }
+                        }
+
+                        is UpdateInstallState.Verifying,
+                        is UpdateInstallState.Installing -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.4.dp)
+                                    Text(
+                                        text = if (st is UpdateInstallState.Verifying) "Verifying APK signing key & version..." else "Installing update in-place...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        is UpdateInstallState.NeedsInstallPermission -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = mc.warning.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "One-time permission needed",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.warning
+                                    )
+                                    Text(
+                                        text = "Allow Expense Manager to install updates directly (this bypasses Chrome & OnePlus browser blocks).",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { AppUpdateManager.openInstallUnknownAppsSettings(context) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f).testTag("allow_unknown_apps_btn")
+                                        ) {
+                                            Text("Allow Permission", fontWeight = FontWeight.Bold)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { viewModel.retryInstallDownloadedApk(st.apkPath) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f).testTag("continue_install_btn")
+                                        ) {
+                                            Text("Install Now", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateInstallState.SignatureMismatch -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = mc.danger.copy(alpha = 0.13f),
+                                border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Signing key mismatch found!",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.danger
+                                    )
+                                    Text(
+                                        text = "Installed key: ${st.installedKey}\nNew APK key: ${st.apkKey}\n\nAndroid blocks in-place updates whenever two builds have different signing keys (this causes 'App not installed').\n\nOne-time fix:\n1. Sync your data to Google Drive.\n2. Uninstall this older build ONCE.\n3. Install the new APK — after that, every future GitHub build uses the same key and updates in-place with zero data loss.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (driveLinked) {
+                                        FilledTonalButton(
+                                            onClick = { viewModel.syncToDriveNow(silent = false) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Sync Google Drive Backup Now", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateInstallState.Failed -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = mc.danger.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Update blocked: ${st.title}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.danger
+                                    )
+                                    Text(
+                                        text = st.message,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (st.rawReason.isNotBlank()) {
+                                        Text(
+                                            text = "System detail: ${st.rawReason}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                    st.apkPath?.let { path ->
+                                        OutlinedButton(
+                                            onClick = { viewModel.openDownloadedApkWithSystemInstaller(path) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.fillMaxWidth().testTag("fallback_system_installer_btn")
+                                        ) {
+                                            Text("Open APK with System Installer", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is UpdateInstallState.Succeeded -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = mc.income.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Update installed successfully!",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.income,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+
+                        UpdateInstallState.Idle -> {
+                            if (preflightSigMismatch && info != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = mc.warning.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Notice: Your installed build key ($installedKeyShort) differs from the GitHub release key (${AppUpdateManager.shortFingerprint(info.signingSha256)}). Sync to Google Drive, uninstall this old build once, and install the new APK.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = mc.income.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, mc.income.copy(alpha = 0.3f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            tint = mc.income,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Updates directly inside the app via Android PackageInstaller (bypasses Chrome) with zero data loss.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     Text(
-                        text = "Tip: If Google Play Protect blocks updating from Chrome (due to SMS/Notification auto-detect), open the downloaded APK from your Files app or temporarily pause Play Protect scanning while updating.",
+                        text = "OnePlus / OxygenOS note: If 'StdSP Core' blocks updates, go to Settings → Apps → App Management → ⋮ Show system → StdSP Core → Uninstall updates (or Disable), or allow Expense Manager under 'Install unknown apps'.",
                         style = MaterialTheme.typography.labelSmall,
                         color = mc.mutedText
                     )
 
                     if (info != null) {
+                        val busy = updateInstallState is UpdateInstallState.Downloading ||
+                            updateInstallState is UpdateInstallState.Verifying ||
+                            updateInstallState is UpdateInstallState.Installing
                         PrimaryActionButton(
-                            text = if (driveLinked) "Sync Drive & Update Now" else "Download & Update Now",
-                            onClick = {
-                                showUpdateSheet = false
-                                if (driveLinked) {
-                                    viewModel.syncToDriveNow(silent = true) {
-                                        if (!AppUpdateManager.openUpdateInBrowser(context, info)) {
-                                            viewModel.showToast("Could not open browser for update")
-                                        }
-                                    }
-                                } else {
-                                    if (!AppUpdateManager.openUpdateInBrowser(context, info)) {
-                                        viewModel.showToast("Could not open browser for update")
-                                    }
-                                }
+                            text = when {
+                                busy -> "Updating..."
+                                driveLinked -> "Sync Drive & Install In-App"
+                                else -> "Download & Install In-App"
                             },
+                            enabled = !busy,
+                            onClick = { viewModel.downloadAndInstallUpdate(info) },
                             modifier = Modifier.testTag("sheet_download_update_btn")
                         )
+                        TextButton(
+                            onClick = {
+                                if (!AppUpdateManager.openUpdateInBrowser(context, info)) {
+                                    viewModel.showToast("Could not open browser for update")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("sheet_browser_fallback_btn")
+                        ) {
+                            Text("Download manually in browser instead", color = mc.mutedText)
+                        }
                     } else {
                         PrimaryActionButton(
                             text = if (uiState.isCheckingUpdate) "Checking GitHub..." else "Check GitHub Now",
@@ -1193,10 +1476,15 @@ private fun ExpenseManagerApp(
                     }
 
                     TextButton(
-                        onClick = { showUpdateSheet = false },
+                        onClick = {
+                            showUpdateSheet = false
+                            if (updateInstallState !is UpdateInstallState.Downloading) {
+                                viewModel.resetUpdateInstallState()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Later", color = mc.mutedText)
+                        Text("Close", color = mc.mutedText)
                     }
                 }
             }

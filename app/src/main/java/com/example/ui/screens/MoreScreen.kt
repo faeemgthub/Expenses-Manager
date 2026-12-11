@@ -70,7 +70,7 @@ fun MoreScreen(
     onSaveCategory: (String?, String, String, String) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onSetCategoryBudget: (String, Double) -> Unit,
-    onAddRecurring: (String, Double, String, Int) -> Unit,
+    onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     onOpenSmsImport: () -> Unit,
     onPickCsvFile: () -> Unit,
@@ -649,10 +649,16 @@ fun MoreScreen(
                         } else {
                             Icon(Icons.Rounded.ManageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Scan last 7 days SMS", fontWeight = FontWeight.SemiBold)
+                            Text("Review last 7 days SMS", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Scans your last 7 days of bank/UPI SMS and lets you confirm each entry before saving (keeps your current balance safe).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
@@ -1357,34 +1363,15 @@ fun MoreScreen(
                         TextButton(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
                     }
                     is MoreSheetState.AddRecurring -> {
-                        val catNames = uiState.categories.map { it.name }
-                        var name by remember { mutableStateOf("") }
-                        var amt by remember { mutableStateOf("") }
-                        var catIdx by remember { mutableIntStateOf(catNames.indexOf("Bills").coerceAtLeast(0)) }
-                        var day by remember { mutableStateOf("1") }
-                        var err by remember { mutableStateOf("") }
-
-                        Text("Recurring entry", style = MaterialTheme.typography.headlineSmall)
-                        MoneyTextField(name, { name = it }, "Name (e.g. Netflix, SIP)")
-                        MoneyTextField(amt, { amt = it }, "Amount", keyboardType = KeyboardType.Decimal)
-                        if (catNames.isNotEmpty()) {
-                            MoneyDropdown("Category", catNames[catIdx], catNames, { catIdx = it })
-                        }
-                        MoneyTextField(day, { day = it }, "Day of month (1 to 31)", keyboardType = KeyboardType.Number)
-                        if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
-                        PrimaryActionButton("Save", onClick = {
-                            val a = amt.toDoubleOrNull()
-                            val d = day.toIntOrNull()
-                            when {
-                                name.isBlank() || a == null || a <= 0 -> err = "Enter a name and amount."
-                                d == null || d !in 1..31 -> err = "Day must be 1 to 31."
-                                else -> {
-                                    onAddRecurring(name.trim(), a, catNames.getOrElse(catIdx) { "Bills" }, d)
-                                    sheet = null
-                                }
-                            }
-                        })
-                        TextButton(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
+                        com.example.ui.sheets.AddEditRecurringSheetContent(
+                            categories = uiState.categories,
+                            editing = null,
+                            onSave = { _, name, amt, cat, day, alreadyPaid, logHistory ->
+                                onAddRecurring(name, amt, cat, day, alreadyPaid, logHistory)
+                            },
+                            scrollable = false,
+                            onDismiss = { sheet = null }
+                        )
                     }
                     is MoreSheetState.SetPin -> {
                         var pin by remember { mutableStateOf("") }

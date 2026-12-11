@@ -182,6 +182,63 @@ object MoneyUtils {
         return formatYmd(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
     }
 
+    data class LoanScheduleRow(
+        val monthIndex: Int,
+        val monthLabel: String,
+        val payment: Double,
+        val principalPart: Double,
+        val interestPart: Double,
+        val endingBalance: Double
+    )
+
+    data class LoanBreakdown(
+        val originalPrincipal: Double,
+        val outstanding: Double,
+        val paidPrincipal: Double,
+        val hasOriginalAmount: Boolean,
+        val paidPct: Double,
+        val remainingPct: Double,
+        val monthsRemaining: Int?,
+        val emiCoversInterest: Boolean,
+        val remainingInterest: Double,
+        val totalRemainingPayable: Double,
+        val extraInterestPctOfRemaining: Double,
+        val nextEmiInterest: Double,
+        val nextEmiPrincipal: Double,
+        val dailyInterestCost: Double,
+        val monthlyInterestNow: Double,
+        val payoffDateLabel: String,
+        val tenureLabel: String,
+        val fullTenureTotalInterest: Double?,
+        val fullTenureTotalPayable: Double?,
+        val upcomingSchedule: List<LoanScheduleRow>
+    )
+
+    data class PrepaymentImpact(
+        val extraAmount: Double,
+        val interestSaved: Double,
+        val monthsSaved: Int,
+        val newMonthsRemaining: Int,
+        val newPayoffDateLabel: String
+    )
+
+    fun formatMonthsAsYearsMonths(months: Int): String {
+        if (months <= 0) return "Paid off"
+        val years = months / 12
+        val remMonths = months % 12
+        return when {
+            years == 0 -> "${remMonths}m"
+            remMonths == 0 -> "${years}y"
+            else -> "${years}y ${remMonths}m"
+        }
+    }
+
+    fun futureMonthYearLabel(monthsAhead: Int): String {
+        val c = Calendar.getInstance()
+        c.add(Calendar.MONTH, monthsAhead.coerceAtLeast(0))
+        return String.format(Locale.getDefault(), "%tb %tY", c, c)
+    }
+
     fun loanMonthsRemaining(outstanding: Double, emi: Double, annualRatePct: Double): Int? {
         if (outstanding <= 0 || emi <= 0) return null
         val r = annualRatePct / 1200.0
@@ -196,6 +253,157 @@ object MoneyUtils {
             months++
         }
         return months
+    }
+
+    /** Computes full remaining amortization, remaining %, extra interest, daily interest burn, and upcoming EMI split. */
+    fun calculateLoanBreakdown(
+        originalAmount: Double,
+        outstanding: Double,
+        emi: Double,
+        annualRatePct: Double
+    ): LoanBreakdown {
+        val safeOut = outstanding.coerceAtLeast(0.0)
+        val hasOrig = originalAmount > 0.0
+        val baseOrig = if (hasOrig) maxOf(originalAmount, safeOut) else safeOut
+        val paidPrincipal = if (hasOrig) round2((baseOrig - safeOut).coerceAtLeast(0.0)) else 0.0
+        val remainingPct = if (baseOrig > 0.0) ((safeOut / baseOrig) * 100.0).coerceIn(0.0, 100.0) else 0.0
+        val paidPct = if (baseOrig > 0.0) (100.0 - remainingPct).coerceIn(0.0, 100.0) else 100.0
+
+        val monthlyRate = annualRatePct.coerceAtLeast(0.0) / 1200.0
+        val monthlyInterestNow = round2(safeOut * monthlyRate)
+        val dailyInterestCost = round2(safeOut * (annualRatePct.coerceAtLeast(0.0) / 100.0) / 365.0)
+
+        if (safeOut <= 0.01) {
+            return LoanBreakdown(
+                originalPrincipal = baseOrig,
+                outstanding = 0.0,
+                paidPrincipal = baseOrig,
+                hasOriginalAmount = hasOrig,
+                paidPct = 100.0,
+                remainingPct = 0.0,
+                monthsRemaining = 0,
+                emiCoversInterest = true,
+                remainingInterest = 0.0,
+                totalRemainingPayable = 0.0,
+                extraInterestPctOfRemaining = 0.0,
+                nextEmiInterest = 0.0,
+                nextEmiPrincipal = 0.0,
+                dailyInterestCost = 0.0,
+                monthlyInterestNow = 0.0,
+                payoffDateLabel = "Paid off",
+                tenureLabel = "Paid off",
+                fullTenureTotalInterest = null,
+                fullTenureTotalPayable = null,
+                upcomingSchedule = emptyList()
+            )
+        }
+
+        val coversInterest = emi > 0.0 && (monthlyRate <= 0.0 || emi > monthlyInterestNow + 0.01)
+        var rem = safeOut
+        var months = 0
+        var totalInterestRem = 0.0
+        var totalPayableRem = 0.0
+        val schedule = mutableListOf<LoanScheduleRow>()
+
+        if (coversInterest) {
+            while (rem > 0.01 && months < 600) {
+                months++
+                val interest = rem * monthlyRate
+                val principalPart = min(rem, emi - interest)
+                val payment = principalPart + interest
+                rem = (rem - principalPart).coerceAtLeast(0.0)
+                totalInterestRem += interest
+                totalPayableRem += payment
+                if (schedule.size < 6) {
+                    schedule.add(
+                        LoanScheduleRow(
+                            monthIndex = months,
+                            monthLabel = futureMonthYearLabel(months),
+                            payment = round2(payment),
+                            principalPart = round2(principalPart),
+                            interestPart = round2(interest),
+                            endingBalance = round2(rem)
+                        )
+                    )
+                }
+            }
+        }
+
+        val nextInt = monthlyInterestNow
+        val nextPrin = if (emi > 0.0) {
+            round2(min(safeOut, (emi - nextInt).coerceAtLeast(0.0)))
+        } else 0.0
+
+        val roundedRemInt = round2(totalInterestRem)
+        val roundedRemTotal = round2(if (coversInterest) totalPayableRem else safeOut)
+        val extraPct = if (safeOut > 0.0 && coversInterest) (roundedRemInt / safeOut) * 100.0 else 0.0
+
+        // Estimate full-tenure original interest if original amount & valid EMI are known
+        var fullInt: Double? = null
+        var fullPayable: Double? = null
+        if (hasOrig && emi > 0.0 && (monthlyRate <= 0.0 || emi > baseOrig * monthlyRate + 0.01)) {
+            var rFull = baseOrig
+            var mFull = 0
+            var intFull = 0.0
+            while (rFull > 0.01 && mFull < 600) {
+                mFull++
+                val i = rFull * monthlyRate
+                val p = min(rFull, emi - i)
+                rFull = (rFull - p).coerceAtLeast(0.0)
+                intFull += i
+            }
+            if (rFull <= 0.01) {
+                fullInt = round2(intFull)
+                fullPayable = round2(baseOrig + intFull)
+            }
+        }
+
+        return LoanBreakdown(
+            originalPrincipal = baseOrig,
+            outstanding = safeOut,
+            paidPrincipal = paidPrincipal,
+            hasOriginalAmount = hasOrig,
+            paidPct = paidPct,
+            remainingPct = remainingPct,
+            monthsRemaining = if (coversInterest) months else null,
+            emiCoversInterest = coversInterest,
+            remainingInterest = roundedRemInt,
+            totalRemainingPayable = roundedRemTotal,
+            extraInterestPctOfRemaining = extraPct,
+            nextEmiInterest = nextInt,
+            nextEmiPrincipal = nextPrin,
+            dailyInterestCost = dailyInterestCost,
+            monthlyInterestNow = monthlyInterestNow,
+            payoffDateLabel = if (coversInterest) futureMonthYearLabel(months) else "EMI too low",
+            tenureLabel = if (coversInterest) formatMonthsAsYearsMonths(months) else "—",
+            fullTenureTotalInterest = fullInt,
+            fullTenureTotalPayable = fullPayable,
+            upcomingSchedule = schedule
+        )
+    }
+
+    /** Simulates how much extra interest and tenure months a one-time prepayment saves. */
+    fun simulateLoanPrepayment(
+        outstanding: Double,
+        emi: Double,
+        annualRatePct: Double,
+        extraPayment: Double
+    ): PrepaymentImpact? {
+        if (outstanding <= 0.01 || emi <= 0.0 || extraPayment <= 0.0) return null
+        val base = calculateLoanBreakdown(outstanding, outstanding, emi, annualRatePct)
+        val baseMonths = base.monthsRemaining ?: return null
+        val newOut = (outstanding - extraPayment).coerceAtLeast(0.0)
+        val after = calculateLoanBreakdown(newOut, newOut, emi, annualRatePct)
+        val newMonths = after.monthsRemaining ?: 0
+        val interestSaved = round2((base.remainingInterest - after.remainingInterest).coerceAtLeast(0.0))
+        val monthsSaved = (baseMonths - newMonths).coerceAtLeast(0)
+        return PrepaymentImpact(
+            extraAmount = round2(min(extraPayment, outstanding)),
+            interestSaved = interestSaved,
+            monthsSaved = monthsSaved,
+            newMonthsRemaining = newMonths,
+            newPayoffDateLabel = if (newMonths == 0) "Paid off immediately" else futureMonthYearLabel(newMonths)
+        )
     }
 
     fun currentYearMonth(): Pair<Int, Int> {

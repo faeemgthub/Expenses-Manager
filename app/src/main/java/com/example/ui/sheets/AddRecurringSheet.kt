@@ -1,12 +1,19 @@
 package com.example.ui.sheets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Wallet
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -14,10 +21,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.CategoryEntity
 import com.example.data.RecurringEntity
+import com.example.domain.MoneyUtils
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PillChip
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
+import java.util.Calendar
 
 private val RECURRING_PRESETS = listOf(
     "Rent" to "Bills",
@@ -37,8 +47,17 @@ private val QUICK_DAYS = listOf(1, 5, 10, 15, 20, 28)
 fun AddEditRecurringSheetContent(
     categories: List<CategoryEntity>,
     editing: RecurringEntity?,
-    onSave: (existing: RecurringEntity?, name: String, amount: Double, category: String, dayOfMonth: Int) -> Unit,
+    onSave: (
+        existing: RecurringEntity?,
+        name: String,
+        amount: Double,
+        category: String,
+        dayOfMonth: Int,
+        alreadyPaidThisMonth: Boolean,
+        logHistoryWithoutBalanceChange: Boolean
+    ) -> Unit,
     onDelete: ((Long) -> Unit)? = null,
+    scrollable: Boolean = true,
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -46,18 +65,50 @@ fun AddEditRecurringSheetContent(
         ?: categories.firstOrNull()?.name
         ?: "Bills"
 
+    val now = remember { Calendar.getInstance() }
+    val curYear = now.get(Calendar.YEAR)
+    val curMonth = now.get(Calendar.MONTH)
+    val curYm = curYear * 12 + curMonth
+    val todayDay = now.get(Calendar.DAY_OF_MONTH)
+    val currentMonthName = remember(curYear, curMonth) { MoneyUtils.monthNameOnly(curYear, curMonth) }
+
     var name by remember(editing) { mutableStateOf(editing?.name ?: "") }
     var amt by remember(editing) { mutableStateOf(editing?.amount?.toString() ?: "") }
     var selectedCategory by remember(editing) { mutableStateOf(editing?.category ?: defaultCat) }
     var day by remember(editing) { mutableStateOf((editing?.dayOfMonth ?: 1).toString()) }
+    var alreadyPaidThisMonth by remember(editing) {
+        mutableStateOf(
+            if (editing != null) (editing.lastPostedYearMonth ?: -1) >= curYm
+            else 1 < todayDay
+        )
+    }
+    var userToggledPaid by remember(editing) { mutableStateOf(editing != null) }
+    var logInMonthReport by remember(editing) { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
+    fun onDayUpdated(newDayStr: String) {
+        day = newDayStr
+        err = ""
+        if (!userToggledPaid && editing == null) {
+            val d = newDayStr.toIntOrNull()
+            if (d != null && d in 1..31) {
+                alreadyPaidThisMonth = d < todayDay
+            }
+        }
+    }
+
+    val containerModifier = if (scrollable) {
+        Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
+            .padding(bottom = 28.dp)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    Column(
+        modifier = containerModifier,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
@@ -131,7 +182,7 @@ fun AddEditRecurringSheetContent(
 
         MoneyTextField(
             value = day,
-            onValueChange = { day = it.filter(Char::isDigit).take(2); err = "" },
+            onValueChange = { onDayUpdated(it.filter(Char::isDigit).take(2)) },
             label = "Day of month (1 to 31)",
             placeholder = "1",
             keyboardType = KeyboardType.Number,
@@ -146,8 +197,88 @@ fun AddEditRecurringSheetContent(
                 PillChip(
                     label = "Day $qd",
                     selected = day.toIntOrNull() == qd,
-                    onClick = { day = qd.toString(); err = "" }
+                    onClick = { onDayUpdated(qd.toString()) }
                 )
+            }
+        }
+
+        // Explicit "Already paid this month?" toggle so current Bank/Cash balance is never double-deducted
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = if (alreadyPaidThisMonth) mc.income.copy(alpha = 0.12f) else mc.surfacePill,
+            border = BorderStroke(
+                1.dp,
+                if (alreadyPaidThisMonth) mc.income.copy(alpha = 0.35f) else mc.dividerLine
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (alreadyPaidThisMonth) Icons.Rounded.CheckCircle else Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = if (alreadyPaidThisMonth) mc.income else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Already paid in $currentMonthName?",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (alreadyPaidThisMonth) {
+                                "Marked Done for $currentMonthName — will NOT deduct from your current Bank/Cash balance or In-hand cash."
+                            } else {
+                                "Pending for $currentMonthName — deducted from upcoming In-hand projection & reminded on Day ${day.ifBlank { "1" }}."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    Switch(
+                        checked = alreadyPaidThisMonth,
+                        onCheckedChange = {
+                            alreadyPaidThisMonth = it
+                            userToggledPaid = true
+                        },
+                        modifier = Modifier.testTag("recurring_already_paid_switch")
+                    )
+                }
+
+                if (alreadyPaidThisMonth && editing == null) {
+                    HorizontalDivider(color = mc.dividerLine, thickness = 0.7.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Include in $currentMonthName spend chart",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Logs expense history only — Bank/Cash balance stays untouched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                        Checkbox(
+                            checked = logInMonthReport,
+                            onCheckedChange = { logInMonthReport = it },
+                            modifier = Modifier.testTag("recurring_log_history_checkbox")
+                        )
+                    }
+                }
             }
         }
 
@@ -164,7 +295,15 @@ fun AddEditRecurringSheetContent(
                     name.isBlank() || a == null || a <= 0.0 -> err = "Enter a name and valid amount."
                     d == null || d !in 1..31 -> err = "Day must be between 1 and 31."
                     else -> {
-                        onSave(editing, name.trim(), a, selectedCategory, d)
+                        onSave(
+                            editing,
+                            name.trim(),
+                            a,
+                            selectedCategory,
+                            d,
+                            alreadyPaidThisMonth,
+                            alreadyPaidThisMonth && logInMonthReport
+                        )
                         onDismiss()
                     }
                 }
@@ -196,7 +335,7 @@ fun ConfirmRecurringSheetContent(
     uiState: com.example.ui.ExpenseUiState,
     recurring: RecurringEntity,
     monthName: String,
-    onConfirmDone: (actualAmount: Double, paymentMode: String, dateYmd: String) -> Unit,
+    onConfirmDone: (actualAmount: Double, paymentMode: String, dateYmd: String, adjustBalance: Boolean) -> Unit,
     onNotYet: () -> Unit,
     onSkipMonth: () -> Unit,
     onDismiss: () -> Unit
@@ -212,7 +351,8 @@ fun ConfirmRecurringSheetContent(
 
     var amountText by remember(recurring.id) { mutableStateOf(recurring.amount.toString()) }
     var selectedPm by remember(recurring.id) { mutableStateOf(defaultPm) }
-    var dateYmd by remember(recurring.id) { mutableStateOf(com.example.domain.MoneyUtils.todayYmd()) }
+    var dateYmd by remember(recurring.id) { mutableStateOf(MoneyUtils.todayYmd()) }
+    var adjustBalance by remember(recurring.id) { mutableStateOf(true) }
     var err by remember { mutableStateOf("") }
 
     Column(
@@ -229,7 +369,7 @@ fun ConfirmRecurringSheetContent(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "${cat.emoji} ${recurring.category} · Due day ${recurring.dayOfMonth} ($monthName). Confirm to log it into your expenses.",
+            text = "${cat.emoji} ${recurring.category} · Due day ${recurring.dayOfMonth} ($monthName). Confirm to mark it done for this month.",
             style = MaterialTheme.typography.bodySmall,
             color = mc.mutedText
         )
@@ -243,9 +383,56 @@ fun ConfirmRecurringSheetContent(
             modifier = Modifier.testTag("confirm_recurring_amount_input")
         )
 
+        // Safe toggle: prevent double-deducting if today's bank/cash balance already reflects this payment
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = if (adjustBalance) mc.surfacePill else mc.income.copy(alpha = 0.12f),
+            border = BorderStroke(
+                1.dp,
+                if (adjustBalance) mc.dividerLine else mc.income.copy(alpha = 0.35f)
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (adjustBalance) Icons.Rounded.Wallet else Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = if (adjustBalance) MaterialTheme.colorScheme.primary else mc.income,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Deduct from Bank/Cash balance",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (adjustBalance) {
+                            "Turn OFF if your current Bank/Cash balance already reflects this payment."
+                        } else {
+                            "Safe: marks Done for $monthName without deducting from your current Bank/Cash balance."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                }
+                Switch(
+                    checked = adjustBalance,
+                    onCheckedChange = { adjustBalance = it },
+                    modifier = Modifier.testTag("confirm_recurring_adjust_balance_switch")
+                )
+            }
+        }
+
         if (accountOptions.isNotEmpty()) {
             Text(
-                text = "Paid from",
+                text = if (adjustBalance) "Paid from (will be deducted)" else "Paid from (for record only — balance unchanged)",
                 style = MaterialTheme.typography.labelMedium,
                 color = mc.mutedText
             )
@@ -263,7 +450,7 @@ fun ConfirmRecurringSheetContent(
             }
         }
 
-        com.example.ui.components.DatePickerField(
+        DatePickerField(
             label = "Payment date",
             dateYmd = dateYmd,
             onDateSelected = { dateYmd = it }
@@ -274,13 +461,13 @@ fun ConfirmRecurringSheetContent(
         }
 
         PrimaryActionButton(
-            text = "Yes, Mark Done & Log",
+            text = if (adjustBalance) "Yes, Mark Done & Deduct" else "Mark Done (Keep Balance Unchanged)",
             onClick = {
                 val parsed = amountText.toDoubleOrNull()
                 if (parsed == null || parsed <= 0.0) {
                     err = "Enter a valid amount."
                 } else {
-                    onConfirmDone(parsed, selectedPm, dateYmd)
+                    onConfirmDone(parsed, selectedPm, dateYmd, adjustBalance)
                     onDismiss()
                 }
             },
@@ -291,12 +478,12 @@ fun ConfirmRecurringSheetContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            androidx.compose.material3.OutlinedButton(
+            OutlinedButton(
                 onClick = {
                     onNotYet()
                     onDismiss()
                 },
-                shape = androidx.compose.foundation.shape.CircleShape,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 46.dp)
@@ -304,12 +491,12 @@ fun ConfirmRecurringSheetContent(
             ) {
                 Text("Not yet", fontWeight = FontWeight.SemiBold)
             }
-            androidx.compose.material3.OutlinedButton(
+            OutlinedButton(
                 onClick = {
                     onSkipMonth()
                     onDismiss()
                 },
-                shape = androidx.compose.foundation.shape.CircleShape,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 46.dp)

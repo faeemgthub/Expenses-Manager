@@ -14,13 +14,35 @@ import com.example.domain.RecurringReminderManager
 import com.example.domain.SecurityUtils
 import com.example.domain.TransactionAutoProcessor
 import com.example.domain.UpdateCheckResult
+import com.example.domain.UpdateInstallReceiver
 import com.example.widget.TodaySpendWidgetProvider
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Calendar
 import kotlin.math.min
+
+sealed interface UpdateInstallState {
+    data object Idle : UpdateInstallState
+    data class Downloading(val progressPct: Int) : UpdateInstallState
+    data object Verifying : UpdateInstallState
+    data object Installing : UpdateInstallState
+    data class NeedsInstallPermission(val apkPath: String) : UpdateInstallState
+    data class SignatureMismatch(
+        val installedKey: String,
+        val apkKey: String,
+        val apkPath: String
+    ) : UpdateInstallState
+    data class Failed(
+        val title: String,
+        val message: String,
+        val rawReason: String = "",
+        val apkPath: String? = null
+    ) : UpdateInstallState
+    data object Succeeded : UpdateInstallState
+}
 
 enum class MainTab(val title: String) {
     SPEND("Home"),
@@ -126,7 +148,8 @@ data class ExpenseUiState(
     val updateBannerDismissed: Boolean = false,
     val isSyncingDrive: Boolean = false,
     val pendingEncryptedDrivePayload: String? = null,
-    val isScanningSms: Boolean = false
+    val isScanningSms: Boolean = false,
+    val pendingScannedSms: List<TransactionAutoProcessor.ScannedSmsCandidate> = emptyList()
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
@@ -523,6 +546,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _isSyncingDrive = MutableStateFlow(false)
     private val _pendingEncryptedDrivePayload = MutableStateFlow<String?>(null)
     private val _isScanningSms = MutableStateFlow(false)
+    private val _pendingScannedSms = MutableStateFlow<List<TransactionAutoProcessor.ScannedSmsCandidate>>(emptyList())
+
+    private val _updateInstallState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
+    val updateInstallState: StateFlow<UpdateInstallState> = _updateInstallState.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -610,19 +637,24 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val updateBannerDismissed: Boolean,
         val isSyncingDrive: Boolean,
         val pendingEncryptedDrivePayload: String?,
-        val isScanningSms: Boolean
+        val isScanningSms: Boolean,
+        val pendingScannedSms: List<TransactionAutoProcessor.ScannedSmsCandidate>
     )
 
     private val syncUpdateFlow: Flow<SyncUpdateBundle> = combine(
-        combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg) { u, c, m -> Triple(u, c, m) },
+        combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg, _pendingScannedSms) { u, c, m, sms ->
+            arrayOf(u, c, m, sms)
+        },
         combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload, _isScanningSms) { d, s, p, sc ->
-            SyncUpdateBundle(null, false, "", d, s, p, sc)
+            SyncUpdateBundle(null, false, "", d, s, p, sc, emptyList())
         }
     ) { a, b ->
+        @Suppress("UNCHECKED_CAST")
         b.copy(
-            updateInfo = a.first,
-            isCheckingUpdate = a.second,
-            updateStatusMsg = a.third
+            updateInfo = a[0] as AppUpdateInfo?,
+            isCheckingUpdate = a[1] as Boolean,
+            updateStatusMsg = a[2] as String,
+            pendingScannedSms = a[3] as List<TransactionAutoProcessor.ScannedSmsCandidate>
         )
     }
 
@@ -661,7 +693,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             updateBannerDismissed = su.updateBannerDismissed,
             isSyncingDrive = su.isSyncingDrive,
             pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload,
-            isScanningSms = su.isScanningSms
+            isScanningSms = su.isScanningSms,
+            pendingScannedSms = su.pendingScannedSms
         )
     }.stateIn(
         scope = viewModelScope,
@@ -688,6 +721,33 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
         startAutoDriveSyncObserver()
         startWidgetRefreshObserver()
+        observeInstallEvents()
+    }
+
+    private fun observeInstallEvents() {
+        viewModelScope.launch {
+            UpdateInstallReceiver.installEvents.collect { evt ->
+                if (evt.status == android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                    _updateInstallState.value = UpdateInstallState.Succeeded
+                    showToast("Update installed!")
+                } else {
+                    val lastApkPath = when (val cur = _updateInstallState.value) {
+                        is UpdateInstallState.NeedsInstallPermission -> cur.apkPath
+                        is UpdateInstallState.Failed -> cur.apkPath
+                        else -> File(getApplication<Application>().cacheDir, "updates")
+                            .listFiles()
+                            ?.maxByOrNull { it.lastModified() }
+                            ?.absolutePath
+                    }
+                    _updateInstallState.value = UpdateInstallState.Failed(
+                        title = evt.statusName,
+                        message = evt.friendlyMessage,
+                        rawReason = evt.rawMessage,
+                        apkPath = lastApkPath
+                    )
+                }
+            }
+        }
     }
 
     @OptIn(FlowPreview::class)
@@ -902,6 +962,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateAccountBalances(updatedAccounts: List<AccountEntity>) {
+        viewModelScope.launch {
+            repo.saveAccounts(updatedAccounts)
+            showToast("Current balances updated")
+        }
+    }
+
     fun recordTransfer(fromKey: String, toKey: String, amount: Double, date: String) {
         viewModelScope.launch {
             repo.recordTransfer(fromKey, toKey, amount, date)
@@ -1032,19 +1099,55 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Recurring
-    fun addRecurring(name: String, amount: Double, category: String, dayOfMonth: Int) {
-        saveRecurring(null, name, amount, category, dayOfMonth)
+    fun addRecurring(
+        name: String,
+        amount: Double,
+        category: String,
+        dayOfMonth: Int,
+        alreadyPaidThisMonth: Boolean = false,
+        logHistoryWithoutBalanceChange: Boolean = false
+    ) {
+        saveRecurring(
+            existing = null,
+            name = name,
+            amount = amount,
+            category = category,
+            dayOfMonth = dayOfMonth,
+            alreadyPaidThisMonth = alreadyPaidThisMonth,
+            logHistoryWithoutBalanceChange = logHistoryWithoutBalanceChange
+        )
     }
 
-    fun saveRecurring(existing: RecurringEntity?, name: String, amount: Double, category: String, dayOfMonth: Int) {
+    fun saveRecurring(
+        existing: RecurringEntity?,
+        name: String,
+        amount: Double,
+        category: String,
+        dayOfMonth: Int,
+        alreadyPaidThisMonth: Boolean? = null,
+        logHistoryWithoutBalanceChange: Boolean = false
+    ) {
         viewModelScope.launch {
-            repo.saveRecurring(existing, name, amount, category, dayOfMonth)
+            repo.saveRecurring(
+                existing = existing,
+                name = name,
+                amount = amount,
+                category = category,
+                dayOfMonth = dayOfMonth,
+                alreadyPaidThisMonth = alreadyPaidThisMonth,
+                logHistoryWithoutBalanceChange = logHistoryWithoutBalanceChange
+            )
             val prefs = prefsRepo.getSnapshot()
             if (prefs.recurringRemindersEnabled) {
                 RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
                 RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
             }
-            showToast(if (existing == null) "Reminder set for day $dayOfMonth each month" else "Recurring entry updated")
+            val toastMsg = when {
+                existing != null -> "Recurring entry updated"
+                alreadyPaidThisMonth == true -> "Saved as already paid this month (balance unchanged)"
+                else -> "Reminder set for day $dayOfMonth each month"
+            }
+            showToast(toastMsg)
         }
     }
 
@@ -1052,7 +1155,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         rec: RecurringEntity,
         actualAmount: Double = rec.amount,
         paymentMode: String = "",
-        dateYmd: String = MoneyUtils.todayYmd()
+        dateYmd: String = MoneyUtils.todayYmd(),
+        adjustBalance: Boolean = true
     ) {
         viewModelScope.launch {
             val (y, m) = _viewYearMonth.value
@@ -1062,10 +1166,14 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 monthZeroBased = m,
                 actualAmount = actualAmount,
                 paymentMode = paymentMode,
-                dateYmd = dateYmd
+                dateYmd = dateYmd,
+                adjustBalance = adjustBalance
             )
             RecurringReminderManager.cancelNotificationFor(getApplication(), rec.id)
-            showToast("Marked ${rec.name} as done")
+            showToast(
+                if (adjustBalance) "Marked ${rec.name} as done"
+                else "Marked ${rec.name} as done (balance unchanged)"
+            )
         }
     }
 
@@ -1239,6 +1347,122 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         _updateBannerDismissed.value = true
     }
 
+    fun resetUpdateInstallState() {
+        _updateInstallState.value = UpdateInstallState.Idle
+    }
+
+    /**
+     * Downloads the GitHub Release APK directly inside the app, verifies its signing key and
+     * versionCode BEFORE invoking PackageInstaller, and installs in-place (bypassing Chrome).
+     */
+    fun downloadAndInstallUpdate(info: AppUpdateInfo) {
+        if (_updateInstallState.value is UpdateInstallState.Downloading ||
+            _updateInstallState.value is UpdateInstallState.Verifying ||
+            _updateInstallState.value is UpdateInstallState.Installing
+        ) return
+
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val snap = prefsRepo.getSnapshot()
+            if (snap.driveSyncUri.isNotBlank()) {
+                try {
+                    val json = repo.exportBackupJson()
+                    GoogleDriveSyncManager.writeBackupToUri(app, Uri.parse(snap.driveSyncUri), json)
+                    repo.markDriveSyncNow()
+                } catch (_: Exception) {
+                    // Best-effort pre-update backup
+                }
+            }
+
+            _updateInstallState.value = UpdateInstallState.Downloading(0)
+            val dlResult = AppUpdateManager.downloadApkWithProgress(app, info) { pct ->
+                _updateInstallState.value = UpdateInstallState.Downloading(pct)
+            }
+            val apkFile = dlResult.getOrElse { err ->
+                _updateInstallState.value = UpdateInstallState.Failed(
+                    title = "Download failed",
+                    message = err.localizedMessage ?: "Could not download the APK from GitHub.",
+                    apkPath = null
+                )
+                return@launch
+            }
+
+            verifyAndTriggerInstall(apkFile)
+        }
+    }
+
+    fun retryInstallDownloadedApk(apkPath: String) {
+        viewModelScope.launch {
+            val file = File(apkPath)
+            if (!file.exists()) {
+                _updateInstallState.value = UpdateInstallState.Failed(
+                    title = "APK missing",
+                    message = "Downloaded APK was cleared. Tap Download & Update again."
+                )
+                return@launch
+            }
+            verifyAndTriggerInstall(file)
+        }
+    }
+
+    fun openDownloadedApkWithSystemInstaller(apkPath: String) {
+        val file = File(apkPath)
+        if (!file.exists()) {
+            showToast("APK not found; download again")
+            return
+        }
+        if (!AppUpdateManager.openApkWithSystemInstaller(getApplication(), file)) {
+            showToast("Could not launch system installer")
+        }
+    }
+
+    private suspend fun verifyAndTriggerInstall(apkFile: File) {
+        val app = getApplication<Application>()
+        _updateInstallState.value = UpdateInstallState.Verifying
+        val inspection = AppUpdateManager.inspectDownloadedApk(app, apkFile)
+        if (inspection != null) {
+            if (!inspection.packageMatches) {
+                _updateInstallState.value = UpdateInstallState.Failed(
+                    title = "Package ID mismatch",
+                    message = "This APK has package '${inspection.packageName}' instead of '${app.packageName}'.",
+                    apkPath = apkFile.absolutePath
+                )
+                return
+            }
+            if (!inspection.signatureMatches) {
+                _updateInstallState.value = UpdateInstallState.SignatureMismatch(
+                    installedKey = AppUpdateManager.shortFingerprint(inspection.installedSha256),
+                    apkKey = AppUpdateManager.shortFingerprint(inspection.apkSha256),
+                    apkPath = apkFile.absolutePath
+                )
+                return
+            }
+            if (inspection.isDowngrade) {
+                _updateInstallState.value = UpdateInstallState.Failed(
+                    title = "Version downgrade",
+                    message = "Installed build (${inspection.installedVersionCode}) is newer than this APK (${inspection.apkVersionCode}). Push a new commit to GitHub to build a higher version.",
+                    apkPath = apkFile.absolutePath
+                )
+                return
+            }
+        }
+
+        if (!AppUpdateManager.canRequestPackageInstalls(app)) {
+            _updateInstallState.value = UpdateInstallState.NeedsInstallPermission(apkFile.absolutePath)
+            return
+        }
+
+        _updateInstallState.value = UpdateInstallState.Installing
+        val res = AppUpdateManager.installApkInApp(app, apkFile)
+        if (res.isFailure) {
+            _updateInstallState.value = UpdateInstallState.Failed(
+                title = "Installer error",
+                message = res.exceptionOrNull()?.localizedMessage ?: "Could not start in-app installer.",
+                apkPath = apkFile.absolutePath
+            )
+        }
+    }
+
     // Google Drive Sync, Backup & Restore (SAF Persistent URI)
     fun linkDriveSyncFile(uri: Uri) {
         viewModelScope.launch {
@@ -1365,11 +1589,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isScanningSms.value = true
             try {
-                val added = TransactionAutoProcessor.scanRecentSmsInbox(getApplication(), daysBack)
-                if (added > 0) {
-                    showToast("Auto-imported $added recent SMS ${if (added == 1) "transaction" else "transactions"}")
+                val found = TransactionAutoProcessor.findRecentSmsCandidates(getApplication(), daysBack)
+                if (found.isNotEmpty()) {
+                    _pendingScannedSms.value = found
                 } else {
-                    showToast("No new bank SMS found in the last $daysBack days")
+                    showToast("No new bank/UPI SMS found in the last $daysBack days")
                 }
             } catch (_: Exception) {
                 showToast("Could not scan SMS inbox")
@@ -1377,5 +1601,55 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 _isScanningSms.value = false
             }
         }
+    }
+
+    fun confirmScannedSmsItem(
+        candidateId: Long,
+        txToSave: TransactionEntity,
+        adjustBalance: Boolean
+    ) {
+        viewModelScope.launch {
+            repo.saveTransaction(txToSave, null, adjustBalance = adjustBalance)
+            repo.incrementAutoDetectedCount(1)
+            _pendingScannedSms.update { list -> list.filterNot { it.id == candidateId } }
+            TodaySpendWidgetProvider.updateAllWidgets(getApplication())
+            showToast(
+                if (adjustBalance) "Added ${txToSave.note.ifBlank { txToSave.category }}"
+                else "Added ${txToSave.note.ifBlank { txToSave.category }} (balance unchanged)"
+            )
+        }
+    }
+
+    fun confirmAllScannedSms(
+        items: List<Pair<Long, TransactionEntity>>,
+        adjustBalance: Boolean
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            var seq = 0L
+            items.forEach { (_, tx) ->
+                repo.saveTransaction(
+                    tx.copy(id = System.currentTimeMillis() + (seq++)),
+                    null,
+                    adjustBalance = adjustBalance
+                )
+            }
+            repo.incrementAutoDetectedCount(items.size)
+            val confirmedIds = items.map { it.first }.toSet()
+            _pendingScannedSms.update { list -> list.filterNot { it.id in confirmedIds } }
+            TodaySpendWidgetProvider.updateAllWidgets(getApplication())
+            showToast(
+                if (adjustBalance) "Confirmed ${items.size} SMS ${if (items.size == 1) "entry" else "entries"}"
+                else "Logged ${items.size} SMS ${if (items.size == 1) "entry" else "entries"} (balance unchanged)"
+            )
+        }
+    }
+
+    fun skipScannedSmsItem(candidateId: Long) {
+        _pendingScannedSms.update { list -> list.filterNot { it.id == candidateId } }
+    }
+
+    fun dismissAllScannedSms() {
+        _pendingScannedSms.value = emptyList()
     }
 }

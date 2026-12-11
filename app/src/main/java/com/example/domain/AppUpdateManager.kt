@@ -6,12 +6,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
@@ -20,6 +24,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -30,7 +38,19 @@ data class AppUpdateInfo(
     val publishedAt: String,
     val downloadUrl: String,
     val releasePageUrl: String,
-    val hasUpdate: Boolean
+    val hasUpdate: Boolean,
+    val signingSha256: String = ""
+)
+
+data class ApkInspection(
+    val packageName: String,
+    val packageMatches: Boolean,
+    val installedVersionCode: Long,
+    val apkVersionCode: Long,
+    val isDowngrade: Boolean,
+    val installedSha256: String,
+    val apkSha256: String,
+    val signatureMatches: Boolean
 )
 
 sealed class UpdateCheckResult {
@@ -43,12 +63,18 @@ object AppUpdateManager {
     const val EXTRA_OPEN_UPDATE = "com.example.EXTRA_OPEN_UPDATE"
     private const val NOTIFICATION_ID = 7042
     private val REPO_SLUG_REGEX = Regex("""^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$""")
-    private val ALLOWED_HOSTS = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    private val ALLOWED_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
@@ -69,7 +95,99 @@ object AppUpdateManager {
     fun isSafeGitHubUrl(url: String): Boolean {
         val uri = try { Uri.parse(url) } catch (_: Exception) { return false }
         val host = uri.host?.lowercase() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) && host in ALLOWED_HOSTS
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            (host in ALLOWED_HOSTS || host.endsWith(".githubusercontent.com"))
+    }
+
+    fun shortFingerprint(sha256: String): String {
+        val clean = sha256.trim().uppercase()
+        if (clean.isEmpty()) return "Unknown"
+        return clean.take(17)
+    }
+
+    /** Reads the SHA-256 signing certificate fingerprint of the currently installed app. */
+    fun getInstalledSignatureSha256(context: Context): String {
+        return try {
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+            extractSha256(pkgInfo)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun getInstalledVersionCode(context: Context): Long {
+        return try {
+            val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+        } catch (_: Exception) {
+            BuildConfig.VERSION_CODE.toLong()
+        }
+    }
+
+    private fun extractSha256(pkgInfo: PackageInfo?): String {
+        if (pkgInfo == null) return ""
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = pkgInfo.signingInfo
+            val signers = if (si?.hasMultipleSigners() == true) si.apkContentsSigners else si?.signingCertificateHistory
+            signers?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        }
+        if (certBytes == null || certBytes.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+        return digest.joinToString(":") { "%02X".format(it) }
+    }
+
+    /** Inspects a downloaded APK before installation to detect signature mismatches or version downgrades upfront. */
+    fun inspectDownloadedApk(context: Context, apkFile: File): ApkInspection? {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            @Suppress("DEPRECATION")
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return null
+            val apkPkg = archiveInfo.packageName.orEmpty()
+            val apkVer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            val installedVer = getInstalledVersionCode(context)
+            val installedSha = getInstalledSignatureSha256(context)
+            val apkSha = extractSha256(archiveInfo)
+            val sigMatches = installedSha.isBlank() || apkSha.isBlank() ||
+                installedSha.equals(apkSha, ignoreCase = true)
+
+            ApkInspection(
+                packageName = apkPkg,
+                packageMatches = apkPkg == context.packageName,
+                installedVersionCode = installedVer,
+                apkVersionCode = apkVer,
+                isDowngrade = apkVer in 1 until installedVer,
+                installedSha256 = installedSha,
+                apkSha256 = apkSha,
+                signatureMatches = sigMatches
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun checkForUpdate(rawRepo: String): UpdateCheckResult = withContext(Dispatchers.IO) {
@@ -122,6 +240,7 @@ object AppUpdateManager {
                 var remoteSha = ""
                 var remoteNotes = relNotes
                 var remotePublished = relPublished
+                var remoteSigningSha256 = ""
 
                 if (manifestUrl != null) {
                     try {
@@ -137,6 +256,7 @@ object AppUpdateManager {
                                     remoteVersionCode = mJson.optInt("versionCode", 0)
                                     remoteVersionName = mJson.optString("versionName", remoteVersionName)
                                     remoteSha = mJson.optString("commitSha", "")
+                                    remoteSigningSha256 = mJson.optString("signingSha256", "")
                                     val msg = mJson.optString("commitMessage", "").trim()
                                     if (msg.isNotEmpty()) remoteNotes = msg
                                     remotePublished = mJson.optString("publishedAt", remotePublished)
@@ -171,12 +291,151 @@ object AppUpdateManager {
                         publishedAt = remotePublished,
                         downloadUrl = safeDownload,
                         releasePageUrl = safePage,
-                        hasUpdate = isNewer
+                        hasUpdate = isNewer,
+                        signingSha256 = remoteSigningSha256
                     )
                 )
             }
         } catch (e: Exception) {
             UpdateCheckResult.Error("Could not reach GitHub: ${e.localizedMessage ?: "Check internet connection"}")
+        }
+    }
+
+    /** Downloads the APK directly inside app cache with live percentage progress (bypasses Chrome download issues). */
+    suspend fun downloadApkWithProgress(
+        context: Context,
+        info: AppUpdateInfo,
+        onProgress: (Int) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val url = info.downloadUrl
+            if (!isSafeGitHubUrl(url) || !url.contains(".apk", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalArgumentException("Release does not have a direct APK asset yet."))
+            }
+            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            // Clean previous cached APKs so storage stays tidy
+            updatesDir.listFiles()?.forEach { it.delete() }
+            val safeName = "ExpenseManager-v${info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")}.apk"
+            val targetFile = File(updatesDir, safeName)
+
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "ExpenseManager-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Download failed (HTTP ${resp.code})."))
+                }
+                val finalUrl = resp.request.url.toString()
+                if (!isSafeGitHubUrl(finalUrl)) {
+                    return@withContext Result.failure(SecurityException("Unexpected redirect host."))
+                }
+                val body = resp.body ?: return@withContext Result.failure(IllegalStateException("Empty APK response."))
+                val totalBytes = body.contentLength()
+                var downloaded = 0L
+                var lastPct = -1
+
+                body.byteStream().use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0L) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (targetFile.length() < 100_000L) {
+                    targetFile.delete()
+                    return@withContext Result.failure(IllegalStateException("Downloaded APK is incomplete."))
+                }
+                onProgress(100)
+                Result.success(targetFile)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else true
+    }
+
+    fun openInstallUnknownAppsSettings(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } else true
+    }
+
+    /**
+     * Installs the downloaded APK directly via Android's official PackageInstaller Session API.
+     * Results and exact error codes are delivered to UpdateInstallReceiver.
+     */
+    suspend fun installApkInApp(context: Context, apkFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                FileInputStream(apkFile).use { input ->
+                    session.openWrite("expense_manager_update.apk", 0L, apkFile.length()).use { out ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                        session.fsync(out)
+                    }
+                }
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                    action = UpdateInstallReceiver.ACTION_INSTALL_RESULT
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+                session.commit(pi.intentSender)
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Fallback: opens the already-downloaded local APK via FileProvider with Android's package installer. */
+    fun openApkWithSystemInstaller(context: Context, apkFile: File): Boolean {
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -230,7 +489,7 @@ object AppUpdateManager {
         }
     }
 
-    /** Opens the validated GitHub Release URL in the system browser so Android updates in-place safely. */
+    /** Opens the validated GitHub Release URL in the system browser as a manual fallback. */
     fun openUpdateInBrowser(context: Context, info: AppUpdateInfo): Boolean {
         val target = if (isSafeGitHubUrl(info.downloadUrl)) info.downloadUrl else info.releasePageUrl
         if (!isSafeGitHubUrl(target)) return false

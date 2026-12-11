@@ -52,23 +52,37 @@ class ExpenseRepository(
         }
     }
 
+    private fun hasNoBalanceTag(tags: String): Boolean =
+        tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("no-bal", ignoreCase = true) }
+
+    private fun withNoBalanceTag(tags: String): String {
+        if (hasNoBalanceTag(tags)) return tags
+        val trimmed = tags.trim().trimEnd(',')
+        return if (trimmed.isEmpty()) "no-bal" else "$trimmed,no-bal"
+    }
+
     private suspend fun applyTxBalanceEffect(tx: TransactionEntity, sign: Int) {
-        if (tx.paymentMode.isNotBlank()) {
+        if (tx.paymentMode.isNotBlank() && !hasNoBalanceTag(tx.tags)) {
             val delta = sign * (if (tx.isIncome) tx.amount else -tx.amount)
             adjustAccountOrCard(tx.paymentMode, delta)
         }
     }
 
-    suspend fun saveTransaction(tx: TransactionEntity, existing: TransactionEntity?) = withContext(Dispatchers.IO) {
+    suspend fun saveTransaction(
+        tx: TransactionEntity,
+        existing: TransactionEntity?,
+        adjustBalance: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        val finalTx = if (adjustBalance) tx else tx.copy(tags = withNoBalanceTag(tx.tags))
         if (existing != null) {
             applyTxBalanceEffect(existing, -1)
         }
-        dao.upsertTransaction(tx)
-        applyTxBalanceEffect(tx, 1)
-        if (!tx.isIncome) {
-            prefs.setLastSelection(tx.category, tx.paymentMode)
-            if (tx.note.length in 3..30) {
-                dao.upsertRule(CategoryRuleEntity(tx.note.lowercase(), tx.category))
+        dao.upsertTransaction(finalTx)
+        applyTxBalanceEffect(finalTx, 1)
+        if (!finalTx.isIncome) {
+            prefs.setLastSelection(finalTx.category, finalTx.paymentMode)
+            if (finalTx.note.length in 3..30) {
+                dao.upsertRule(CategoryRuleEntity(finalTx.note.lowercase(), finalTx.category))
             }
         }
     }
@@ -150,6 +164,12 @@ class ExpenseRepository(
 
     suspend fun saveAccount(account: AccountEntity) = withContext(Dispatchers.IO) {
         dao.upsertAccount(account)
+    }
+
+    suspend fun saveAccounts(accounts: List<AccountEntity>) = withContext(Dispatchers.IO) {
+        if (accounts.isNotEmpty()) {
+            dao.upsertAccounts(accounts)
+        }
     }
 
     suspend fun saveLoan(loan: LoanEntity) = withContext(Dispatchers.IO) {
@@ -327,8 +347,23 @@ class ExpenseRepository(
         dao.deleteCategory(name)
     }
 
-    suspend fun addRecurring(name: String, amount: Double, category: String, dayOfMonth: Int) = withContext(Dispatchers.IO) {
-        saveRecurring(null, name, amount, category, dayOfMonth)
+    suspend fun addRecurring(
+        name: String,
+        amount: Double,
+        category: String,
+        dayOfMonth: Int,
+        alreadyPaidThisMonth: Boolean? = null,
+        logHistoryWithoutBalanceChange: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        saveRecurring(
+            existing = null,
+            name = name,
+            amount = amount,
+            category = category,
+            dayOfMonth = dayOfMonth,
+            alreadyPaidThisMonth = alreadyPaidThisMonth,
+            logHistoryWithoutBalanceChange = logHistoryWithoutBalanceChange
+        )
     }
 
     suspend fun saveRecurring(
@@ -336,17 +371,30 @@ class ExpenseRepository(
         name: String,
         amount: Double,
         category: String,
-        dayOfMonth: Int
+        dayOfMonth: Int,
+        alreadyPaidThisMonth: Boolean? = null,
+        logHistoryWithoutBalanceChange: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val now = Calendar.getInstance()
-        // Only mark already posted if dayOfMonth strictly passed earlier in the month;
-        // if due today or later, leave pending so user receives reminder & confirmation.
-        val lastYm = existing?.lastPostedYearMonth ?: if (dayOfMonth < now.get(Calendar.DAY_OF_MONTH)) {
-            now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
-        } else null
+        val curYear = now.get(Calendar.YEAR)
+        val curMonth = now.get(Calendar.MONTH)
+        val curYm = curYear * 12 + curMonth
+        val recId = existing?.id ?: System.currentTimeMillis()
+
+        val lastYm: Int? = when (alreadyPaidThisMonth) {
+            true -> curYm
+            false -> {
+                val prev = existing?.lastPostedYearMonth
+                if (prev != null && prev >= curYm) curYm - 1 else prev
+            }
+            null -> existing?.lastPostedYearMonth ?: if (dayOfMonth < now.get(Calendar.DAY_OF_MONTH)) {
+                curYm
+            } else null
+        }
+
         dao.upsertRecurring(
             RecurringEntity(
-                id = existing?.id ?: System.currentTimeMillis(),
+                id = recId,
                 name = name,
                 amount = amount,
                 category = category,
@@ -354,16 +402,47 @@ class ExpenseRepository(
                 lastPostedYearMonth = lastYm
             )
         )
+
+        if (alreadyPaidThisMonth == true) {
+            prefs.clearRecurringSkipped(recId, curYm)
+            if (logHistoryWithoutBalanceChange) {
+                val ymPrefix = MoneyUtils.yearMonthKey(curYear, curMonth)
+                val alreadyLogged = dao.getAllTransactions().any { tx ->
+                    !tx.isIncome &&
+                        tx.date.startsWith(ymPrefix) &&
+                        tx.note.equals(name, ignoreCase = true) &&
+                        tx.tags.contains("recurring", ignoreCase = true)
+                }
+                if (!alreadyLogged) {
+                    val maxDay = MoneyUtils.daysInMonth(curYear, curMonth)
+                    val clampedDay = dayOfMonth.coerceIn(1, maxDay).coerceAtMost(now.get(Calendar.DAY_OF_MONTH))
+                    val txDate = MoneyUtils.formatYmd(curYear, curMonth, clampedDay)
+                    dao.upsertTransaction(
+                        TransactionEntity(
+                            id = System.currentTimeMillis() + 1L,
+                            amount = MoneyUtils.round2(amount.coerceAtLeast(0.01)),
+                            category = category,
+                            isIncome = false,
+                            note = name,
+                            tags = "recurring,no-bal",
+                            date = txDate,
+                            paymentMode = ""
+                        )
+                    )
+                }
+            }
+        }
     }
 
-    /** Logs a recurring entry once the user confirms it was done/paid, deducting from chosen paymentMode if set. */
+    /** Logs a recurring entry once the user confirms it was done/paid, optionally deducting from chosen paymentMode. */
     suspend fun confirmRecurringDone(
         rec: RecurringEntity,
         year: Int,
         monthZeroBased: Int,
         actualAmount: Double = rec.amount,
         paymentMode: String = "",
-        dateYmd: String = MoneyUtils.todayYmd()
+        dateYmd: String = MoneyUtils.todayYmd(),
+        adjustBalance: Boolean = true
     ): TransactionEntity = withContext(Dispatchers.IO) {
         val ym = year * 12 + monthZeroBased
         val tx = TransactionEntity(
@@ -372,7 +451,7 @@ class ExpenseRepository(
             category = rec.category,
             isIncome = false,
             note = rec.name,
-            tags = "recurring",
+            tags = if (adjustBalance) "recurring" else "recurring,no-bal",
             date = dateYmd,
             paymentMode = paymentMode
         )

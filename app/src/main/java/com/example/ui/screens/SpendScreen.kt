@@ -97,6 +97,7 @@ fun SpendScreen(
     onDeleteRecurring: (Long) -> Unit,
     onPayLoan: (LoanEntity) -> Unit,
     onPayCard: (CreditCardEntity) -> Unit,
+    onAdjustBalances: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -353,6 +354,7 @@ fun SpendScreen(
                     onNextMonth = onNextMonth,
                     onToggleHideBalances = onToggleHideBalances,
                     onGoToAccounts = onGoToAccounts,
+                    onAdjustBalances = onAdjustBalances,
                     onEditBudget = onEditBudget
                 )
 
@@ -461,6 +463,13 @@ fun SpendScreen(
                     accent = Color(0xFFF472B6),
                     onClick = { onQuickAdd(AddSheetMode.SPLIT, null) },
                     modifier = Modifier.testTag("qa_split")
+                )
+                QuickActionPill(
+                    icon = Icons.Rounded.Tune,
+                    label = "Adjust Balance",
+                    accent = mc.keptGold,
+                    onClick = onAdjustBalances,
+                    modifier = Modifier.testTag("qa_adjust_balance")
                 )
                 QuickActionPill(
                     icon = Icons.Rounded.Sms,
@@ -908,6 +917,7 @@ private fun TerracottaBalanceHeroCard(
     onNextMonth: () -> Unit,
     onToggleHideBalances: () -> Unit,
     onGoToAccounts: () -> Unit,
+    onAdjustBalances: () -> Unit,
     onEditBudget: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -1098,24 +1108,56 @@ private fun TerracottaBalanceHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onGoToAccounts)
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Total balance",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFFFCEEE6).copy(alpha = 0.9f)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Accounts",
-                        tint = Color(0xFFFCEEE6).copy(alpha = 0.85f),
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onGoToAccounts)
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Total balance",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFFCEEE6).copy(alpha = 0.9f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Accounts",
+                            tint = Color(0xFFFCEEE6).copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onAdjustBalances)
+                            .testTag("hero_adjust_balance_btn"),
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Adjust bank and cash balances",
+                                tint = Color(0xFFFCEEE6),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFCEEE6)
+                            )
+                        }
+                    }
                 }
 
                 Row(

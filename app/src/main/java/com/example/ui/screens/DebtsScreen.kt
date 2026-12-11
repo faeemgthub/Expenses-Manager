@@ -39,10 +39,12 @@ import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
+import com.example.ui.sheets.LoanDetailSheetContent
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -50,6 +52,7 @@ sealed class DebtSheetState {
     data object ChooseType : DebtSheetState()
     data class EditAccount(val account: com.example.data.AccountEntity?) : DebtSheetState()
     data class EditLoan(val loan: LoanEntity?) : DebtSheetState()
+    data class LoanDetail(val loanId: Long) : DebtSheetState()
     data class EditCard(val card: CreditCardEntity?) : DebtSheetState()
     data class PayEmi(val loan: LoanEntity) : DebtSheetState()
     data class PayCard(val card: CreditCardEntity) : DebtSheetState()
@@ -89,6 +92,7 @@ fun DebtsScreen(
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
     onDeleteIou: (IouEntity) -> Unit,
+    onAdjustBalances: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -105,6 +109,22 @@ fun DebtsScreen(
     val totalCards = uiState.cards.sumOf { it.outstanding }
     val totalCardLimit = uiState.cards.sumOf { it.creditLimit }
     val monthlyEmi = uiState.loans.filter { it.outstanding > 0 }.sumOf { it.emi }
+    val loanBreakdowns = remember(uiState.loans) {
+        uiState.loans.associate { loan ->
+            loan.id to MoneyUtils.calculateLoanBreakdown(
+                originalAmount = loan.originalAmount,
+                outstanding = loan.outstanding,
+                emi = loan.emi,
+                annualRatePct = loan.interestRate
+            )
+        }
+    }
+    val totalLoanOriginal = uiState.loans.filter { it.originalAmount > 0.0 }.sumOf { it.originalAmount }
+    val totalLoanOutstandingWithOrig = uiState.loans.filter { it.originalAmount > 0.0 }.sumOf { it.outstanding }
+    val overallLoanRemainingPct = if (totalLoanOriginal > 0.0) {
+        (totalLoanOutstandingWithOrig / totalLoanOriginal * 100.0).coerceIn(0.0, 100.0)
+    } else null
+    val totalExtraInterestLeft = loanBreakdowns.values.sumOf { it.remainingInterest ?: 0.0 }
     val unsettledIous = uiState.ious.filter { !it.isSettled }
     val toReceive = unsettledIous.filter { it.isLent }.sumOf { it.amount }
     val toPay = unsettledIous.filter { !it.isLent }.sumOf { it.amount }
@@ -130,20 +150,33 @@ fun DebtsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Bank & cash balances", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
                         Text(
                             text = MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances),
-                            style = com.example.ui.theme.MoneyTextStyles.kpiAmount
+                            style = com.example.ui.theme.MoneyTextStyles.kpiAmount,
+                            color = if (totalLiquid < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    FilledTonalButton(
-                        onClick = { onOpenSheet(DebtSheetState.EditAccount(null)) },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("accounts_add_wallet_btn")
-                    ) {
-                        Text("+ Account", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onAdjustBalances,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("accounts_adjust_balances_btn")
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Adjust", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = { onOpenSheet(DebtSheetState.EditAccount(null)) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("accounts_add_wallet_btn")
+                        ) {
+                            Text("+ Add", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -209,7 +242,21 @@ fun DebtsScreen(
                         color = mc.surfacePill
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Loans", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Loans", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                if (overallLoanRemainingPct != null && totalLoans > 0.0) {
+                                    Text(
+                                        text = "${String.format(Locale.US, "%.0f%%", overallLoanRemainingPct)} left",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             Text(
                                 MoneyUtils.displayMoney(totalLoans, uiState.currency, uiState.hideBalances),
                                 style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
@@ -217,8 +264,20 @@ fun DebtsScreen(
                             Text(
                                 "EMI ${MoneyUtils.displayMoney(monthlyEmi, uiState.currency, uiState.hideBalances)}/mo",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = mc.mutedText
+                                color = mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (totalExtraInterestLeft > 0.5) {
+                                Text(
+                                    text = "+${MoneyUtils.displayMoney(totalExtraInterestLeft, uiState.currency, uiState.hideBalances)} extra int.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF59E0B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     Surface(
@@ -333,80 +392,336 @@ fun DebtsScreen(
             }
         } else {
             items(uiState.loans, key = { "loan_${it.id}" }) { loan ->
-                val repaidRatio = if (loan.originalAmount > 0) {
-                    ((1.0 - loan.outstanding / loan.originalAmount).coerceIn(0.0, 1.0)).toFloat()
-                } else null
+                val breakdown = loanBreakdowns[loan.id] ?: MoneyUtils.calculateLoanBreakdown(
+                    originalAmount = loan.originalAmount,
+                    outstanding = loan.outstanding,
+                    emi = loan.emi,
+                    annualRatePct = loan.interestRate
+                )
                 val due = MoneyUtils.dueInfo(loan.dueDay)
-                val monthsLeft = MoneyUtils.loanMonthsRemaining(loan.outstanding, loan.emi, loan.interestRate)
                 val isArmed = armedDeleteId == loan.id
+                val remPctLabel = String.format(Locale.US, "%.1f%%", breakdown.remainingPct)
+                val paidPctLabel = String.format(Locale.US, "%.1f%%", breakdown.paidPct)
+                val extraPctLabel = String.format(Locale.US, "%.1f%%", breakdown.extraInterestPctOfRemaining)
+                val warmAmber = Color(0xFFF59E0B)
 
-                MoneyCard {
+                MoneyCard(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable { onOpenSheet(DebtSheetState.LoanDetail(loan.id)) }
+                        .testTag("loan_card_${loan.id}")
+                ) {
+                    // Header: Name + Rate/EMI + Outstanding & Remaining % Badge
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(loan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            if (monthsLeft != null && loan.outstanding > 0) {
+                            Text(
+                                text = loan.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "EMI ${MoneyUtils.displayMoney(loan.emi, uiState.currency, uiState.hideBalances)}" +
+                                    if (loan.interestRate > 0) " · ${loan.interestRate}% p.a." else " · 0% interest",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                            Text(
+                                text = if (loan.outstanding > 0) due.label else "Fully repaid 🎉",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (loan.outstanding > 0 && due.daysUntil <= 3) mc.danger else mc.mutedText
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = MoneyUtils.displayMoney(loan.outstanding, uiState.currency, uiState.hideBalances),
+                                style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (loan.outstanding <= 0.0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = mc.income.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "0% left · Paid",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.income,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            } else if (breakdown.hasOriginalAmount) {
+                                val remTint = when {
+                                    breakdown.remainingPct > 70.0 -> warmAmber
+                                    breakdown.remainingPct > 35.0 -> MaterialTheme.colorScheme.primary
+                                    else -> mc.income
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = remTint.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "$remPctLabel remaining",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = remTint,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Progress details of Remaining Outstanding vs Repaid
+                    if (breakdown.hasOriginalAmount) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$paidPctLabel repaid",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (loan.outstanding <= 0.0) mc.income else MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "$remPctLabel outstanding left",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = mc.mutedText
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(5.dp))
+                        AnimatedProgressBar(
+                            fraction = (breakdown.paidPct / 100.0).toFloat(),
+                            color = if (loan.outstanding <= 0.0) mc.income else MaterialTheme.colorScheme.primary,
+                            height = 8.dp
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Paid ${MoneyUtils.displayMoney(breakdown.paidPrincipal, uiState.currency, uiState.hideBalances)} of ${MoneyUtils.displayMoney(loan.originalAmount, uiState.currency, uiState.hideBalances)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (loan.outstanding > 0.0 && breakdown.payoffDateLabel != null && breakdown.tenureLabel != null) {
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    "~$monthsLeft months left",
+                                    text = "${breakdown.tenureLabel} · ${breakdown.payoffDateLabel}",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
-                        Text(
-                            MoneyUtils.displayMoney(loan.outstanding, uiState.currency, uiState.hideBalances),
-                            style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
-                        )
-                    }
-                    if (repaidRatio != null) {
+                    } else if (loan.outstanding > 0.0) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        AnimatedProgressBar(fraction = repaidRatio, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("${(repaidRatio * 100).roundToInt()}% repaid", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Set original amount in Edit for % progress",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (breakdown.payoffDateLabel != null && breakdown.tenureLabel != null) {
+                                Text(
+                                    text = "${breakdown.tenureLabel} · ${breakdown.payoffDateLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "EMI ${MoneyUtils.displayMoney(loan.emi, uiState.currency, uiState.hideBalances)}" +
-                            if (loan.interestRate > 0) " · ${loan.interestRate}% p.a." else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                    Text(
-                        text = if (loan.outstanding > 0) due.label else "Fully repaid 🎉",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (loan.outstanding > 0 && due.daysUntil <= 3) mc.danger else mc.mutedText
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Key Loan Interest & Payoff Insights Strip
+                    if (loan.outstanding > 0.0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (!breakdown.emiCoversInterest && loan.interestRate > 0.0 && loan.emi > 0.0) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = mc.danger.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.30f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = "EMI warning",
+                                        tint = mc.danger,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "EMI doesn't cover monthly interest (${MoneyUtils.displayMoney(breakdown.monthlyInterestNow, uiState.currency, uiState.hideBalances)}/mo). Tap Details to review.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.danger
+                                    )
+                                }
+                            }
+                        } else if (breakdown.remainingInterest != null && breakdown.totalRemainingPayable != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.surfacePill
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Extra interest",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                            Text(
+                                                text = MoneyUtils.displayMoney(breakdown.remainingInterest, uiState.currency, uiState.hideBalances),
+                                                style = com.example.ui.theme.MoneyTextStyles.rowAmount,
+                                                color = if (breakdown.remainingInterest > 0.0) warmAmber else mc.income,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "+$extraPctLabel of balance",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Total to pay",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                            Text(
+                                                text = MoneyUtils.displayMoney(breakdown.totalRemainingPayable, uiState.currency, uiState.hideBalances),
+                                                style = com.example.ui.theme.MoneyTextStyles.rowAmount,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val emisLeftLabel = breakdown.monthsRemaining?.let { "$it EMIs left" } ?: ""
+                                            if (emisLeftLabel.isNotEmpty()) {
+                                                Text(
+                                                    text = emisLeftLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (loan.interestRate > 0.0) {
+                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.7f))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Next EMI: ${MoneyUtils.displayMoney(breakdown.nextEmiInterest, uiState.currency, uiState.hideBalances)} int · ${MoneyUtils.displayMoney(breakdown.nextEmiPrincipal, uiState.currency, uiState.hideBalances)} prin",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "${MoneyUtils.displayMoney(breakdown.dailyInterestCost, uiState.currency, uiState.hideBalances)}/day",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = warmAmber
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (loan.outstanding > 0) {
                             FilledTonalButton(
                                 onClick = { onOpenSheet(DebtSheetState.PayEmi(loan)) },
                                 shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("loan_pay_emi_btn_${loan.id}")
                             ) {
-                                Text("Pay EMI", fontWeight = FontWeight.Bold)
+                                Text("Pay EMI", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                             }
                         }
-                        TextButton(onClick = { onOpenSheet(DebtSheetState.EditLoan(loan)) }) {
-                            Text("Edit")
+                        OutlinedButton(
+                            onClick = { onOpenSheet(DebtSheetState.LoanDetail(loan.id)) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("loan_details_btn_${loan.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Insights,
+                                contentDescription = "View loan details",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Details", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = { onOpenSheet(DebtSheetState.EditLoan(loan)) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("Edit", style = MaterialTheme.typography.labelMedium)
                         }
                         Spacer(modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            if (isArmed) {
-                                armedDeleteId = null
-                                onDeleteLoan(loan.id)
-                            } else armedDeleteId = loan.id
-                        }) {
+                        TextButton(
+                            onClick = {
+                                if (isArmed) {
+                                    armedDeleteId = null
+                                    onDeleteLoan(loan.id)
+                                } else armedDeleteId = loan.id
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
                             Text(
                                 text = if (isArmed) "Sure?" else "Delete",
-                                color = if (isArmed) mc.danger else mc.mutedText
+                                color = if (isArmed) mc.danger else mc.mutedText,
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }
@@ -489,8 +804,10 @@ fun DebtsScreen(
     }
 
     if (activeSheet != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = onDismissSheet,
+            sheetState = sheetState,
             containerColor = mc.cardBackground
         ) {
             DebtBottomSheetHost(
@@ -863,6 +1180,21 @@ private fun DebtBottomSheetHost(
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
+                }
+            }
+            is DebtSheetState.LoanDetail -> {
+                val loan = uiState.loans.firstOrNull { it.id == sheet.loanId }
+                if (loan == null) {
+                    Text("Loan not found", color = mc.mutedText)
+                } else {
+                    LoanDetailSheetContent(
+                        loan = loan,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
+                        onPayEmi = { onSelectType(DebtSheetState.PayEmi(loan)) },
+                        onEditLoan = { onSelectType(DebtSheetState.EditLoan(loan)) },
+                        onClose = onDismiss
+                    )
                 }
             }
             is DebtSheetState.CardDetail -> {
