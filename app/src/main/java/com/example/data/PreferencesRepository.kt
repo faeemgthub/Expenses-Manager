@@ -6,9 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -24,7 +26,13 @@ data class AppPreferences(
     val lastPaymentMode: String = "a:1",
     val pinHash: String? = null,
     val lastBackupAt: Long = 0L,
-    val hideBalances: Boolean = false
+    val hideBalances: Boolean = false,
+    val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val lastNotifiedUpdateCode: Int = 0,
+    val driveSyncUri: String = "",
+    val driveSyncFileName: String = "",
+    val autoDriveSync: Boolean = true,
+    val lastDriveSyncAt: Long = 0L
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -38,9 +46,16 @@ class PreferencesRepository(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
+        val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val LAST_NOTIFIED_UPDATE_CODE = intPreferencesKey("last_notified_update_code")
+        val DRIVE_SYNC_URI = stringPreferencesKey("drive_sync_uri")
+        val DRIVE_SYNC_FILE_NAME = stringPreferencesKey("drive_sync_file_name")
+        val AUTO_DRIVE_SYNC = booleanPreferencesKey("auto_drive_sync")
+        val LAST_DRIVE_SYNC_AT = longPreferencesKey("last_drive_sync_at")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
+        val savedRepo = prefs[Keys.GITHUB_REPO]?.trim().orEmpty()
         AppPreferences(
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
             currency = prefs[Keys.CURRENCY] ?: "₹",
@@ -50,7 +65,13 @@ class PreferencesRepository(private val context: Context) {
             lastPaymentMode = prefs[Keys.LAST_PAYMENT_MODE] ?: "a:1",
             pinHash = prefs[Keys.PIN_HASH],
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
-            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false
+            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
+            githubRepo = savedRepo.ifBlank { BuildConfig.GITHUB_REPO },
+            lastNotifiedUpdateCode = prefs[Keys.LAST_NOTIFIED_UPDATE_CODE] ?: 0,
+            driveSyncUri = prefs[Keys.DRIVE_SYNC_URI] ?: "",
+            driveSyncFileName = prefs[Keys.DRIVE_SYNC_FILE_NAME] ?: "",
+            autoDriveSync = prefs[Keys.AUTO_DRIVE_SYNC] ?: true,
+            lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L
         )
     }
 
@@ -73,6 +94,40 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setHideBalances(hide: Boolean) {
         context.settingsDataStore.edit { it[Keys.HIDE_BALANCES] = hide }
+    }
+
+    suspend fun setGitHubRepo(repo: String) {
+        context.settingsDataStore.edit { it[Keys.GITHUB_REPO] = repo.trim() }
+    }
+
+    suspend fun setLastNotifiedUpdateCode(code: Int) {
+        context.settingsDataStore.edit { it[Keys.LAST_NOTIFIED_UPDATE_CODE] = code }
+    }
+
+    suspend fun setDriveSyncFile(uri: String, fileName: String) {
+        context.settingsDataStore.edit {
+            it[Keys.DRIVE_SYNC_URI] = uri
+            it[Keys.DRIVE_SYNC_FILE_NAME] = fileName
+        }
+    }
+
+    suspend fun clearDriveSyncFile() {
+        context.settingsDataStore.edit {
+            it.remove(Keys.DRIVE_SYNC_URI)
+            it.remove(Keys.DRIVE_SYNC_FILE_NAME)
+        }
+    }
+
+    suspend fun setAutoDriveSync(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_DRIVE_SYNC] = enabled }
+    }
+
+    suspend fun markDriveSyncNow() {
+        val now = System.currentTimeMillis()
+        context.settingsDataStore.edit {
+            it[Keys.LAST_DRIVE_SYNC_AT] = now
+            it[Keys.LAST_BACKUP_AT] = now
+        }
     }
 
     suspend fun setLastSelection(category: String, paymentMode: String) {

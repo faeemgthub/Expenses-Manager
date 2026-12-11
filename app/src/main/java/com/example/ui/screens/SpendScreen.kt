@@ -67,6 +67,8 @@ fun SpendScreen(
     onGoToReports: () -> Unit,
     onOpenSpendingFlow: () -> Unit,
     onGoToMore: () -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit,
     modifier: Modifier = Modifier
@@ -217,9 +219,11 @@ fun SpendScreen(
                     }
                 }
 
-                // Inline status strip ("You have backup, X alerts and Y recurring")
-                val backupDone = uiState.prefs.lastBackupAt > 0L
+                // Inline status strip ("You have Drive synced, X alerts and Y recurring")
+                val driveSynced = uiState.prefs.lastDriveSyncAt > 0L && uiState.prefs.driveSyncUri.isNotBlank()
+                val backupDone = driveSynced || uiState.prefs.lastBackupAt > 0L
                 val recurringCount = uiState.recurring.size
+                val hasUpdate = uiState.updateInfo?.hasUpdate == true
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -233,11 +237,29 @@ fun SpendScreen(
                         color = mc.mutedText
                     )
                     StatusInlineChip(
-                        icon = if (backupDone) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                        label = if (backupDone) "backed up" else "backup",
+                        icon = when {
+                            uiState.isSyncingDrive -> Icons.Rounded.CloudSync
+                            driveSynced -> Icons.Rounded.CloudDone
+                            backupDone -> Icons.Rounded.CloudDone
+                            else -> Icons.Rounded.CloudOff
+                        },
+                        label = when {
+                            uiState.isSyncingDrive -> "syncing"
+                            driveSynced -> "Drive synced"
+                            backupDone -> "backed up"
+                            else -> "Drive backup"
+                        },
                         tint = if (backupDone) mc.income else MaterialTheme.colorScheme.onSurface,
                         onClick = onGoToMore
                     )
+                    if (hasUpdate) {
+                        StatusInlineChip(
+                            icon = Icons.Rounded.SystemUpdate,
+                            label = "update ready",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenUpdateSheet
+                        )
+                    }
                     StatusInlineChip(
                         icon = if (alerts.isEmpty()) Icons.Rounded.NotificationsNone else Icons.Rounded.NotificationsActive,
                         label = if (alerts.isEmpty()) "0 alerts" else "${alerts.size} ${if (alerts.size == 1) "alert" else "alerts"}",
@@ -251,6 +273,19 @@ fun SpendScreen(
                         onClick = onGoToMore
                     )
                 }
+            }
+        }
+
+        // In-App GitHub Update Notification Banner
+        val updateInfo = uiState.updateInfo
+        if (updateInfo != null && updateInfo.hasUpdate && !uiState.updateBannerDismissed) {
+            item(key = "app_update_banner") {
+                UpdateNotificationBanner(
+                    versionName = updateInfo.versionName,
+                    notes = updateInfo.releaseNotes,
+                    onUpdateClick = onOpenUpdateSheet,
+                    onDismiss = onDismissUpdateBanner
+                )
             }
         }
 
@@ -663,6 +698,88 @@ private fun StatusInlineChip(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
+        }
+    }
+}
+
+@Composable
+private fun UpdateNotificationBanner(
+    versionName: String,
+    notes: String,
+    onUpdateClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onUpdateClick)
+            .testTag("home_update_banner"),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = if (mc.isDark) 0.18f else 0.12f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = "App update available",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Update available · v$versionName",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = onUpdateClick,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = CircleShape,
+                modifier = Modifier.testTag("home_update_now_btn")
+            ) {
+                Text("Update", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss update banner",
+                    tint = mc.mutedText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

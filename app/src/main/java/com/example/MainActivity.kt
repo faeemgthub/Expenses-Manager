@@ -1,9 +1,12 @@
 package com.example
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -13,6 +16,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,13 +35,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.TransactionEntity
+import com.example.domain.AppUpdateManager
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
 import com.example.ui.ExpenseViewModel
 import com.example.ui.MainTab
+import com.example.ui.components.MoneyTextField
+import com.example.ui.components.PrimaryActionButton
 import com.example.ui.screens.*
 import com.example.ui.sheets.AddEditTransactionSheetContent
 import com.example.ui.sheets.AddSheetMode
@@ -60,9 +68,11 @@ private data class ExportPayload(
 class MainActivity : ComponentActivity() {
     private val viewModel: ExpenseViewModel by viewModels()
     private val pendingSharedSms = mutableStateOf<String?>(null)
+    private val pendingOpenUpdate = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppUpdateManager.ensureNotificationChannel(this)
         handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -84,7 +94,9 @@ class MainActivity : ComponentActivity() {
                 ExpenseManagerApp(
                     viewModel = viewModel,
                     sharedSmsText = pendingSharedSms.value,
-                    onConsumeSharedSms = { pendingSharedSms.value = null }
+                    onConsumeSharedSms = { pendingSharedSms.value = null },
+                    openUpdateRequested = pendingOpenUpdate.value,
+                    onConsumeOpenUpdate = { pendingOpenUpdate.value = false }
                 )
             }
         }
@@ -111,6 +123,9 @@ class MainActivity : ComponentActivity() {
                 pendingSharedSms.value = it
             }
         }
+        if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE, false) == true) {
+            pendingOpenUpdate.value = true
+        }
     }
 }
 
@@ -119,7 +134,9 @@ class MainActivity : ComponentActivity() {
 private fun ExpenseManagerApp(
     viewModel: ExpenseViewModel,
     sharedSmsText: String?,
-    onConsumeSharedSms: () -> Unit
+    onConsumeSharedSms: () -> Unit,
+    openUpdateRequested: Boolean,
+    onConsumeOpenUpdate: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,6 +176,7 @@ private fun ExpenseManagerApp(
     var exportPayload by remember { mutableStateOf<ExportPayload?>(null) }
     var pdfReportTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showSpendingFlow by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
@@ -169,6 +187,64 @@ private fun ExpenseManagerApp(
             smsPrefill = sharedSmsText
             showAddTxSheet = true
             onConsumeSharedSms()
+        }
+    }
+
+    // Open update sheet when user taps the update notification
+    LaunchedEffect(openUpdateRequested) {
+        if (openUpdateRequested) {
+            showUpdateSheet = true
+            if (uiState.updateInfo == null) {
+                viewModel.checkForUpdates(manual = false)
+            }
+            onConsumeOpenUpdate()
+        }
+    }
+
+    // Automatically check GitHub for updates on app launch if repo is configured
+    LaunchedEffect(uiState.isInitialized, uiState.prefs.githubRepo) {
+        if (uiState.isInitialized && uiState.prefs.githubRepo.isNotBlank()) {
+            viewModel.checkForUpdates(manual = false)
+        }
+    }
+
+    // Runtime notification permission launcher for Android 13+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.showToast("Update notifications enabled")
+        } else {
+            viewModel.showToast("Notifications permission denied")
+        }
+    }
+
+    fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Google Drive SAF launchers (CreateDocument to link live sync file, OpenDocument to restore any Drive backup)
+    val driveConnectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.linkDriveSyncFile(uri)
+        }
+    }
+
+    val driveRestorePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreFromDriveUri(uri)
         }
     }
 
@@ -460,6 +536,8 @@ private fun ExpenseManagerApp(
                                         onGoToReports = { viewModel.selectTab(MainTab.INSIGHTS) },
                                         onOpenSpendingFlow = { showSpendingFlow = true },
                                         onGoToMore = { viewModel.selectTab(MainTab.MORE) },
+                                        onOpenUpdateSheet = { showUpdateSheet = true },
+                                        onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                                         onEditTransaction = { tx ->
                                             editingTx = tx
                                             addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
@@ -558,7 +636,27 @@ private fun ExpenseManagerApp(
                                         onShowExportText = { title, text, fn, mime ->
                                             exportPayload = ExportPayload(title, text, fn, mime)
                                         },
-                                        onRestoreBackup = viewModel::restoreBackup
+                                        onRestoreBackup = viewModel::restoreBackup,
+                                        onConnectDriveSync = {
+                                            driveConnectLauncher.launch("ExpenseManager-DriveBackup.json")
+                                        },
+                                        onSyncDriveNow = { viewModel.syncToDriveNow(silent = false) },
+                                        onSetAutoDriveSync = viewModel::setAutoDriveSync,
+                                        onRestoreLinkedDrive = viewModel::restoreFromLinkedDrive,
+                                        onPickDriveRestoreFile = {
+                                            driveRestorePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        onDisconnectDriveSync = viewModel::disconnectDriveSync,
+                                        onCheckUpdates = {
+                                            requestNotificationsIfNeeded()
+                                            viewModel.checkForUpdates(manual = true)
+                                        },
+                                        onSaveGitHubRepo = { raw, onErr, onDone ->
+                                            requestNotificationsIfNeeded()
+                                            viewModel.saveGitHubRepo(raw, onErr, onDone)
+                                        },
+                                        onOpenUpdateSheet = { showUpdateSheet = true },
+                                        onRequestNotificationPermission = { requestNotificationsIfNeeded() }
                                     )
                                 }
                             }
@@ -669,6 +767,195 @@ private fun ExpenseManagerApp(
                 },
                 onClose = { pdfReportTarget = null }
             )
+        }
+
+        // In-App GitHub Update Details Bottom Sheet
+        if (showUpdateSheet) {
+            val info = uiState.updateInfo
+            val driveLinked = uiState.prefs.driveSyncUri.isNotBlank()
+            ModalBottomSheet(
+                onDismissRequest = { showUpdateSheet = false },
+                containerColor = mc.cardBackground
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "App update",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (info != null) "Update v${info.versionName} ready" else "App update",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                    }
+
+                    if (info != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = mc.surfacePill,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "What's new",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = info.releaseNotes,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (info.commitSha.isNotBlank()) {
+                                    Text(
+                                        text = "Commit ${info.commitSha} · Build ${info.versionCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.income.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, mc.income.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = mc.income,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Zero data loss: Android updates this app in-place, keeping all your transactions, accounts, cards & settings intact.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (info != null) {
+                        PrimaryActionButton(
+                            text = if (driveLinked) "Sync Drive & Update Now" else "Download & Update Now",
+                            onClick = {
+                                showUpdateSheet = false
+                                if (driveLinked) {
+                                    viewModel.syncToDriveNow(silent = true) {
+                                        if (!AppUpdateManager.openUpdateInBrowser(context, info)) {
+                                            viewModel.showToast("Could not open browser for update")
+                                        }
+                                    }
+                                } else {
+                                    if (!AppUpdateManager.openUpdateInBrowser(context, info)) {
+                                        viewModel.showToast("Could not open browser for update")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("sheet_download_update_btn")
+                        )
+                    } else {
+                        PrimaryActionButton(
+                            text = if (uiState.isCheckingUpdate) "Checking GitHub..." else "Check GitHub Now",
+                            onClick = { viewModel.checkForUpdates(manual = true) },
+                            modifier = Modifier.testTag("sheet_check_update_btn")
+                        )
+                    }
+
+                    TextButton(
+                        onClick = { showUpdateSheet = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Later", color = mc.mutedText)
+                    }
+                }
+            }
+        }
+
+        // Encrypted Drive Backup Passphrase Sheet (when user picks an XPM1 encrypted file from Drive)
+        uiState.pendingEncryptedDrivePayload?.let { encryptedPayload ->
+            var pass by remember { mutableStateOf("") }
+            var err by remember { mutableStateOf("") }
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.clearPendingEncryptedDrivePayload() },
+                containerColor = mc.cardBackground
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Decrypt Google Drive backup", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        text = "This backup file is encrypted (XPM1). Enter its passphrase to restore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    MoneyTextField(
+                        value = pass,
+                        onValueChange = { pass = it; err = "" },
+                        label = "Passphrase",
+                        isPassword = true
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton(
+                        text = "Restore",
+                        onClick = {
+                            if (pass.isBlank()) err = "Enter your passphrase."
+                            else {
+                                viewModel.restoreBackup(encryptedPayload, pass) {
+                                    viewModel.clearPendingEncryptedDrivePayload()
+                                }
+                            }
+                        }
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearPendingEncryptedDrivePayload() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancel", color = mc.mutedText)
+                    }
+                }
+            }
         }
 
         // Full-Screen PIN Lock Gate

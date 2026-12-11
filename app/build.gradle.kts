@@ -13,11 +13,19 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
+    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0"
+    val ciCommitSha = (project.findProperty("appCommitSha") as? String)?.takeIf { it.isNotBlank() } ?: "local"
+    val ciGitHubRepo = (project.findProperty("appGitHubRepo") as? String)?.trim() ?: ""
+
     applicationId = "com.aistudio.expensemanager.vkxrtm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
+
+    buildConfigField("String", "APP_COMMIT_SHA", "\"$ciCommitSha\"")
+    buildConfigField("String", "GITHUB_REPO", "\"$ciGitHubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -123,7 +131,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

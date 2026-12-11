@@ -1,11 +1,19 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.*
+import com.example.domain.AppUpdateInfo
+import com.example.domain.AppUpdateManager
+import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.MoneyUtils
 import com.example.domain.SecurityUtils
+import com.example.domain.UpdateCheckResult
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -57,7 +65,13 @@ data class ExpenseUiState(
     val prefs: AppPreferences = AppPreferences(),
     val isLocked: Boolean = false,
     val pinError: String = "",
-    val isInitialized: Boolean = false
+    val isInitialized: Boolean = false,
+    val updateInfo: AppUpdateInfo? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateStatusMsg: String = "",
+    val updateBannerDismissed: Boolean = false,
+    val isSyncingDrive: Boolean = false,
+    val pendingEncryptedDrivePayload: String? = null
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
@@ -216,6 +230,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _pinError = MutableStateFlow("")
     private val _isInitialized = MutableStateFlow(false)
 
+    private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    private val _updateStatusMsg = MutableStateFlow("")
+    private val _updateBannerDismissed = MutableStateFlow(false)
+    private val _isSyncingDrive = MutableStateFlow(false)
+    private val _pendingEncryptedDrivePayload = MutableStateFlow<String?>(null)
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -224,6 +245,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     private var initialPinChecked = false
     private var backgroundedAtMs: Long = 0L
+    @Volatile
+    private var suppressNextAutoSync = false
 
     private data class DbBundle(
         val transactions: List<TransactionEntity>,
@@ -293,11 +316,35 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private data class SyncUpdateBundle(
+        val updateInfo: AppUpdateInfo?,
+        val isCheckingUpdate: Boolean,
+        val updateStatusMsg: String,
+        val updateBannerDismissed: Boolean,
+        val isSyncingDrive: Boolean,
+        val pendingEncryptedDrivePayload: String?
+    )
+
+    private val syncUpdateFlow: Flow<SyncUpdateBundle> = combine(
+        combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg) { u, c, m -> Triple(u, c, m) },
+        combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload) { d, s, p -> Triple(d, s, p) }
+    ) { a, b ->
+        SyncUpdateBundle(
+            updateInfo = a.first,
+            isCheckingUpdate = a.second,
+            updateStatusMsg = a.third,
+            updateBannerDismissed = b.first,
+            isSyncingDrive = b.second,
+            pendingEncryptedDrivePayload = b.third
+        )
+    }
+
     val uiState: StateFlow<ExpenseUiState> = combine(
         dbBundleFlow,
         repo.preferences,
-        uiLocalFlow
-    ) { db, prefs, local ->
+        uiLocalFlow,
+        syncUpdateFlow
+    ) { db, prefs, local, su ->
         ExpenseUiState(
             selectedTab = local.tab,
             viewYear = local.ym.first,
@@ -320,7 +367,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             prefs = prefs,
             isLocked = local.locked,
             pinError = local.pinErr,
-            isInitialized = local.initialized
+            isInitialized = local.initialized,
+            updateInfo = su.updateInfo,
+            isCheckingUpdate = su.isCheckingUpdate,
+            updateStatusMsg = su.updateStatusMsg,
+            updateBannerDismissed = su.updateBannerDismissed,
+            isSyncingDrive = su.isSyncingDrive,
+            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload
         )
     }.stateIn(
         scope = viewModelScope,
@@ -339,6 +392,27 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             _isInitialized.value = true
+        }
+        startAutoDriveSyncObserver()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startAutoDriveSyncObserver() {
+        viewModelScope.launch {
+            dbBundleFlow
+                .drop(1)
+                .debounce(2500L)
+                .collect {
+                    if (!_isInitialized.value) return@collect
+                    if (suppressNextAutoSync) {
+                        suppressNextAutoSync = false
+                        return@collect
+                    }
+                    val snap = prefsRepo.getSnapshot()
+                    if (snap.autoDriveSync && snap.driveSyncUri.isNotBlank()) {
+                        syncToDriveNow(silent = true)
+                    }
+                }
         }
     }
 
@@ -687,5 +761,186 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun markBackupNow() {
         viewModelScope.launch { repo.markBackupNow() }
+    }
+
+    // In-App GitHub Update Checker & Notification
+    fun checkForUpdates(manual: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            val snap = prefsRepo.getSnapshot()
+            val repoSlug = snap.githubRepo.trim()
+            if (repoSlug.isBlank()) {
+                if (manual) {
+                    _updateStatusMsg.value = "Add your GitHub repo (username/repo) to check for updates."
+                    showToast("Set your GitHub repository first")
+                }
+                return@launch
+            }
+            _isCheckingUpdate.value = true
+            if (manual) _updateStatusMsg.value = "Checking GitHub..."
+            when (val res = AppUpdateManager.checkForUpdate(repoSlug)) {
+                is UpdateCheckResult.Success -> {
+                    val info = res.info
+                    _updateInfo.value = info
+                    if (info.hasUpdate) {
+                        _updateBannerDismissed.value = false
+                        _updateStatusMsg.value = "New build v${info.versionName} available"
+                        if (info.versionCode > snap.lastNotifiedUpdateCode || info.versionCode == 0 || manual) {
+                            AppUpdateManager.postUpdateNotification(getApplication(), info)
+                            if (info.versionCode > 0) {
+                                repo.setLastNotifiedUpdateCode(info.versionCode)
+                            }
+                        }
+                        if (manual) {
+                            showToast("Update available: v${info.versionName}")
+                        }
+                    } else {
+                        _updateStatusMsg.value = "Up to date (v${BuildConfig.VERSION_NAME})"
+                        if (manual) showToast("You're on the latest version")
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    if (manual) {
+                        _updateStatusMsg.value = res.message
+                        showToast(res.message)
+                    }
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun saveGitHubRepo(raw: String, onError: (String) -> Unit, onSaved: () -> Unit) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            viewModelScope.launch {
+                repo.setGitHubRepo("")
+                _updateInfo.value = null
+                _updateStatusMsg.value = ""
+                onSaved()
+            }
+            return
+        }
+        val normalized = AppUpdateManager.normalizeRepoSlug(trimmed)
+        if (normalized == null) {
+            onError("Enter a valid GitHub repo like username/expense-manager.")
+            return
+        }
+        viewModelScope.launch {
+            repo.setGitHubRepo(normalized)
+            _updateStatusMsg.value = ""
+            onSaved()
+            checkForUpdates(manual = true)
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _updateBannerDismissed.value = true
+    }
+
+    // Google Drive Sync, Backup & Restore (SAF Persistent URI)
+    fun linkDriveSyncFile(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            GoogleDriveSyncManager.takePersistablePermission(app, uri)
+            val fileName = GoogleDriveSyncManager.resolveDisplayName(app, uri)
+            repo.setDriveSyncFile(uri.toString(), fileName)
+            syncToDriveNow(silent = false)
+        }
+    }
+
+    fun disconnectDriveSync() {
+        viewModelScope.launch {
+            repo.clearDriveSyncFile()
+            showToast("Google Drive sync disconnected")
+        }
+    }
+
+    fun setAutoDriveSync(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setAutoDriveSync(enabled)
+        }
+    }
+
+    fun syncToDriveNow(silent: Boolean = false, onComplete: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            val snap = prefsRepo.getSnapshot()
+            if (snap.driveSyncUri.isBlank()) {
+                if (!silent) showToast("Connect a Google Drive file first")
+                onComplete?.invoke(false)
+                return@launch
+            }
+            if (_isSyncingDrive.value) {
+                onComplete?.invoke(false)
+                return@launch
+            }
+            _isSyncingDrive.value = true
+            try {
+                val json = repo.exportBackupJson()
+                val result = GoogleDriveSyncManager.writeBackupToUri(
+                    getApplication(),
+                    Uri.parse(snap.driveSyncUri),
+                    json
+                )
+                if (result.isSuccess) {
+                    repo.markDriveSyncNow()
+                    if (!silent) showToast("Synced to Google Drive")
+                    onComplete?.invoke(true)
+                } else {
+                    if (!silent) showToast("Drive sync failed. Reconnect your Drive file.")
+                    onComplete?.invoke(false)
+                }
+            } catch (_: Exception) {
+                if (!silent) showToast("Drive sync failed")
+                onComplete?.invoke(false)
+            } finally {
+                _isSyncingDrive.value = false
+            }
+        }
+    }
+
+    fun restoreFromLinkedDrive() {
+        viewModelScope.launch {
+            val snap = prefsRepo.getSnapshot()
+            if (snap.driveSyncUri.isBlank()) {
+                showToast("Connect a Google Drive file first")
+                return@launch
+            }
+            restoreFromDriveUri(Uri.parse(snap.driveSyncUri))
+        }
+    }
+
+    fun restoreFromDriveUri(uri: Uri) {
+        viewModelScope.launch {
+            _isSyncingDrive.value = true
+            try {
+                val readResult = GoogleDriveSyncManager.readBackupFromUri(getApplication(), uri)
+                val raw = readResult.getOrNull()?.trim()
+                if (raw.isNullOrBlank()) {
+                    showToast(readResult.exceptionOrNull()?.localizedMessage ?: "Selected file is empty or unreadable")
+                    return@launch
+                }
+                if (raw.startsWith("XPM1")) {
+                    _pendingEncryptedDrivePayload.value = raw
+                } else if (raw.startsWith("{")) {
+                    suppressNextAutoSync = true
+                    repo.restoreBackupJson(raw)
+                    showToast("Restored from Google Drive")
+                    delay(3000L)
+                    suppressNextAutoSync = false
+                } else {
+                    showToast("Not a valid Expense Manager backup file")
+                }
+            } catch (_: Exception) {
+                suppressNextAutoSync = false
+                showToast("Could not restore from Google Drive file")
+            } finally {
+                _isSyncingDrive.value = false
+            }
+        }
+    }
+
+    fun clearPendingEncryptedDrivePayload() {
+        _pendingEncryptedDrivePayload.value = null
     }
 }

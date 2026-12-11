@@ -34,19 +34,63 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Ensure debug keystore exists
+      - name: Restore persistent signing keystore from cache (preserves app data on updates)
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: expense-manager-signing-keystore-v1
+
+      - name: Ensure consistent signing keystore exists
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > debug.keystore
+          elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Compute auto-incrementing version metadata
+        id: meta
+        run: |
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
       - name: Build Debug APK
         run: |
-          gradle :app:assembleDebug --no-daemon --stacktrace
+          gradle :app:assembleDebug \
+            -PappVersionCode="${{ steps.meta.outputs.version_code }}" \
+            -PappVersionName="${{ steps.meta.outputs.version_name }}" \
+            -PappCommitSha="${{ steps.meta.outputs.short_sha }}" \
+            -PappGitHubRepo="${{ github.repository }}" \
+            --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk ExpenseManager.apk
+
+      - name: Generate in-app update manifest
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          msg = (os.environ.get("COMMIT_MSG") or "Latest build from GitHub").splitlines()[0][:140]
+          manifest = {
+              "versionCode": int("${{ steps.meta.outputs.version_code }}"),
+              "versionName": "${{ steps.meta.outputs.version_name }}",
+              "commitSha": "${{ steps.meta.outputs.short_sha }}",
+              "commitMessage": msg,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "apkName": "ExpenseManager.apk"
+          }
+          with open("update-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -55,15 +99,17 @@ jobs:
           path: ExpenseManager.apk
           if-no-files-found: error
 
-      - name: Publish APK to Latest Release
+      - name: Publish APK & Update Manifest to Latest Release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOTES="Version ${{ steps.meta.outputs.version_name }} (build ${{ steps.meta.outputs.version_code }}, commit ${{ steps.meta.outputs.short_sha }})."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest ExpenseManager.apk --clobber
+            gh release edit latest --title "Expense Manager v${{ steps.meta.outputs.version_name }}" --notes "$NOTES"
+            gh release upload latest ExpenseManager.apk update-manifest.json --clobber
           else
-            gh release create latest ExpenseManager.apk \
-              --title "Expense Manager (Latest APK)" \
-              --notes "Automatically built Android APK from commit ${{ github.sha }}."
+            gh release create latest ExpenseManager.apk update-manifest.json \
+              --title "Expense Manager v${{ steps.meta.outputs.version_name }}" \
+              --notes "$NOTES"
           fi

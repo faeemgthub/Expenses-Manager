@@ -1,25 +1,32 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.data.AccountEntity
 import com.example.data.CategoryEntity
 import com.example.data.TransferEntity
@@ -30,6 +37,9 @@ import com.example.ui.components.*
 import com.example.ui.sheets.TransferForm
 import com.example.ui.theme.AppPalettes
 import com.example.ui.theme.LocalMoneyColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private sealed class MoreSheetState {
     data class EditAccount(val account: AccountEntity?) : MoreSheetState()
@@ -40,6 +50,8 @@ private sealed class MoreSheetState {
     data object SetPin : MoreSheetState()
     data object CreateBackup : MoreSheetState()
     data object RestoreBackup : MoreSheetState()
+    data object EditGitHubRepo : MoreSheetState()
+    data object ConfirmDriveRestore : MoreSheetState()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -66,21 +78,38 @@ fun MoreScreen(
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
     onRestoreBackup: (String, String, () -> Unit) -> Unit,
+    onConnectDriveSync: () -> Unit,
+    onSyncDriveNow: () -> Unit,
+    onSetAutoDriveSync: (Boolean) -> Unit,
+    onRestoreLinkedDrive: () -> Unit,
+    onPickDriveRestoreFile: () -> Unit,
+    onDisconnectDriveSync: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onSaveGitHubRepo: (String, (String) -> Unit, () -> Unit) -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
+    val context = LocalContext.current
     var sheet by remember { mutableStateOf<MoreSheetState?>(null) }
     var reportYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var reportMonth by remember(uiState.viewMonth) { mutableIntStateOf(uiState.viewMonth) }
 
-    val backupBannerText = remember(uiState.transactions.size, uiState.prefs.lastBackupAt) {
-        val last = uiState.prefs.lastBackupAt
+    val notificationsGranted = remember(uiState.updateStatusMsg, uiState.isCheckingUpdate) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    val backupBannerText = remember(uiState.transactions.size, uiState.prefs.lastBackupAt, uiState.prefs.lastDriveSyncAt) {
+        val last = maxOf(uiState.prefs.lastBackupAt, uiState.prefs.lastDriveSyncAt)
         if (uiState.transactions.isEmpty() && last == 0L) null
         else {
             val days = ((System.currentTimeMillis() - last) / 86_400_000L).toInt()
             when {
-                last == 0L -> "You have not backed up yet. Use Encrypted backup or Export CSV below."
-                days > 14 -> "Last backup was $days days ago. Use Encrypted backup or Export CSV below."
+                last == 0L -> "You have not backed up yet. Connect Google Drive below for automatic cloud sync."
+                days > 14 -> "Last backup was $days days ago. Sync to Google Drive or create an encrypted backup."
                 else -> null
             }
         }
@@ -99,6 +128,338 @@ fun MoreScreen(
         if (backupBannerText != null) {
             item(key = "backup_banner") {
                 AlertBanner(AlertBannerItem(backupBannerText, isUrgent = false))
+            }
+        }
+
+        // Google Drive Sync, Backup & Restore
+        item(key = "drive_hdr") { SectionHeading("Google Drive sync & backup") }
+        item(key = "drive_card") {
+            val isLinked = uiState.prefs.driveSyncUri.isNotBlank()
+            MoneyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                (if (isLinked) mc.income else MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                uiState.isSyncingDrive -> Icons.Rounded.CloudSync
+                                isLinked -> Icons.Rounded.CloudDone
+                                else -> Icons.Rounded.AddToDrive
+                            },
+                            contentDescription = "Google Drive sync",
+                            tint = if (isLinked) mc.income else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isLinked) "Google Drive connected" else "Sync & backup to Google Drive",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isLinked) {
+                                val fileLabel = uiState.prefs.driveSyncFileName.ifBlank { "ExpenseManager-DriveBackup.json" }
+                                val syncLabel = formatSyncTimestamp(uiState.prefs.lastDriveSyncAt)
+                                "$fileLabel · $syncLabel"
+                            } else {
+                                "Choose a folder in Google Drive to auto-sync your expenses, cards, loans & accounts."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (isLinked) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-sync on changes",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Automatically updates your Drive backup after every entry",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                        Switch(
+                            checked = uiState.prefs.autoDriveSync,
+                            onCheckedChange = onSetAutoDriveSync,
+                            modifier = Modifier.testTag("drive_auto_sync_switch")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onSyncDriveNow,
+                            enabled = !uiState.isSyncingDrive,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("drive_sync_now_btn")
+                        ) {
+                            if (uiState.isSyncingDrive) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Syncing...")
+                            } else {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sync now", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { sheet = MoreSheetState.ConfirmDriveRestore },
+                            enabled = !uiState.isSyncingDrive,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("drive_restore_linked_btn")
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restore", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(
+                            onClick = onPickDriveRestoreFile,
+                            modifier = Modifier.testTag("drive_pick_other_file_btn")
+                        ) {
+                            Text("Restore other Drive file", fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onConnectDriveSync,
+                            modifier = Modifier.testTag("drive_change_file_btn")
+                        ) {
+                            Text("Change file", fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onDisconnectDriveSync,
+                            modifier = Modifier.testTag("drive_disconnect_btn")
+                        ) {
+                            Text("Disconnect", color = mc.danger, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onConnectDriveSync,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("drive_connect_btn")
+                        ) {
+                            Icon(Icons.Rounded.AddToDrive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Connect Drive", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onPickDriveRestoreFile,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("drive_restore_picker_btn")
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restore", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // In-App GitHub Updates
+        item(key = "upd_hdr") { SectionHeading("App updates (GitHub)") }
+        item(key = "upd_card") {
+            val updateInfo = uiState.updateInfo
+            val hasUpdate = updateInfo?.hasUpdate == true
+            val shaLabel = if (BuildConfig.APP_COMMIT_SHA.isNotBlank() && BuildConfig.APP_COMMIT_SHA != "local") {
+                " · ${BuildConfig.APP_COMMIT_SHA}"
+            } else ""
+
+            MoneyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (hasUpdate) Icons.Rounded.SystemUpdate else Icons.Rounded.Verified,
+                            contentDescription = "App updates",
+                            tint = if (hasUpdate) MaterialTheme.colorScheme.primary else mc.income,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})$shaLabel",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (uiState.prefs.githubRepo.isNotBlank()) {
+                                "GitHub: ${uiState.prefs.githubRepo}"
+                            } else {
+                                "Set your GitHub repo to get notified on every push."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = { sheet = MoreSheetState.EditGitHubRepo },
+                        modifier = Modifier.testTag("edit_github_repo_btn")
+                    ) {
+                        Text(if (uiState.prefs.githubRepo.isBlank()) "Set" else "Edit", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (hasUpdate && updateInfo != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "New version v${updateInfo.versionName} ready",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = updateInfo.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mc.mutedText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = onOpenUpdateSheet,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("more_update_now_btn")
+                            ) {
+                                Text("Update", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.updateStatusMsg.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = uiState.updateStatusMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasUpdate) MaterialTheme.colorScheme.primary else mc.mutedText
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (uiState.prefs.githubRepo.isBlank()) {
+                                sheet = MoreSheetState.EditGitHubRepo
+                            } else {
+                                onCheckUpdates()
+                            }
+                        },
+                        enabled = !uiState.isCheckingUpdate,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("check_updates_btn")
+                    ) {
+                        if (uiState.isCheckingUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Checking...")
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Check for updates", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (!notificationsGranted) {
+                        OutlinedButton(
+                            onClick = onRequestNotificationPermission,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("enable_update_notifications_btn")
+                        ) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Allow alerts", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Updates install in-place over your current app so all transactions, cards, loans and settings stay intact.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
             }
         }
 
@@ -583,8 +944,57 @@ fun MoreScreen(
                         })
                         TextButton(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
                     }
+                    is MoreSheetState.EditGitHubRepo -> {
+                        var repoInput by remember { mutableStateOf(uiState.prefs.githubRepo) }
+                        var err by remember { mutableStateOf("") }
+                        Text("GitHub repository", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = "When you push changes to this repository, GitHub Actions builds a new APK and the app notifies you to update.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                        MoneyTextField(
+                            value = repoInput,
+                            onValueChange = { repoInput = it; err = "" },
+                            label = "Repository (username/repo-name)",
+                            placeholder = "yourname/expense-manager"
+                        )
+                        if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                        PrimaryActionButton("Save & check updates", onClick = {
+                            onSaveGitHubRepo(repoInput, { err = it }, { sheet = null })
+                        })
+                        TextButton(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
+                    }
+                    is MoreSheetState.ConfirmDriveRestore -> {
+                        val fileLabel = uiState.prefs.driveSyncFileName.ifBlank { "your Google Drive backup" }
+                        Text("Restore from Google Drive?", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = "This will replace your current device data with the snapshot stored in \"$fileLabel\".",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = mc.mutedText
+                        )
+                        PrimaryActionButton("Restore now", onClick = {
+                            sheet = null
+                            onRestoreLinkedDrive()
+                        })
+                        TextButton(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
+                    }
                 }
             }
+        }
+    }
+}
+
+private fun formatSyncTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return "Not synced yet"
+    val diffSec = ((System.currentTimeMillis() - epochMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Synced just now"
+        diffSec < 3600L -> "Synced ${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "Synced ${diffSec / 3600L}h ago"
+        else -> {
+            val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+            "Synced ${fmt.format(Date(epochMs))}"
         }
     }
 }

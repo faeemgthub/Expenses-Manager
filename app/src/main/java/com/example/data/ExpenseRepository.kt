@@ -389,13 +389,21 @@ class ExpenseRepository(
     suspend fun setPalette(key: String) = prefs.setPalette(key)
     suspend fun setThemeMode(mode: String) = prefs.setThemeMode(mode)
     suspend fun setHideBalances(hide: Boolean) = prefs.setHideBalances(hide)
+    suspend fun setGitHubRepo(repo: String) = prefs.setGitHubRepo(repo)
+    suspend fun setLastNotifiedUpdateCode(code: Int) = prefs.setLastNotifiedUpdateCode(code)
+    suspend fun setDriveSyncFile(uri: String, fileName: String) = prefs.setDriveSyncFile(uri, fileName)
+    suspend fun clearDriveSyncFile() = prefs.clearDriveSyncFile()
+    suspend fun setAutoDriveSync(enabled: Boolean) = prefs.setAutoDriveSync(enabled)
+    suspend fun markDriveSyncNow() = prefs.markDriveSyncNow()
     suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
     suspend fun markBackupNow() = prefs.markBackupNow()
 
-    /** Exports complete state as encrypted XPM1 backup string interoperable with the web Expense Manager. */
-    suspend fun createEncryptedBackup(passphrase: String): String = withContext(Dispatchers.IO) {
+    /** Exports complete app data as a JSON snapshot (used by Google Drive sync & encrypted backups). */
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val p = prefs.getSnapshot()
         val root = JSONObject()
+        root.put("schema", "XPM_DRIVE_V1")
+        root.put("exportedAt", System.currentTimeMillis())
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
@@ -497,21 +505,31 @@ class ExpenseRepository(
         dao.getAllRules().forEach { r -> rulesObj.put(r.keyword, r.categoryName) }
         root.put("rules", rulesObj)
 
+        root.toString()
+    }
+
+    /** Exports complete state as encrypted XPM1 backup string interoperable with the web Expense Manager. */
+    suspend fun createEncryptedBackup(passphrase: String): String = withContext(Dispatchers.IO) {
+        val json = exportBackupJson()
         prefs.markBackupNow()
-        SecurityUtils.encryptBackup(root.toString(), passphrase)
+        SecurityUtils.encryptBackup(json, passphrase)
     }
 
     suspend fun restoreEncryptedBackup(payload: String, passphrase: String) = withContext(Dispatchers.IO) {
         val plain = SecurityUtils.decryptBackup(payload, passphrase)
-        val root = JSONObject(plain)
+        restoreBackupJson(plain)
+    }
+
+    suspend fun restoreBackupJson(plainJson: String) = withContext(Dispatchers.IO) {
+        val root = JSONObject(plainJson)
 
         val budget = root.optDouble("budget", 0.0)
         val cur = root.optString("cur", "₹").ifBlank { "₹" }
         val lastCat = root.optString("last", "Food").ifBlank { "Food" }
         val lastPm = root.optString("lpm", "a:1").ifBlank { "a:1" }
         val ui = root.optJSONObject("ui")
-        val pal = ui?.optString("pal", "emerald")?.ifBlank { "emerald" } ?: "emerald"
-        val mode = ui?.optString("mode", "auto")?.ifBlank { "auto" } ?: "auto"
+        val pal = ui?.optString("pal", "espresso")?.ifBlank { "espresso" } ?: "espresso"
+        val mode = ui?.optString("mode", "dark")?.ifBlank { "dark" } ?: "dark"
 
         val budObj = root.optJSONObject("bud") ?: JSONObject()
         val clArr = root.optJSONArray("cl")
