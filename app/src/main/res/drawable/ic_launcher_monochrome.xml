@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean Material You monochrome wallet silhouette inside 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M33,36 C28.6,36 25,39.6 25,44 L25,70 C25,74.4 28.6,78 33,78 L73,78 C77.4,78 81,74.4 81,70 L81,64 L66,64 C62.1,64 59,60.9 59,57 C59,53.1 62.1,50 66,50 L81,50 L81,44 C81,39.6 77.4,36 73,36 Z M35,33 L68,28 C71.5,27.5 74.8,29.9 75.3,33.4 L75.5,34.5 L35,34.5 Z M66.5,53 L81,53 C82.7,53 84,54.3 84,56 L84,58 C84,59.7 82.7,61 81,61 L66.5,61 C64.3,61 62.5,59.2 62.5,57 C62.5,54.8 64.3,53 66.5,53 Z" />
+</vector>

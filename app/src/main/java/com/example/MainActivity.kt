@@ -515,7 +515,7 @@ private fun ExpenseManagerApp(
                                 label = { Text(tab.title) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = mc.navIndicator,
-                                    selectedIconColor = Color(0xFFFCEEE6),
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     selectedTextColor = MaterialTheme.colorScheme.onBackground,
                                     unselectedIconColor = mc.mutedText,
                                     unselectedTextColor = mc.mutedText
@@ -566,7 +566,7 @@ private fun ExpenseManagerApp(
                                         },
                                         colors = NavigationBarItemDefaults.colors(
                                             indicatorColor = mc.navIndicator,
-                                            selectedIconColor = if (mc.isDark) Color(0xFFFCEEE6) else MaterialTheme.colorScheme.primary,
+                                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                             selectedTextColor = MaterialTheme.colorScheme.onSurface,
                                             unselectedIconColor = mc.mutedText,
                                             unselectedTextColor = mc.mutedText
@@ -601,10 +601,10 @@ private fun ExpenseManagerApp(
                                         showAddTxSheet = true
                                     }
                                 },
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 containerColor = mc.fabContainer,
                                 contentColor = mc.fabContent,
-                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
                                 modifier = Modifier
                                     .size(58.dp)
                                     .graphicsLayer {

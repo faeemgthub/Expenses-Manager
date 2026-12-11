@@ -20,8 +20,8 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppPreferences(
     val monthlyBudget: Double = 0.0,
     val currency: String = "₹",
-    val paletteKey: String = "espresso", // espresso, emerald, indigo, terra, oled
-    val themeMode: String = "dark",      // dark, light, auto
+    val paletteKey: String = "material_you", // material_you, espresso, emerald, indigo, terra, oled
+    val themeMode: String = "auto",          // auto, dark, light
     val lastCategory: String = "Food",
     val lastPaymentMode: String = "a:1",
     val pinHash: String? = null,
@@ -76,8 +76,8 @@ class PreferencesRepository(private val context: Context) {
         AppPreferences(
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
             currency = prefs[Keys.CURRENCY] ?: "₹",
-            paletteKey = prefs[Keys.PALETTE_KEY] ?: "espresso",
-            themeMode = prefs[Keys.THEME_MODE] ?: "dark",
+            paletteKey = prefs[Keys.PALETTE_KEY] ?: "material_you",
+            themeMode = prefs[Keys.THEME_MODE] ?: "auto",
             lastCategory = prefs[Keys.LAST_CATEGORY] ?: "Food",
             lastPaymentMode = prefs[Keys.LAST_PAYMENT_MODE] ?: "a:1",
             pinHash = prefs[Keys.PIN_HASH],

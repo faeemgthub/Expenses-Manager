@@ -1,23 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Bold filled wallet silhouette centered inside 66dp safe zone (21..87) -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M31,37 C27.7,37 25,39.7 25,43 L25,71 C25,74.3 27.7,77 31,77 L75,77 C78.3,77 81,74.3 81,71 L81,64 L68,64 C64.1,64 61,60.9 61,57 C61,53.1 64.1,50 68,50 L81,50 L81,43 C81,39.7 78.3,37 75,37 Z" />
-    <!-- Top flap accent -->
-    <path
-        android:fillColor="#CCFBF1"
-        android:pathData="M35,34 L69,28 C72.2,27.4 75.3,29.6 75.9,32.8 L76.2,34.5 L35,34.5 Z" />
-    <!-- Wallet clasp pill -->
-    <path
-        android:fillColor="#99F6E4"
-        android:pathData="M68,52.5 L82,52.5 C83.7,52.5 85,53.8 85,55.5 L85,58.5 C85,60.2 83.7,61.5 82,61.5 L68,61.5 C65.5,61.5 63.5,59.5 63.5,57 C63.5,54.5 65.5,52.5 68,52.5 Z" />
-    <!-- Clasp dot -->
-    <path
-        android:fillColor="#0F766E"
-        android:pathData="M68.5,57 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/material_you_wallet_icon_1797003165374"
+        android:gravity="center" />
+</layer-list>

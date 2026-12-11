@@ -27,6 +27,27 @@ data class AppPaletteSpec(
 
 val AppPalettes: List<AppPaletteSpec> = listOf(
     AppPaletteSpec(
+        key = "material_you",
+        displayName = "Material You (Dynamic)",
+        lightAccent = Color(0xFF1A73E8),
+        darkAccent = Color(0xFFA8C7FA),
+        heroPrimary = Color(0xFF1B5FD9),
+        heroSecondary = Color(0xFF4285F4),
+        heroDeep = Color(0xFF0E3377),
+        lightBg = Color(0xFFF6F8FC),
+        lightCard = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE9EFFA),
+        lightLine = Color(0xFFDCE3F1),
+        lightText = Color(0xFF111827),
+        lightMuted = Color(0xFF5A657A),
+        darkBg = Color(0xFF10131A),
+        darkCard = Color(0xFF1A1F2B),
+        darkSurfaceVariant = Color(0xFF252C3B),
+        darkLine = Color(0xFF333C4F),
+        darkText = Color(0xFFE6ECF8),
+        darkMuted = Color(0xFF9EAAC0)
+    ),
+    AppPaletteSpec(
         key = "espresso",
         displayName = "Espresso Copper",
         lightAccent = Color(0xFF83452A),

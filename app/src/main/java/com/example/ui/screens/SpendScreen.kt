@@ -11,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -36,7 +37,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.CreditCardEntity
 import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
@@ -186,9 +190,9 @@ fun SpendScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Top Brand/Actions Bar + Personalized Greeting & Status Summary
+        // Top Brand/Actions Bar + Material 3 Expressive Greeting Header
         item(key = "greeting_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -196,30 +200,41 @@ fun SpendScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = mc.heroPrimary
+                            shape = RoundedCornerShape(15.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                            shadowElevation = 2.dp
                         ) {
-                            Box(
-                                modifier = Modifier.size(38.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountBalanceWallet,
-                                    contentDescription = "Expense Manager",
-                                    tint = Color(0xFFFCEEE6),
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                            Image(
+                                painter = painterResource(id = R.drawable.material_you_wallet_icon_1797003165374),
+                                contentDescription = "Expense Manager",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                            )
                         }
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "EXPENSE MANAGER · ${MoneyUtils.monthLongLabel(uiState.viewYear, uiState.viewMonth).uppercase()}",
+                                style = MoneyTextStyles.sectionOverline,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = MoneyUtils.timeOfDayGreeting(),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onBackground
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -228,34 +243,36 @@ fun SpendScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(
+                        FilledTonalIconButton(
                             onClick = onOpenSpendingFlow,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = mc.surfacePill,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(mc.surfacePill)
+                                .size(44.dp)
                                 .testTag("home_spending_flow_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.GridView,
                                 contentDescription = "Spending flow",
-                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        IconButton(
+                        FilledTonalIconButton(
                             onClick = onGoToMore,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(mc.keptGold.copy(alpha = 0.25f))
+                                .size(44.dp)
                                 .testTag("home_settings_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Person,
+                                imageVector = Icons.Rounded.Tune,
                                 contentDescription = "Settings and more",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -990,8 +1007,9 @@ private fun TerracottaBalanceHeroCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp)),
-        shape = RoundedCornerShape(26.dp),
+            .clip(RoundedCornerShape(30.dp)),
+        shape = RoundedCornerShape(30.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         shadowElevation = 8.dp,
         color = mc.heroDeep
     ) {
@@ -1077,7 +1095,7 @@ private fun TerracottaBalanceHeroCard(
                             val alpha = (1f - localT).coerceIn(0f, 1f) * 0.26f
                             val radius = (2.5f + (idx % 3) * 1.4f).dp.toPx()
                             drawCircle(
-                                color = Color(0xFFFCEEE6).copy(alpha = alpha),
+                                color = Color.White.copy(alpha = alpha),
                                 radius = radius,
                                 center = Offset(bx, by)
                             )
@@ -1090,7 +1108,7 @@ private fun TerracottaBalanceHeroCard(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color(0xFFFCEEE6).copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
                             start = Offset(sx - w * 0.22f, 0f),
@@ -1122,12 +1140,12 @@ private fun TerracottaBalanceHeroCard(
                         Text(
                             text = "Total balance",
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFFCEEE6).copy(alpha = 0.9f)
+                            color = Color.White.copy(alpha = 0.9f)
                         )
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = "Accounts",
-                            tint = Color(0xFFFCEEE6).copy(alpha = 0.85f),
+                            tint = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1147,14 +1165,14 @@ private fun TerracottaBalanceHeroCard(
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
                                 contentDescription = "Adjust bank and cash balances",
-                                tint = Color(0xFFFCEEE6),
+                                tint = Color.White,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "Edit",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFFCEEE6)
+                                color = Color.White
                             )
                         }
                     }
@@ -1182,12 +1200,12 @@ private fun TerracottaBalanceHeroCard(
                                     text = monthName,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFFCEEE6)
+                                    color = Color.White
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Switch month",
-                                    tint = Color(0xFFFCEEE6),
+                                    tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -1222,7 +1240,7 @@ private fun TerracottaBalanceHeroCard(
                         Icon(
                             imageVector = if (uiState.hideBalances) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                             contentDescription = if (uiState.hideBalances) "Show balances" else "Hide balances",
-                            tint = Color(0xFFFCEEE6).copy(alpha = 0.9f),
+                            tint = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1234,7 +1252,7 @@ private fun TerracottaBalanceHeroCard(
                 Text(
                     text = "${uiState.currency}••••••",
                     style = MoneyTextStyles.heroWhole,
-                    color = Color(0xFFFCEEE6),
+                    color = Color.White,
                     modifier = Modifier.testTag("hero_total_spent")
                 )
             } else {
@@ -1247,7 +1265,7 @@ private fun TerracottaBalanceHeroCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = (-1.1).sp,
                                 fontFeatureSettings = "tnum",
-                                color = Color(0xFFFCEEE6)
+                                color = Color.White
                             )
                         ) {
                             append(sym)
@@ -1259,7 +1277,7 @@ private fun TerracottaBalanceHeroCard(
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
-                                color = Color(0xFFFCEEE6).copy(alpha = 0.85f)
+                                color = Color.White.copy(alpha = 0.85f)
                             )
                         ) {
                             append(frac)
@@ -1314,7 +1332,7 @@ private fun TerracottaBalanceHeroCard(
                 Text(
                     text = subLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFFFCEEE6).copy(alpha = 0.88f),
+                    color = Color.White.copy(alpha = 0.88f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)

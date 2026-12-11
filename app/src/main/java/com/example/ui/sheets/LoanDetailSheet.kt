@@ -1,7 +1,14 @@
 package com.example.ui.sheets
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -15,11 +22,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +46,8 @@ import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,127 +82,253 @@ fun LoanDetailSheetContent(
     val remPctStr = String.format(Locale.US, "%.1f%%", breakdown.remainingPct)
     val paidPctStr = String.format(Locale.US, "%.1f%%", breakdown.paidPct)
     val extraPctStr = String.format(Locale.US, "%.1f%%", breakdown.extraInterestPctOfRemaining)
+    val warmAmber = Color(0xFFF59E0B)
+
+    val chargeLevel = when {
+        loan.outstanding <= 0.01 -> 0.92f
+        breakdown.hasOriginalAmount -> (breakdown.paidPct / 100.0).toFloat().coerceIn(0.18f, 0.88f)
+        else -> 0.42f
+    }
+    val animCharge by animateFloatAsState(
+        targetValue = chargeLevel,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        label = "detail_loan_charge"
+    )
+    val waveTransition = rememberInfiniteTransition(label = "detail_loan_wave")
+    val wavePhase1 by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(2900, easing = LinearEasing), RepeatMode.Restart),
+        label = "detail_w1"
+    )
+    val wavePhase2 by waveTransition.animateFloat(
+        initialValue = (2.0 * PI).toFloat(),
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+        label = "detail_w2"
+    )
+    val shimmerPos by waveTransition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(tween(3400, easing = FastOutSlowInEasing), RepeatMode.Restart),
+        label = "detail_shimmer"
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
+        // Expressive Sheet Header
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountBalance,
-                        contentDescription = "Loan details",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = loan.name,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append("EMI ${MoneyUtils.displayMoney(loan.emi, currency, hideBalances)}")
-                            if (loan.interestRate > 0.0) append(" · ${loan.interestRate}% p.a.")
-                            if (loan.outstanding > 0.0) append(" · ${due.label}")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.AccountBalance,
+                    contentDescription = "Loan details",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = loan.name,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = OutfitDisplay,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append("EMI ${MoneyUtils.displayMoney(loan.emi, currency, hideBalances)}")
+                        if (loan.interestRate > 0.0) append(" · ${loan.interestRate}% p.a.")
+                        if (loan.outstanding > 0.01) append(" · ${due.label.substringBefore(" ·")}")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
-        // Remaining Outstanding Progress Hero Card
+        // Animated Battery-Charging Remaining Outstanding Hero Card
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = mc.surfacePill,
-            border = BorderStroke(1.dp, mc.dividerLine)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp)),
+            shape = RoundedCornerShape(26.dp),
+            color = mc.heroDeep,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            shadowElevation = 6.dp
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val w = size.width
+                        val h = size.height
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(mc.heroDeep, mc.heroPrimary.copy(alpha = 0.72f))
+                            )
+                        )
+                        val liquidTopY = h * (1f - animCharge)
+                        val step = (w / 28f).coerceAtLeast(8f)
+                        val backWave = Path().apply {
+                            moveTo(0f, h)
+                            lineTo(0f, liquidTopY)
+                            var x = 0f
+                            while (x <= w + step) {
+                                val cx = x.coerceAtMost(w)
+                                val y = (liquidTopY + sin((cx / w) * 2f * PI.toFloat() * 1.35f + wavePhase2) * 5.dp.toPx()).coerceIn(0f, h)
+                                lineTo(cx, y)
+                                x += step
+                            }
+                            lineTo(w, h)
+                            close()
+                        }
+                        drawPath(backWave, color = mc.heroSecondary.copy(alpha = 0.42f))
+
+                        val frontWave = Path().apply {
+                            moveTo(0f, h)
+                            lineTo(0f, liquidTopY)
+                            var x = 0f
+                            while (x <= w + step) {
+                                val cx = x.coerceAtMost(w)
+                                val y = (liquidTopY + sin((cx / w) * 2f * PI.toFloat() * 1.1f + wavePhase1) * 7.dp.toPx()).coerceIn(0f, h)
+                                lineTo(cx, y)
+                                x += step
+                            }
+                            lineTo(w, h)
+                            close()
+                        }
+                        drawPath(
+                            frontWave,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(mc.heroSecondary.copy(alpha = 0.85f), mc.heroPrimary),
+                                startY = liquidTopY,
+                                endY = h
+                            )
+                        )
+
+                        val sx = w * shimmerPos
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.10f), Color.Transparent),
+                                start = Offset(sx - w * 0.2f, 0f),
+                                end = Offset(sx + w * 0.2f, h)
+                            )
+                        )
+                    }
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         Text(
-                            text = "Remaining outstanding",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = mc.mutedText
+                            text = "REMAINING OUTSTANDING",
+                            style = MoneyTextStyles.sectionOverline.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.78f)
                         )
                         Text(
                             text = MoneyUtils.displayMoney(loan.outstanding, currency, hideBalances),
-                            style = MoneyTextStyles.kpiAmount,
-                            color = MaterialTheme.colorScheme.onSurface
+                            style = MoneyTextStyles.kpiAmount.copy(fontSize = 30.sp, lineHeight = 34.sp),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
-                        shape = CircleShape,
-                        color = if (loan.outstanding <= 0.01) mc.income.copy(alpha = 0.18f) else mc.warning.copy(alpha = 0.18f)
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.28f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.20f))
                     ) {
-                        Text(
-                            text = if (loan.outstanding <= 0.01) "0% left" else "$remPctStr left",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = JetBrainsMono,
-                            color = if (loan.outstanding <= 0.01) mc.income else mc.warning,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (loan.outstanding <= 0.01) "0%" else remPctStr,
+                                style = MoneyTextStyles.pctGaugeValue,
+                                color = if (loan.outstanding <= 0.01) Color(0xFF86EFAC) else Color(0xFFFDE68A)
+                            )
+                            Text(
+                                text = if (loan.outstanding <= 0.01) "PAID OFF" else "REMAINING",
+                                style = MoneyTextStyles.sectionOverline.copy(fontSize = 8.5.sp),
+                                color = Color.White.copy(alpha = 0.80f)
+                            )
+                        }
                     }
                 }
 
                 if (breakdown.hasOriginalAmount) {
                     AnimatedProgressBar(
                         fraction = (breakdown.paidPct / 100.0).toFloat().coerceIn(0f, 1f),
-                        color = mc.income,
+                        color = Color(0xFF86EFAC),
+                        trackColor = Color.White.copy(alpha = 0.22f),
                         height = 10.dp
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Paid $paidPctStr (${MoneyUtils.displayMoney(breakdown.paidPrincipal, currency, hideBalances, compact = true)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = mc.income
-                        )
-                        Text(
-                            text = "Of ${MoneyUtils.displayMoney(breakdown.originalPrincipal, currency, hideBalances, compact = true)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = mc.mutedText
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "PAID ($paidPctStr)",
+                                style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                                color = Color(0xFF86EFAC)
+                            )
+                            Text(
+                                text = MoneyUtils.displayMoney(breakdown.paidPrincipal, currency, hideBalances),
+                                style = MoneyTextStyles.rowAmount,
+                                color = Color.White
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = "ORIGINAL LOAN",
+                                style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                            Text(
+                                text = MoneyUtils.displayMoney(breakdown.originalPrincipal, currency, hideBalances),
+                                style = MoneyTextStyles.rowAmount,
+                                color = Color.White
+                            )
+                        }
                     }
                 } else {
                     Text(
                         text = "Tip: Add the original loan amount in Edit Loan to track % paid vs % remaining.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
+                        color = Color.White.copy(alpha = 0.84f)
                     )
                 }
             }
@@ -198,12 +338,12 @@ fun LoanDetailSheetContent(
         if (loan.outstanding > 0.01 && !breakdown.emiCoversInterest) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = mc.danger.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.4f))
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -217,7 +357,7 @@ fun LoanDetailSheetContent(
             }
         }
 
-        // Principal vs Extra Interest Stacked Breakdown Bar
+        // Principal vs Extra Interest Stacked Breakdown Card (Clean Equal-Width Aligned Legend)
         if (loan.outstanding > 0.01 && breakdown.emiCoversInterest) {
             val totalRem = breakdown.totalRemainingPayable.coerceAtLeast(1.0)
             val prinShare = (breakdown.outstanding / totalRem).toFloat().coerceIn(0.05f, 1f)
@@ -230,13 +370,13 @@ fun LoanDetailSheetContent(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = mc.surfacePill.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, mc.dividerLine)
+                shape = RoundedCornerShape(22.dp),
+                color = mc.surfacePill,
+                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.6f))
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -245,12 +385,15 @@ fun LoanDetailSheetContent(
                     ) {
                         Text(
                             text = "Remaining payout split",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = OutfitDisplay,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = MoneyUtils.displayMoney(breakdown.totalRemainingPayable, currency, hideBalances),
-                            style = MoneyTextStyles.rowAmount,
+                            style = MoneyTextStyles.loanMetricValue,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -258,13 +401,15 @@ fun LoanDetailSheetContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(CircleShape)
+                            .height(12.dp)
+                            .clip(CircleShape),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(animPrin.coerceAtLeast(0.01f))
                                 .fillMaxHeight()
+                                .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                         )
                         if (intShare > 0.005f) {
@@ -272,117 +417,170 @@ fun LoanDetailSheetContent(
                                 modifier = Modifier
                                     .weight((1f - animPrin).coerceAtLeast(0.01f))
                                     .fillMaxHeight()
-                                    .background(mc.danger)
+                                    .clip(CircleShape)
+                                    .background(warmAmber)
                             )
                         }
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = mc.cardBackground
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Text(
-                                text = "Principal ${MoneyUtils.displayMoney(breakdown.outstanding, currency, hideBalances, compact = true)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = mc.mutedText
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Text(
+                                        text = "Principal",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                }
+                                Text(
+                                    text = MoneyUtils.displayMoney(breakdown.outstanding, currency, hideBalances),
+                                    style = MoneyTextStyles.rowAmount,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = mc.cardBackground
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(mc.danger)
-                            )
-                            Text(
-                                text = "Extra Interest ${MoneyUtils.displayMoney(breakdown.remainingInterest, currency, hideBalances, compact = true)} (+$extraPctStr)",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = mc.danger
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(warmAmber)
+                                    )
+                                    Text(
+                                        text = "Extra Interest (+$extraPctStr)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = warmAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = MoneyUtils.displayMoney(breakdown.remainingInterest, currency, hideBalances),
+                                    style = MoneyTextStyles.rowAmount,
+                                    color = warmAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Key Loan Insights 2x3 Grid
+        // Key Loan Insights 2x2 Equal-Height Grid
         if (loan.outstanding > 0.01) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LoanInsightMetricTile(
                     icon = Icons.Rounded.TrendingUp,
                     label = "Extra interest left",
                     value = if (breakdown.emiCoversInterest) MoneyUtils.displayMoney(breakdown.remainingInterest, currency, hideBalances) else "—",
                     sub = if (breakdown.emiCoversInterest) "+$extraPctStr over principal" else "EMI below interest",
-                    accent = mc.danger,
-                    modifier = Modifier.weight(1f)
+                    accent = warmAmber,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 LoanInsightMetricTile(
                     icon = Icons.Rounded.EventAvailable,
                     label = "Est. payoff date",
                     value = breakdown.payoffDateLabel,
-                    sub = if (breakdown.monthsRemaining != null) "${breakdown.monthsRemaining} EMIs (${breakdown.tenureLabel})" else "Adjust EMI",
+                    sub = if (breakdown.monthsRemaining != null) "${breakdown.monthsRemaining} EMIs · ${breakdown.tenureLabel}" else "Adjust EMI",
                     accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LoanInsightMetricTile(
                     icon = Icons.Rounded.PieChart,
                     label = "Next EMI interest",
                     value = MoneyUtils.displayMoney(breakdown.nextEmiInterest, currency, hideBalances),
-                    sub = "Principal: ${MoneyUtils.displayMoney(breakdown.nextEmiPrincipal, currency, hideBalances)}",
-                    accent = mc.warning,
-                    modifier = Modifier.weight(1f)
+                    sub = "Principal ${MoneyUtils.displayMoney(breakdown.nextEmiPrincipal, currency, hideBalances)}",
+                    accent = warmAmber,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 LoanInsightMetricTile(
                     icon = Icons.Rounded.LocalFireDepartment,
                     label = "Daily interest cost",
                     value = "${MoneyUtils.displayMoney(breakdown.dailyInterestCost, currency, hideBalances)}/day",
-                    sub = "${MoneyUtils.displayMoney(breakdown.monthlyInterestNow, currency, hideBalances)} this month",
+                    sub = "${MoneyUtils.displayMoney(breakdown.monthlyInterestNow, currency, hideBalances)}/mo now",
                     accent = mc.danger,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
 
             if (breakdown.fullTenureTotalInterest != null && breakdown.fullTenureTotalPayable != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = mc.surfacePill.copy(alpha = 0.5f)
+                    shape = RoundedCornerShape(18.dp),
+                    color = mc.surfacePill,
+                    border = BorderStroke(0.8.dp, mc.dividerLine.copy(alpha = 0.6f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = "Estimated full-tenure extra interest",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = mc.mutedText
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Total paid over full loan: ${MoneyUtils.displayMoney(breakdown.fullTenureTotalPayable, currency, hideBalances)}",
@@ -390,10 +588,11 @@ fun LoanDetailSheetContent(
                                 color = mc.mutedText
                             )
                         }
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = MoneyUtils.displayMoney(breakdown.fullTenureTotalInterest, currency, hideBalances),
-                            style = MoneyTextStyles.rowAmount,
-                            color = mc.warning
+                            style = MoneyTextStyles.loanMetricValue,
+                            color = warmAmber
                         )
                     }
                 }
@@ -413,28 +612,39 @@ fun LoanDetailSheetContent(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = mc.income.copy(alpha = 0.09f),
-                border = BorderStroke(1.dp, mc.income.copy(alpha = 0.3f))
+                border = BorderStroke(1.dp, mc.income.copy(alpha = 0.30f))
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Savings,
-                            contentDescription = null,
-                            tint = mc.income,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(mc.income.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Savings,
+                                contentDescription = null,
+                                tint = mc.income,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
                             text = "Prepayment savings simulator",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = OutfitDisplay,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Text(
@@ -466,7 +676,7 @@ fun LoanDetailSheetContent(
                     )
                     if (prepayImpact != null) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = mc.income.copy(alpha = 0.16f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -476,8 +686,10 @@ fun LoanDetailSheetContent(
                             ) {
                                 Text(
                                     text = "You save ${MoneyUtils.displayMoney(prepayImpact.interestSaved, currency, hideBalances)} in interest!",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = OutfitDisplay,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
                                     color = mc.income
                                 )
                                 Text(
@@ -492,60 +704,104 @@ fun LoanDetailSheetContent(
             }
         }
 
-        // Upcoming 6-Month EMI Amortization Schedule Preview
+        // Upcoming 6-Month EMI Amortization Schedule (Strictly Right-Aligned Numeric Columns)
         if (breakdown.upcomingSchedule.isNotEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = mc.surfacePill.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, mc.dividerLine)
+                shape = RoundedCornerShape(22.dp),
+                color = mc.surfacePill,
+                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.6f))
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Upcoming EMI breakdown (next ${breakdown.upcomingSchedule.size} months)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        text = "Upcoming EMI schedule (next ${breakdown.upcomingSchedule.size} months)",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = OutfitDisplay,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Text("Month", style = MaterialTheme.typography.labelSmall, color = mc.mutedText, modifier = Modifier.weight(1f))
-                        Text("Principal", style = MaterialTheme.typography.labelSmall, color = mc.mutedText, modifier = Modifier.weight(1f))
-                        Text("Interest", style = MaterialTheme.typography.labelSmall, color = mc.mutedText, modifier = Modifier.weight(1f))
-                        Text("Left", style = MaterialTheme.typography.labelSmall, color = mc.mutedText, modifier = Modifier.weight(1.1f))
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "MONTH",
+                            style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                            color = mc.mutedText,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                        Text(
+                            text = "PRINCIPAL",
+                            style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                            color = mc.mutedText,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "INTEREST",
+                            style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                            color = mc.mutedText,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "BALANCE",
+                            style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
+                            color = mc.mutedText,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.1f)
+                        )
                     }
-                    HorizontalDivider(color = mc.dividerLine, thickness = 0.7.dp)
+                    HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
                     breakdown.upcomingSchedule.forEachIndexed { idx, row ->
-                        if (idx > 0) HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f), thickness = 0.6.dp)
+                        val rowBg = if (idx % 2 == 0) mc.cardBackground.copy(alpha = 0.55f) else Color.Transparent
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(rowBg)
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = row.monthLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Start,
+                                maxLines = 1,
+                                modifier = Modifier.weight(0.95f)
                             )
                             Text(
                                 text = MoneyUtils.displayMoney(row.principalPart, currency, hideBalances, compact = true),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MoneyTextStyles.loanTableNumber,
                                 color = mc.income,
-                                fontFamily = JetBrainsMono,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = MoneyUtils.displayMoney(row.interestPart, currency, hideBalances, compact = true),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = mc.danger,
-                                fontFamily = JetBrainsMono,
+                                style = MoneyTextStyles.loanTableNumber,
+                                color = warmAmber,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = MoneyUtils.displayMoney(row.endingBalance, currency, hideBalances, compact = true),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMono,
+                                style = MoneyTextStyles.loanTableNumber.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
                                 modifier = Modifier.weight(1.1f)
                             )
                         }
@@ -564,13 +820,16 @@ fun LoanDetailSheetContent(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onEditLoan, modifier = Modifier.testTag("loan_detail_edit_btn")) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text("Edit loan", fontWeight = FontWeight.SemiBold)
             }
             TextButton(onClick = onClose) {
-                Text("Close", color = mc.mutedText)
+                Text("Close", color = mc.mutedText, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -588,27 +847,36 @@ private fun LoanInsightMetricTile(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = mc.surfacePill.copy(alpha = 0.72f),
-        border = BorderStroke(0.8.dp, mc.dividerLine)
+        shape = RoundedCornerShape(18.dp),
+        color = mc.surfacePill,
+        border = BorderStroke(0.8.dp, mc.dividerLine.copy(alpha = 0.6f))
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(15.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
                     color = mc.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -616,11 +884,7 @@ private fun LoanInsightMetricTile(
             }
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = OutfitDisplay,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
-                ),
+                style = MoneyTextStyles.loanMetricValue.copy(fontSize = 16.5.sp),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
