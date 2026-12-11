@@ -45,6 +45,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
+import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
 import com.example.domain.MoneyUtils
@@ -55,7 +56,9 @@ import com.example.ui.components.*
 import com.example.ui.sheets.AddSheetMode
 import com.example.ui.theme.IncomeGreenDeep
 import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutRedBadge
+import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -92,6 +95,8 @@ fun SpendScreen(
     onConfirmRecurring: (RecurringEntity) -> Unit,
     onUnskipRecurring: (Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
+    onPayLoan: (LoanEntity) -> Unit,
+    onPayCard: (CreditCardEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -161,6 +166,8 @@ fun SpendScreen(
 
     val recurringSummary = remember(
         uiState.recurring,
+        uiState.loans,
+        uiState.cards,
         uiState.transactions,
         uiState.accounts,
         uiState.prefs.monthlyBudget,
@@ -253,10 +260,10 @@ fun SpendScreen(
                     }
                 }
 
-                // Inline status strip ("You have Drive synced, X alerts and Y recurring")
+                // Inline status strip ("You have Drive synced, X alerts and Y monthly dues")
                 val driveSynced = uiState.prefs.lastDriveSyncAt > 0L && uiState.prefs.driveSyncUri.isNotBlank()
                 val backupDone = driveSynced || uiState.prefs.lastBackupAt > 0L
-                val recurringCount = uiState.recurring.size
+                val commitmentCount = recurringSummary.items.size
                 val hasUpdate = uiState.updateInfo?.hasUpdate == true
                 Row(
                     modifier = Modifier
@@ -303,8 +310,8 @@ fun SpendScreen(
                     StatusInlineChip(
                         icon = Icons.Rounded.Autorenew,
                         label = if (recurringSummary.totalRecurring > 0.0) {
-                            "$recurringCount recurring · ${MoneyUtils.displayMoney(recurringSummary.totalRecurring, uiState.currency, uiState.hideBalances, compact = true)}"
-                        } else "$recurringCount recurring",
+                            "$commitmentCount due · ${MoneyUtils.displayMoney(recurringSummary.totalRecurring, uiState.currency, uiState.hideBalances, compact = true)}"
+                        } else "$commitmentCount recurring",
                         tint = mc.warning,
                         onClick = onAddRecurring
                     )
@@ -465,7 +472,18 @@ fun SpendScreen(
             }
         }
 
-        // In-Hand / Unspent After Recurring Card
+        // Monthly Commitments Section (In-Hand After Commitments + Recurring / EMI / Card Due List)
+        item(key = "commitments_header") {
+            Text(
+                text = "Monthly commitments",
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = OutfitDisplay,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            )
+        }
+
         item(key = "in_hand_after_recurring") {
             InHandAfterRecurringCard(
                 summary = recurringSummary,
@@ -476,7 +494,6 @@ fun SpendScreen(
             )
         }
 
-        // Recurring Transactions List & Total Recurring Card
         item(key = "recurring_transactions_list") {
             RecurringTransactionsCard(
                 uiState = uiState,
@@ -486,7 +503,9 @@ fun SpendScreen(
                 onEditRecurring = onEditRecurring,
                 onConfirmRecurring = onConfirmRecurring,
                 onUnskipRecurring = onUnskipRecurring,
-                onDeleteRecurring = onDeleteRecurring
+                onDeleteRecurring = onDeleteRecurring,
+                onPayLoan = onPayLoan,
+                onPayCard = onPayCard
             )
         }
 
@@ -496,6 +515,7 @@ fun SpendScreen(
                 Text(
                     text = "Overview",
                     style = MaterialTheme.typography.titleMedium,
+                    fontFamily = OutfitDisplay,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp)
@@ -617,6 +637,14 @@ fun SpendScreen(
         // Search Bar + Type Filter Pills
         item(key = "search_and_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Transactions",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontFamily = OutfitDisplay,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
                 TextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
@@ -714,8 +742,7 @@ fun SpendScreen(
                         )
                         Text(
                             text = dayNetStr,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
+                            style = MoneyTextStyles.rowAmount,
                             color = mc.mutedText
                         )
                     }
@@ -1164,19 +1191,35 @@ private fun TerracottaBalanceHeroCard(
             if (uiState.hideBalances) {
                 Text(
                     text = "${uiState.currency}••••••",
-                    style = MaterialTheme.typography.displayMedium,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MoneyTextStyles.heroWhole,
                     color = Color(0xFFFCEEE6),
                     modifier = Modifier.testTag("hero_total_spent")
                 )
             } else {
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFFCEEE6))) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = OutfitDisplay,
+                                fontSize = 38.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-1.1).sp,
+                                fontFeatureSettings = "tnum",
+                                color = Color(0xFFFCEEE6)
+                            )
+                        ) {
                             append(sym)
                             append(whole)
                         }
-                        withStyle(SpanStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCEEE6).copy(alpha = 0.85f))) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = OutfitDisplay,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum",
+                                color = Color(0xFFFCEEE6).copy(alpha = 0.85f)
+                            )
+                        ) {
                             append(frac)
                         }
                     },
@@ -1359,8 +1402,7 @@ private fun CashflowMetricTile(
 
             Text(
                 text = displayText,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
+                style = MoneyTextStyles.metricTileAmount,
                 color = amountColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1384,8 +1426,7 @@ private fun CashflowMetricTile(
                     )
                     Text(
                         text = "${abs(deltaPct).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MoneyTextStyles.monoBadge,
                         color = deltaColor
                     )
                 } else {
@@ -1586,8 +1627,7 @@ private fun TransactionRow(
         Surface(shape = CircleShape, color = pillBg) {
             Text(
                 text = amountText,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
+                style = MoneyTextStyles.rowAmount,
                 color = pillFg,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )

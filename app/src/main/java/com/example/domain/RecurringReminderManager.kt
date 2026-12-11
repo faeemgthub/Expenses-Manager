@@ -30,6 +30,8 @@ import kotlin.math.min
 object RecurringReminderManager {
     const val CHANNEL_ID = "recurring_reminders"
     const val EXTRA_CONFIRM_RECURRING_ID = "com.example.EXTRA_CONFIRM_RECURRING_ID"
+    const val EXTRA_PAY_LOAN_ID = "com.example.EXTRA_PAY_LOAN_ID"
+    const val EXTRA_PAY_CARD_ID = "com.example.EXTRA_PAY_CARD_ID"
     const val EXTRA_RECURRING_ID = "com.example.EXTRA_RECURRING_ID"
     const val EXTRA_RECURRING_YM = "com.example.EXTRA_RECURRING_YM"
 
@@ -41,6 +43,8 @@ object RecurringReminderManager {
     private const val ALARM_REQUEST_CODE = 8401
 
     fun notificationIdFor(recId: Long): Int = 8500 + ((recId and 0x7FFFFFFFL) % 1000L).toInt()
+    fun notificationIdForLoan(loanId: Long): Int = 9500 + ((loanId and 0x7FFFFFFFL) % 500L).toInt()
+    fun notificationIdForCard(cardId: Long): Int = 10000 + ((cardId and 0x7FFFFFFFL) % 500L).toInt()
 
     fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -50,7 +54,7 @@ object RecurringReminderManager {
                 "Recurring Bill Reminders",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Reminds you on each recurring transaction's due date so you can confirm whether it was paid."
+                description = "Reminds you on each recurring bill, loan EMI, and credit card due date so you can confirm whether it was paid."
             }
             nm.createNotificationChannel(channel)
         }
@@ -117,8 +121,8 @@ object RecurringReminderManager {
     }
 
     /**
-     * Checks all recurring entries for the current month and posts confirmation notifications
-     * for any whose due date is today or earlier this month and not yet confirmed or skipped.
+     * Checks all recurring entries, active loan EMIs, and credit card bills for the current month
+     * and posts confirmation notifications for any whose due date is today or earlier this month.
      */
     suspend fun checkAndNotifyDueRecurring(
         context: Context,
@@ -135,7 +139,9 @@ object RecurringReminderManager {
 
         val dao = ExpenseDatabase.getInstance(appContext).expenseDao()
         val allRecurring = dao.getAllRecurring()
-        if (allRecurring.isEmpty()) return@withContext 0
+        val activeLoans = dao.getAllLoans().filter { it.outstanding > 0.0 && it.emi > 0.0 }
+        val activeCards = dao.getAllCards().filter { it.outstanding > 0.0 }
+        if (allRecurring.isEmpty() && activeLoans.isEmpty() && activeCards.isEmpty()) return@withContext 0
 
         val now = Calendar.getInstance()
         val curYear = now.get(Calendar.YEAR)
@@ -152,6 +158,8 @@ object RecurringReminderManager {
             .filter { tx -> tx.tags.split(",").any { it.trim().equals("recurring", ignoreCase = true) } }
             .map { it.note.lowercase() }
             .toSet()
+        val postedEmiTxs = monthTxs
+            .filter { tx -> tx.tags.split(",").any { it.trim().equals("emi", ignoreCase = true) } }
 
         val dueItems = allRecurring.filter { r ->
             val clampedDueDay = min(r.dayOfMonth.coerceAtLeast(1), maxDayInMonth)
@@ -162,30 +170,146 @@ object RecurringReminderManager {
             isDueOrOverdue && !alreadyConfirmed && !isSkipped && (forceIncludeAlreadyNotifiedToday || !alreadyNotifiedToday)
         }
 
-        val toNotify = if (dueItems.isNotEmpty()) {
-            dueItems
-        } else if (sendSampleIfNoneDue) {
-            listOf(allRecurring.minBy { it.dayOfMonth })
-        } else {
-            emptyList()
+        val dueLoans = activeLoans.filter { loan ->
+            val clampedDueDay = min(loan.dueDay.coerceAtLeast(1), maxDayInMonth)
+            val isDueOrOverdue = clampedDueDay <= todayDay
+            val emiPaid = postedEmiTxs.any { it.note.contains(loan.name, ignoreCase = true) }
+            val syntheticId = 1_000_000L + loan.id
+            val alreadyNotifiedToday = "$syntheticId:$todayYmd" in prefs.notifiedRecurringKeys
+            isDueOrOverdue && !emiPaid && (forceIncludeAlreadyNotifiedToday || !alreadyNotifiedToday)
+        }
+
+        val dueCards = activeCards.filter { card ->
+            val clampedDueDay = min(card.dueDay.coerceAtLeast(1), maxDayInMonth)
+            val isDueOrOverdue = clampedDueDay <= todayDay
+            val syntheticId = 2_000_000L + card.id
+            val alreadyNotifiedToday = "$syntheticId:$todayYmd" in prefs.notifiedRecurringKeys
+            isDueOrOverdue && (forceIncludeAlreadyNotifiedToday || !alreadyNotifiedToday)
         }
 
         var count = 0
-        for (rec in toNotify) {
+        for (rec in dueItems) {
             postConfirmationNotification(
                 context = appContext,
                 rec = rec,
                 curYm = curYm,
                 monthName = monthName,
                 currency = prefs.currency,
-                isPreview = dueItems.isEmpty()
+                isPreview = false
             )
-            if (dueItems.isNotEmpty()) {
-                prefsRepo.markRecurringNotified(rec.id, todayYmd)
-            }
+            prefsRepo.markRecurringNotified(rec.id, todayYmd)
             count++
         }
+
+        for (loan in dueLoans) {
+            val emiAmt = min(loan.emi, loan.outstanding)
+            postCommitmentDueNotification(
+                context = appContext,
+                notifId = notificationIdForLoan(loan.id),
+                title = "Loan EMI due: ${loan.name} (${MoneyUtils.formatMoney(emiAmt, prefs.currency)})",
+                body = "Your ${loan.name} EMI is due for $monthName. Tap to record payment and update outstanding.",
+                extraKey = EXTRA_PAY_LOAN_ID,
+                extraId = loan.id
+            )
+            prefsRepo.markRecurringNotified(1_000_000L + loan.id, todayYmd)
+            count++
+        }
+
+        for (card in dueCards) {
+            postCommitmentDueNotification(
+                context = appContext,
+                notifId = notificationIdForCard(card.id),
+                title = "Card bill due: ${card.name} (${MoneyUtils.formatMoney(card.outstanding, prefs.currency)})",
+                body = "Credit card outstanding is due for $monthName. Tap to pay bill and update balance.",
+                extraKey = EXTRA_PAY_CARD_ID,
+                extraId = card.id
+            )
+            prefsRepo.markRecurringNotified(2_000_000L + card.id, todayYmd)
+            count++
+        }
+
+        if (count == 0 && sendSampleIfNoneDue) {
+            when {
+                allRecurring.isNotEmpty() -> {
+                    postConfirmationNotification(
+                        context = appContext,
+                        rec = allRecurring.minBy { it.dayOfMonth },
+                        curYm = curYm,
+                        monthName = monthName,
+                        currency = prefs.currency,
+                        isPreview = true
+                    )
+                    count++
+                }
+                activeLoans.isNotEmpty() -> {
+                    val loan = activeLoans.minBy { it.dueDay }
+                    val emiAmt = min(loan.emi, loan.outstanding)
+                    postCommitmentDueNotification(
+                        context = appContext,
+                        notifId = notificationIdForLoan(loan.id),
+                        title = "Reminder preview: ${loan.name} EMI (${MoneyUtils.formatMoney(emiAmt, prefs.currency)})",
+                        body = "Loan EMI reminder preview for $monthName. Tap to record EMI payment.",
+                        extraKey = EXTRA_PAY_LOAN_ID,
+                        extraId = loan.id
+                    )
+                    count++
+                }
+                activeCards.isNotEmpty() -> {
+                    val card = activeCards.minBy { it.dueDay }
+                    postCommitmentDueNotification(
+                        context = appContext,
+                        notifId = notificationIdForCard(card.id),
+                        title = "Reminder preview: ${card.name} Bill (${MoneyUtils.formatMoney(card.outstanding, prefs.currency)})",
+                        body = "Credit card due reminder preview for $monthName. Tap to pay bill.",
+                        extraKey = EXTRA_PAY_CARD_ID,
+                        extraId = card.id
+                    )
+                    count++
+                }
+            }
+        }
         count
+    }
+
+    private fun postCommitmentDueNotification(
+        context: Context,
+        notifId: Int,
+        title: String,
+        body: String,
+        extraKey: String,
+        extraId: Long
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureNotificationChannel(context)
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(extraKey, extraId)
+        }
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setContentIntent(contentPi)
+            .setAutoCancel(true)
+            .addAction(0, "Pay Now", contentPi)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked
+        }
     }
 
     fun postConfirmationNotification(

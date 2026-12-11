@@ -109,7 +109,7 @@ fun InsightsScreen(
     val thisMonthNet = sixMonths.lastOrNull()?.let { it.income - it.expense } ?: 0.0
 
     // Unusual changes
-    val anomalies = remember(uiState.transactions, uiState.viewYear, uiState.viewMonth, uiState.currency) {
+    val anomalies = remember(uiState.transactions, uiState.viewYear, uiState.viewMonth, uiState.currency, uiState.hideBalances) {
         val prevCal = Calendar.getInstance().apply {
             set(uiState.viewYear, uiState.viewMonth, 1)
             add(Calendar.MONTH, -1)
@@ -126,7 +126,7 @@ fun InsightsScreen(
             val prevAmt = prevCat[cat] ?: 0.0
             if (prevAmt > 0 && curAmt > prevAmt * 1.3) {
                 val pct = ((curAmt / prevAmt - 1.0) * 100.0).roundToInt()
-                out.add("$cat is up $pct% on last month (${MoneyUtils.formatMoney(prevAmt, uiState.currency)} → ${MoneyUtils.formatMoney(curAmt, uiState.currency)})")
+                out.add("$cat is up $pct% on last month (${MoneyUtils.displayMoney(prevAmt, uiState.currency, uiState.hideBalances)} → ${MoneyUtils.displayMoney(curAmt, uiState.currency, uiState.hideBalances)})")
             }
         }
         val byNote = mutableMapOf<String, MutableList<TransactionEntity>>()
@@ -141,7 +141,7 @@ fun InsightsScreen(
                 val a = sorted[sorted.size - 2]
                 val b = sorted[sorted.size - 1]
                 if (a.date.take(7) != b.date.take(7) && b.amount > a.amount * 1.05 && b.date.startsWith(curKey)) {
-                    out.add("$note went from ${MoneyUtils.formatMoney(a.amount, uiState.currency)} to ${MoneyUtils.formatMoney(b.amount, uiState.currency)}")
+                    out.add("$note went from ${MoneyUtils.displayMoney(a.amount, uiState.currency, uiState.hideBalances)} to ${MoneyUtils.displayMoney(b.amount, uiState.currency, uiState.hideBalances)}")
                 }
             }
         }
@@ -317,9 +317,10 @@ fun InsightsScreen(
         }
 
         // 6-Month Income vs Expense
+        item(key = "trends_hdr") { SectionHeading("Trends & spending activity") }
         item(key = "cashflow") {
             MoneyCard {
-                Text("Income vs expense, last 6 months", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                Text("Income vs expense, last 6 months", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier
@@ -471,8 +472,7 @@ fun InsightsScreen(
                         Text(goal.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
                             "${MoneyUtils.displayMoney(goal.savedAmount, uiState.currency, uiState.hideBalances)} / ${MoneyUtils.displayMoney(goal.targetAmount, uiState.currency, uiState.hideBalances)}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            style = com.example.ui.theme.MoneyTextStyles.rowAmount
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -484,9 +484,15 @@ fun InsightsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { goalSheet = GoalSheetState.AddFunds(goal) }) { Text("Add funds") }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(
+                            onClick = { goalSheet = GoalSheetState.AddFunds(goal) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Add funds", fontWeight = FontWeight.Bold)
+                        }
                         TextButton(onClick = { goalSheet = GoalSheetState.DeleteGoal(goal) }) {
                             Text("Delete", color = mc.mutedText)
                         }
@@ -495,8 +501,10 @@ fun InsightsScreen(
             }
         }
         item(key = "new_goal_btn") {
-            TextButton(
+            FilledTonalButton(
                 onClick = { goalSheet = GoalSheetState.NewGoal },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("new_goal_button")
             ) {
                 Text("+ New goal", fontWeight = FontWeight.SemiBold)
@@ -539,19 +547,20 @@ fun InsightsScreen(
                 val filteredTotal = tagFilteredItems.sumOf { it.amount }
                 val filteredByCat = tagFilteredItems.groupBy { it.category }.mapValues { e -> e.value.sumOf { it.amount } }
                     .entries.sortedByDescending { it.value }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(MoneyUtils.displayMoney(filteredTotal, uiState.currency, uiState.hideBalances), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("${tagFilteredItems.size} items", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(MoneyUtils.displayMoney(filteredTotal, uiState.currency, uiState.hideBalances), style = com.example.ui.theme.MoneyTextStyles.metricTileAmount)
+                    Text("${tagFilteredItems.size} items", style = com.example.ui.theme.MoneyTextStyles.monoBadge, color = mc.mutedText)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 filteredByCat.forEach { (catName, amt) ->
                     val cat = uiState.categoryInfo(catName)
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("${cat.emoji} $catName", style = MaterialTheme.typography.bodyMedium)
-                        Text(MoneyUtils.displayMoney(amt, uiState.currency, uiState.hideBalances), style = MaterialTheme.typography.bodyMedium)
+                        Text(MoneyUtils.displayMoney(amt, uiState.currency, uiState.hideBalances), style = com.example.ui.theme.MoneyTextStyles.rowAmount)
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))

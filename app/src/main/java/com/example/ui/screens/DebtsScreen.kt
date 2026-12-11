@@ -134,18 +134,19 @@ fun DebtsScreen(
                         Text("Bank & cash balances", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
                         Text(
                             text = MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.ExtraBold
+                            style = com.example.ui.theme.MoneyTextStyles.kpiAmount
                         )
                     }
-                    TextButton(
+                    FilledTonalButton(
                         onClick = { onOpenSheet(DebtSheetState.EditAccount(null)) },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("accounts_add_wallet_btn")
                     ) {
-                        Text("+ Account", fontWeight = FontWeight.Bold)
+                        Text("+ Account", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 uiState.accounts.forEachIndexed { idx, acc ->
                     if (idx > 0) HorizontalDivider(color = mc.dividerLine, modifier = Modifier.padding(vertical = 6.dp))
                     val isCash = acc.name.contains("cash", ignoreCase = true)
@@ -180,8 +181,7 @@ fun DebtsScreen(
                         }
                         Text(
                             text = MoneyUtils.displayMoney(acc.balance, uiState.currency, uiState.hideBalances),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            style = com.example.ui.theme.MoneyTextStyles.rowAmount
                         )
                     }
                 }
@@ -195,7 +195,7 @@ fun DebtsScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = MoneyUtils.displayMoney(totalLoans + totalCards, uiState.currency, uiState.hideBalances),
-                    style = MaterialTheme.typography.displaySmall,
+                    style = com.example.ui.theme.MoneyTextStyles.kpiAmount,
                     modifier = Modifier.testTag("total_owed_amount")
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -208,10 +208,17 @@ fun DebtsScreen(
                         shape = RoundedCornerShape(14.dp),
                         color = mc.surfacePill
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Loans", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                            Text(MoneyUtils.formatMoney(totalLoans, uiState.currency), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("EMI ${MoneyUtils.formatMoney(monthlyEmi, uiState.currency)}/mo", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            Text(
+                                MoneyUtils.displayMoney(totalLoans, uiState.currency, uiState.hideBalances),
+                                style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
+                            )
+                            Text(
+                                "EMI ${MoneyUtils.displayMoney(monthlyEmi, uiState.currency, uiState.hideBalances)}/mo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText
+                            )
                         }
                     }
                     Surface(
@@ -219,9 +226,12 @@ fun DebtsScreen(
                         shape = RoundedCornerShape(14.dp),
                         color = mc.surfacePill
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Credit Cards", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                            Text(MoneyUtils.formatMoney(totalCards, uiState.currency), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                MoneyUtils.displayMoney(totalCards, uiState.currency, uiState.hideBalances),
+                                style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
+                            )
                             val utilText = if (totalCardLimit > 0) "${(totalCards / totalCardLimit * 100).roundToInt()}% of limit" else "${uiState.cards.size} card(s)"
                             Text(utilText, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                         }
@@ -239,8 +249,12 @@ fun DebtsScreen(
             ) {
                 Text(
                     text = "Credit cards",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = mc.mutedText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = com.example.ui.theme.OutfitDisplay,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f),
                     modifier = Modifier.padding(start = 6.dp)
                 )
                 TextButton(
@@ -265,6 +279,7 @@ fun DebtsScreen(
                 VisualCreditCardItem(
                     card = card,
                     currency = uiState.currency,
+                    hideBalances = uiState.hideBalances,
                     txCount = uiState.transactionsForCard(card.id).size,
                     gradientColors = CARD_GRADIENTS[idx % CARD_GRADIENTS.size],
                     isArmedDelete = armedDeleteId == card.id,
@@ -292,8 +307,12 @@ fun DebtsScreen(
             ) {
                 Text(
                     text = "Loans",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = mc.mutedText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = com.example.ui.theme.OutfitDisplay,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f),
                     modifier = Modifier.padding(start = 6.dp)
                 )
                 TextButton(
@@ -337,7 +356,10 @@ fun DebtsScreen(
                                 )
                             }
                         }
-                        Text(MoneyUtils.formatMoney(loan.outstanding, uiState.currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            MoneyUtils.displayMoney(loan.outstanding, uiState.currency, uiState.hideBalances),
+                            style = com.example.ui.theme.MoneyTextStyles.metricTileAmount
+                        )
                     }
                     if (repaidRatio != null) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -347,7 +369,7 @@ fun DebtsScreen(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "EMI ${MoneyUtils.formatMoney(loan.emi, uiState.currency)}" +
+                        text = "EMI ${MoneyUtils.displayMoney(loan.emi, uiState.currency, uiState.hideBalances)}" +
                             if (loan.interestRate > 0) " · ${loan.interestRate}% p.a." else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
@@ -364,8 +386,12 @@ fun DebtsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (loan.outstanding > 0) {
-                            TextButton(onClick = { onOpenSheet(DebtSheetState.PayEmi(loan)) }) {
-                                Text("Pay EMI")
+                            FilledTonalButton(
+                                onClick = { onOpenSheet(DebtSheetState.PayEmi(loan)) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text("Pay EMI", fontWeight = FontWeight.Bold)
                             }
                         }
                         TextButton(onClick = { onOpenSheet(DebtSheetState.EditLoan(loan)) }) {
@@ -394,17 +420,28 @@ fun DebtsScreen(
             MoneyCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("To receive", style = MaterialTheme.typography.bodyMedium, color = mc.mutedText)
-                    Text(MoneyUtils.formatMoney(toReceive, uiState.currency), fontWeight = FontWeight.Bold, color = mc.income)
+                    Text(
+                        MoneyUtils.displayMoney(toReceive, uiState.currency, uiState.hideBalances),
+                        style = com.example.ui.theme.MoneyTextStyles.rowAmount,
+                        color = mc.income
+                    )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("To pay", style = MaterialTheme.typography.bodyMedium, color = mc.mutedText)
-                    Text(MoneyUtils.formatMoney(toPay, uiState.currency), fontWeight = FontWeight.Bold, color = mc.danger)
+                    Text(
+                        MoneyUtils.displayMoney(toPay, uiState.currency, uiState.hideBalances),
+                        style = com.example.ui.theme.MoneyTextStyles.rowAmount,
+                        color = mc.danger
+                    )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = mc.dividerLine)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Net", style = MaterialTheme.typography.bodyMedium, color = mc.mutedText)
-                    Text(MoneyUtils.formatMoney(toReceive - toPay, uiState.currency), fontWeight = FontWeight.Bold)
+                    Text(
+                        MoneyUtils.displayMoney(toReceive - toPay, uiState.currency, uiState.hideBalances),
+                        style = com.example.ui.theme.MoneyTextStyles.rowAmount
+                    )
                 }
             }
         }
@@ -426,9 +463,8 @@ fun DebtsScreen(
                         )
                     }
                     Text(
-                        text = MoneyUtils.formatMoney(iou.amount, uiState.currency),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        text = MoneyUtils.displayMoney(iou.amount, uiState.currency, uiState.hideBalances),
+                        style = com.example.ui.theme.MoneyTextStyles.rowAmount
                     )
                     TextButton(onClick = { onOpenSheet(DebtSheetState.SettleIou(iou)) }) {
                         Text("Settle")
@@ -441,8 +477,10 @@ fun DebtsScreen(
         }
 
         item(key = "add_iou_btn") {
-            TextButton(
+            FilledTonalButton(
                 onClick = { onOpenSheet(DebtSheetState.AddIou) },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("add_iou_button")
             ) {
                 Text("+ Add IOU", fontWeight = FontWeight.SemiBold)
@@ -489,6 +527,7 @@ fun DebtsScreen(
 private fun VisualCreditCardItem(
     card: CreditCardEntity,
     currency: String,
+    hideBalances: Boolean,
     txCount: Int,
     gradientColors: List<Color>,
     isArmedDelete: Boolean,
@@ -600,10 +639,8 @@ private fun VisualCreditCardItem(
                             color = Color.White.copy(alpha = 0.65f)
                         )
                         Text(
-                            text = MoneyUtils.formatMoney(card.outstanding, currency),
-                            fontFamily = JetBrainsMono,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = MoneyUtils.displayMoney(card.outstanding, currency, hideBalances),
+                            style = com.example.ui.theme.MoneyTextStyles.kpiAmount,
                             color = Color.White
                         )
                     }
@@ -616,9 +653,8 @@ private fun VisualCreditCardItem(
                                 color = Color.White.copy(alpha = 0.65f)
                             )
                             Text(
-                                text = MoneyUtils.formatMoney(max(0.0, card.creditLimit - card.outstanding), currency),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
+                                text = MoneyUtils.displayMoney(max(0.0, card.creditLimit - card.outstanding), currency, hideBalances),
+                                style = com.example.ui.theme.MoneyTextStyles.rowAmount,
                                 color = Color(0xFFA7F3D0)
                             )
                         }
@@ -639,7 +675,7 @@ private fun VisualCreditCardItem(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${(util * 100).roundToInt()}% of ${MoneyUtils.formatMoney(card.creditLimit, currency)} used",
+                            text = "${(util * 100).roundToInt()}% of ${MoneyUtils.displayMoney(card.creditLimit, currency, hideBalances)} used",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.78f)
                         )

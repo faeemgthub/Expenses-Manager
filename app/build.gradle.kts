@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -12,11 +13,30 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  // On GitHub Actions CI only, ensure the permanent repository keystore (debug.keystore.base64)
+  // is used even if an older workflow ran keytool to create a random temporary keystore.
+  if (System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("ANDROID_KEYSTORE_BASE64").isNullOrBlank()) {
+    val repoKeystoreB64 = file("${rootDir}/debug.keystore.base64")
+    val targetKeystore = file("${rootDir}/debug.keystore")
+    if (repoKeystoreB64.exists()) {
+      targetKeystore.writeBytes(Base64.getMimeDecoder().decode(repoKeystoreB64.readText()))
+    }
+  }
+
   defaultConfig {
-    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
-    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0"
-    val ciCommitSha = (project.findProperty("appCommitSha") as? String)?.takeIf { it.isNotBlank() } ?: "local"
-    val ciGitHubRepo = (project.findProperty("appGitHubRepo") as? String)?.trim() ?: ""
+    val ghRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+      ?: ghRunNumber?.let { 100 + it }
+      ?: 1
+    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+      ?: ghRunNumber?.let { "1.0.$it" }
+      ?: "1.0"
+    val ciCommitSha = (project.findProperty("appCommitSha") as? String)?.takeIf { it.isNotBlank() }
+      ?: System.getenv("GITHUB_SHA")?.take(7)?.takeIf { it.isNotBlank() }
+      ?: "local"
+    val ciGitHubRepo = (project.findProperty("appGitHubRepo") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+      ?: System.getenv("GITHUB_REPOSITORY")?.trim()
+      ?: ""
 
     applicationId = "com.aistudio.expensemanager.vkxrtm"
     minSdk = 24

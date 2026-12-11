@@ -80,9 +80,14 @@ fun SectionHeading(text: String, modifier: Modifier = Modifier) {
     val mc = LocalMoneyColors.current
     Text(
         text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = mc.mutedText,
-        modifier = modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp)
+        style = MaterialTheme.typography.titleMedium.copy(
+            fontFamily = com.example.ui.theme.OutfitDisplay,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            letterSpacing = (-0.1).sp
+        ),
+        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f),
+        modifier = modifier.padding(start = 6.dp, top = 14.dp, bottom = 6.dp)
     )
 }
 

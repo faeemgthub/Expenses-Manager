@@ -87,6 +87,8 @@ class MainActivity : ComponentActivity() {
     private val pendingQuickAddMode = mutableStateOf<String?>(null)
     private val pendingEditTxId = mutableStateOf<Long?>(null)
     private val pendingConfirmRecurringId = mutableStateOf<Long?>(null)
+    private val pendingPayLoanId = mutableStateOf<Long?>(null)
+    private val pendingPayCardId = mutableStateOf<Long?>(null)
     private val resumeCounter = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -125,6 +127,10 @@ class MainActivity : ComponentActivity() {
                     onConsumeEditTxId = { pendingEditTxId.value = null },
                     confirmRecurringIdFromNotification = pendingConfirmRecurringId.value,
                     onConsumeConfirmRecurringId = { pendingConfirmRecurringId.value = null },
+                    payLoanIdFromNotification = pendingPayLoanId.value,
+                    onConsumePayLoanId = { pendingPayLoanId.value = null },
+                    payCardIdFromNotification = pendingPayCardId.value,
+                    onConsumePayCardId = { pendingPayCardId.value = null },
                     resumeCounter = resumeCounter.intValue
                 )
             }
@@ -172,6 +178,14 @@ class MainActivity : ComponentActivity() {
         if (recConfirmId > 0L) {
             pendingConfirmRecurringId.value = recConfirmId
         }
+        val payLoanId = intent?.getLongExtra(RecurringReminderManager.EXTRA_PAY_LOAN_ID, -1L) ?: -1L
+        if (payLoanId > 0L) {
+            pendingPayLoanId.value = payLoanId
+        }
+        val payCardId = intent?.getLongExtra(RecurringReminderManager.EXTRA_PAY_CARD_ID, -1L) ?: -1L
+        if (payCardId > 0L) {
+            pendingPayCardId.value = payCardId
+        }
     }
 }
 
@@ -189,6 +203,10 @@ private fun ExpenseManagerApp(
     onConsumeEditTxId: () -> Unit,
     confirmRecurringIdFromNotification: Long?,
     onConsumeConfirmRecurringId: () -> Unit,
+    payLoanIdFromNotification: Long?,
+    onConsumePayLoanId: () -> Unit,
+    payCardIdFromNotification: Long?,
+    onConsumePayCardId: () -> Unit,
     resumeCounter: Int
 ) {
     val context = LocalContext.current
@@ -311,6 +329,30 @@ private fun ExpenseManagerApp(
                 viewModel.selectTab(MainTab.SPEND)
                 confirmingRecurring = found
                 onConsumeConfirmRecurringId()
+            }
+        }
+    }
+
+    // Open Pay EMI Sheet when user taps a Loan EMI due notification
+    LaunchedEffect(payLoanIdFromNotification, uiState.loans) {
+        if (payLoanIdFromNotification != null && uiState.loans.isNotEmpty()) {
+            val found = uiState.loans.firstOrNull { it.id == payLoanIdFromNotification }
+            if (found != null) {
+                viewModel.selectTab(MainTab.DEBTS)
+                debtSheet = DebtSheetState.PayEmi(found)
+                onConsumePayLoanId()
+            }
+        }
+    }
+
+    // Open Pay Card Bill Sheet when user taps a Credit Card due notification
+    LaunchedEffect(payCardIdFromNotification, uiState.cards) {
+        if (payCardIdFromNotification != null && uiState.cards.isNotEmpty()) {
+            val found = uiState.cards.firstOrNull { it.id == payCardIdFromNotification }
+            if (found != null) {
+                viewModel.selectTab(MainTab.DEBTS)
+                debtSheet = DebtSheetState.PayCard(found)
+                onConsumePayCardId()
             }
         }
     }
@@ -695,7 +737,15 @@ private fun ExpenseManagerApp(
                                             confirmingRecurring = rec
                                         },
                                         onUnskipRecurring = viewModel::unskipRecurringForMonth,
-                                        onDeleteRecurring = viewModel::deleteRecurring
+                                        onDeleteRecurring = viewModel::deleteRecurring,
+                                        onPayLoan = { loan ->
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.PayEmi(loan)
+                                        },
+                                        onPayCard = { card ->
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.PayCard(card)
+                                        }
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
                                         uiState = uiState,

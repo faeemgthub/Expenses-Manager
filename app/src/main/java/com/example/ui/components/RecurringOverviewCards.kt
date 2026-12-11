@@ -15,14 +15,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Schedule
@@ -44,12 +48,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.CreditCardEntity
+import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
+import com.example.ui.RecurringItemSource
 import com.example.ui.RecurringItemStatus
 import com.example.ui.RecurringMonthSummary
 import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -59,8 +67,8 @@ import kotlin.math.sin
 
 /**
  * Card displaying how much remains In-Hand or Unspent for the selected month
- * after deducting the month's total recurring commitments, complete with a
- * live animated battery-level liquid fill and breakdown equation.
+ * after deducting recurring bills, active loan EMIs, and credit card outstandings,
+ * complete with a live animated battery-level liquid fill and breakdown equation.
  */
 @Composable
 fun InHandAfterRecurringCard(
@@ -72,7 +80,6 @@ fun InHandAfterRecurringCard(
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
-    // Default to Monthly Unspent when income/budget exists, otherwise In-Hand Balance
     var showInHandMode by remember(summary.hasMonthlyBase) {
         mutableStateOf(!summary.hasMonthlyBase)
     }
@@ -81,6 +88,7 @@ fun InHandAfterRecurringCard(
     val activeBase = if (showInHandMode) summary.liquidInHand else summary.unspentBaseAmount
     val activeRecurringDeduction = if (showInHandMode) summary.inHandRecurringDeduction else summary.totalRecurring
     val activeOtherSpent = if (showInHandMode) 0.0 else summary.nonRecurringSpent
+    val includesDebtCommitments = summary.loanEmiTotal > 0.0 || summary.cardOutstandingTotal > 0.0
 
     val animatedRemaining by animateFloatAsState(
         targetValue = activeRemaining.toFloat(),
@@ -127,6 +135,8 @@ fun InHandAfterRecurringCard(
         else -> mc.income
     }
 
+    val deductionDesc = if (includesDebtCommitments) "bills, EMIs & cards" else "recurring"
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -144,7 +154,7 @@ fun InHandAfterRecurringCard(
                 .drawBehind {
                     val w = size.width
                     val h = size.height
-                    val liquidHeight = h * (animatedFill * 0.36f)
+                    val liquidHeight = h * (animatedFill * 0.34f)
                     val topY = h - liquidHeight
                     val amp = 4.dp.toPx()
                     val step = (w / 24f).coerceAtLeast(8f)
@@ -166,7 +176,7 @@ fun InHandAfterRecurringCard(
                         path = wavePath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = if (mc.isDark) 0.16f else 0.12f),
+                                accentColor.copy(alpha = if (mc.isDark) 0.15f else 0.11f),
                                 accentColor.copy(alpha = if (mc.isDark) 0.04f else 0.03f)
                             ),
                             startY = topY,
@@ -179,7 +189,7 @@ fun InHandAfterRecurringCard(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                accentColor.copy(alpha = 0.06f),
+                                accentColor.copy(alpha = 0.055f),
                                 Color.Transparent
                             ),
                             start = Offset(sx - w * 0.2f, 0f),
@@ -204,8 +214,8 @@ fun InHandAfterRecurringCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(accentColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -218,14 +228,14 @@ fun InHandAfterRecurringCard(
                     }
                     Column {
                         Text(
-                            text = if (showInHandMode) "In-hand after recurring" else "Unspent after recurring",
+                            text = if (showInHandMode) "In-hand after commitments" else "Unspent after commitments",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$monthName · after ${MoneyUtils.displayMoney(activeRecurringDeduction, currency, hideBalances, compact = true)} recurring",
+                            text = "$monthName · after ${MoneyUtils.displayMoney(activeRecurringDeduction, currency, hideBalances, compact = true)} $deductionDesc",
                             style = MaterialTheme.typography.labelSmall,
                             color = mc.mutedText,
                             maxLines = 1,
@@ -234,8 +244,8 @@ fun InHandAfterRecurringCard(
                     }
                 }
 
-                // Compact 2-way toggle: Unspent vs In-Hand
                 if (summary.hasMonthlyBase) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = CircleShape,
                         color = mc.surfacePill
@@ -264,11 +274,10 @@ fun InHandAfterRecurringCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = MoneyUtils.displayMoney(animatedRemaining.toDouble(), currency, hideBalances),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.ExtraBold,
+                        style = MoneyTextStyles.kpiAmount,
                         color = if (isShortfall) mc.danger else accentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -279,9 +288,9 @@ fun InHandAfterRecurringCard(
                         if (isShortfall) "Short by ${MoneyUtils.displayMoney(abs(activeRemaining), currency, hideBalances)}"
                         else "$pct% of ${if (showInHandMode) "in-hand balance" else summary.unspentBaseLabel.lowercase()} free"
                     } else if (summary.totalRecurring == 0.0) {
-                        "No recurring deductions set for $monthName"
+                        "No recurring bills, EMIs or card dues for $monthName"
                     } else {
-                        "After deducting monthly recurring bills"
+                        "After deducting monthly bills, EMIs & card dues"
                     }
                     Text(
                         text = pctText,
@@ -298,7 +307,7 @@ fun InHandAfterRecurringCard(
                     ) {
                         Text(
                             text = "${MoneyUtils.displayMoney(dailyAllowance, currency, hideBalances, compact = true)}/day",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MoneyTextStyles.monoBadge,
                             fontWeight = FontWeight.Bold,
                             color = accentColor,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -307,7 +316,7 @@ fun InHandAfterRecurringCard(
                 }
             }
 
-            // Stacked Visual Allocation Bar (Recurring vs Other Spend vs Safe Unspent)
+            // Stacked Visual Allocation Bar
             if (activeBase > 0.0) {
                 val recShare = (activeRecurringDeduction / activeBase).toFloat().coerceIn(0f, 1f)
                 val otherShare = (activeOtherSpent / activeBase).toFloat().coerceIn(0f, (1f - recShare).coerceAtLeast(0f))
@@ -404,7 +413,7 @@ fun InHandAfterRecurringCard(
                         )
                     }
                     EquationMiniCol(
-                        label = if (showInHandMode && summary.recurringDeductedFromAccounts > 0.0) "Upcoming rec." else "Recurring",
+                        label = if (showInHandMode && summary.recurringDeductedFromAccounts > 0.0) "Upcoming due" else "Committed",
                         value = "−${MoneyUtils.displayMoney(activeRecurringDeduction, currency, hideBalances, compact = true)}",
                         valueColor = mc.warning,
                         modifier = Modifier.weight(1f)
@@ -419,7 +428,7 @@ fun InHandAfterRecurringCard(
                 }
             }
 
-            // Secondary Cross-Comparison Footer (always shows the complementary metric!)
+            // Secondary Cross-Comparison Footer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -430,7 +439,7 @@ fun InHandAfterRecurringCard(
                 } else if (!showInHandMode) {
                     "In-hand left: ${MoneyUtils.displayMoney(summary.inHandAfterRecurring, currency, hideBalances, compact = true)}"
                 } else {
-                    "Total recurring: ${MoneyUtils.displayMoney(summary.totalRecurring, currency, hideBalances, compact = true)}"
+                    "Total due: ${MoneyUtils.displayMoney(summary.totalRecurring, currency, hideBalances, compact = true)}"
                 }
                 Text(
                     text = crossLabel,
@@ -450,9 +459,8 @@ fun InHandAfterRecurringCard(
                     }
                 } else {
                     Text(
-                        text = "${summary.postedCount}/${summary.items.size} posted",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "${summary.postedCount}/${summary.items.size} settled",
+                        style = MoneyTextStyles.monoBadge,
                         color = mc.mutedText
                     )
                 }
@@ -508,8 +516,7 @@ private fun EquationMiniCol(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
+            style = MoneyTextStyles.rowAmount,
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -518,8 +525,9 @@ private fun EquationMiniCol(
 }
 
 /**
- * Card displaying the full list of recurring transactions (bills, SIPs, subscriptions),
- * their monthly posted/upcoming status, and the total recurring amount for the month.
+ * Card displaying all monthly recurring commitments — manual recurring bills/SIPs/subscriptions
+ * PLUS automatically linked Loan EMIs and Credit Card Outstandings — along with totals,
+ * 3-source breakdown pills, due-date status badges, and 1-tap Confirm / Pay actions.
  */
 @Composable
 fun RecurringTransactionsCard(
@@ -531,6 +539,8 @@ fun RecurringTransactionsCard(
     onConfirmRecurring: (RecurringEntity) -> Unit,
     onUnskipRecurring: (Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
+    onPayLoan: (LoanEntity) -> Unit,
+    onPayCard: (CreditCardEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -568,8 +578,8 @@ fun RecurringTransactionsCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(mc.warning.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -582,15 +592,15 @@ fun RecurringTransactionsCard(
                 }
                 Column {
                     Text(
-                        text = "Recurring transactions",
+                        text = "Recurring & monthly dues",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (summary.items.isEmpty()) "Bills, SIPs & subscriptions"
-                        else "${summary.items.size} ${if (summary.items.size == 1) "entry" else "entries"} · $monthName",
+                        text = if (summary.items.isEmpty()) "Bills, EMIs, cards & SIPs"
+                        else "${summary.items.size} ${if (summary.items.size == 1) "item" else "items"} · $monthName",
                         style = MaterialTheme.typography.labelSmall,
                         color = mc.mutedText
                     )
@@ -608,8 +618,7 @@ fun RecurringTransactionsCard(
                     ) {
                         Text(
                             text = MoneyUtils.displayMoney(animatedTotal.toDouble(), uiState.currency, uiState.hideBalances, compact = true),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.ExtraBold,
+                            style = MoneyTextStyles.rowAmount,
                             color = mc.warning,
                             modifier = Modifier
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -670,12 +679,12 @@ fun RecurringTransactionsCard(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "No recurring bills yet",
+                            text = "No recurring bills, EMIs or card dues yet",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Add rent, EMI, SIPs, or subscriptions to track monthly totals & in-hand balance.",
+                            text = "Add recurring bills here — Loan EMIs and Credit Card outstandings appear here automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = mc.mutedText
                         )
@@ -683,7 +692,40 @@ fun RecurringTransactionsCard(
                 }
             }
         } else {
-            // Pending Confirmation Alert Banner if any recurring bills are due today or overdue
+            // Breakdown Chips: Bills · Loan EMIs · Card Dues (shown when EMIs or Cards are auto-included)
+            if (summary.loanEmiTotal > 0.0 || summary.cardOutstandingTotal > 0.0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (summary.manualRecurringTotal > 0.0) {
+                        SourceSummaryPill(
+                            label = "Bills",
+                            amount = MoneyUtils.displayMoney(summary.manualRecurringTotal, uiState.currency, uiState.hideBalances, compact = true),
+                            tint = mc.warning
+                        )
+                    }
+                    if (summary.loanEmiTotal > 0.0) {
+                        SourceSummaryPill(
+                            label = "Loan EMIs",
+                            amount = MoneyUtils.displayMoney(summary.loanEmiTotal, uiState.currency, uiState.hideBalances, compact = true),
+                            tint = Color(0xFF818CF8)
+                        )
+                    }
+                    if (summary.cardOutstandingTotal > 0.0) {
+                        SourceSummaryPill(
+                            label = "Card Dues",
+                            amount = MoneyUtils.displayMoney(summary.cardOutstandingTotal, uiState.currency, uiState.hideBalances, compact = true),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // Pending Confirmation Alert Banner if any items are due today or overdue
             if (summary.pendingCount > 0) {
                 val firstPending = summary.items.firstOrNull { it.isPendingConfirmation }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -707,8 +749,8 @@ fun RecurringTransactionsCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (summary.pendingCount == 1) "1 recurring bill due — confirm if done"
-                            else "${summary.pendingCount} recurring bills due — confirm if done",
+                            text = if (summary.pendingCount == 1) "1 due payment needs confirmation"
+                            else "${summary.pendingCount} due payments need confirmation",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -718,13 +760,19 @@ fun RecurringTransactionsCard(
                             Surface(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onConfirmRecurring(firstPending.entity) }
+                                    .clickable {
+                                        when (firstPending.source) {
+                                            RecurringItemSource.MANUAL -> firstPending.entity?.let(onConfirmRecurring)
+                                            RecurringItemSource.LOAN_EMI -> firstPending.loan?.let(onPayLoan)
+                                            RecurringItemSource.CREDIT_CARD -> firstPending.card?.let(onPayCard)
+                                        }
+                                    }
                                     .testTag("banner_confirm_recurring_btn"),
                                 shape = CircleShape,
                                 color = mc.warning
                             ) {
                                 Text(
-                                    text = "Confirm",
+                                    text = if (firstPending.source == RecurringItemSource.MANUAL) "Confirm" else "Pay",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF1F160E),
@@ -748,16 +796,14 @@ fun RecurringTransactionsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Done ${MoneyUtils.displayMoney(summary.postedAmount, uiState.currency, uiState.hideBalances, compact = true)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "Paid ${MoneyUtils.displayMoney(summary.postedAmount, uiState.currency, uiState.hideBalances, compact = true)}",
+                    style = MoneyTextStyles.monoBadge,
                     color = mc.income
                 )
                 Text(
                     text = if (summary.upcomingAmount > 0.0) "Remaining ${MoneyUtils.displayMoney(summary.upcomingAmount, uiState.currency, uiState.hideBalances, compact = true)}"
                     else "All settled for $monthName",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MoneyTextStyles.monoBadge,
                     color = if (summary.upcomingAmount > 0.0) mc.warning else mc.income
                 )
             }
@@ -770,7 +816,7 @@ fun RecurringTransactionsCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            val visibleItems = if (expanded || summary.items.size <= 4) summary.items else summary.items.take(4)
+            val visibleItems = if (expanded || summary.items.size <= 5) summary.items else summary.items.take(5)
             visibleItems.forEachIndexed { idx, item ->
                 if (idx > 0) {
                     HorizontalDivider(
@@ -782,22 +828,35 @@ fun RecurringTransactionsCard(
                 RecurringItemRow(
                     item = item,
                     uiState = uiState,
-                    isArmed = armedDeleteId == item.entity.id,
-                    onClick = { onEditRecurring(item.entity) },
-                    onConfirmClick = { onConfirmRecurring(item.entity) },
-                    onUnskipClick = { onUnskipRecurring(item.entity.id) },
+                    isArmed = item.entity != null && armedDeleteId == item.entity.id,
+                    onClick = {
+                        when (item.source) {
+                            RecurringItemSource.MANUAL -> item.entity?.let(onEditRecurring)
+                            RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
+                            RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                        }
+                    },
+                    onActionClick = {
+                        when (item.source) {
+                            RecurringItemSource.MANUAL -> item.entity?.let(onConfirmRecurring)
+                            RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
+                            RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                        }
+                    },
+                    onUnskipClick = { item.entity?.let { onUnskipRecurring(it.id) } },
                     onDeleteClick = {
-                        if (armedDeleteId == item.entity.id) {
+                        val recId = item.entity?.id ?: return@RecurringItemRow
+                        if (armedDeleteId == recId) {
                             armedDeleteId = null
-                            onDeleteRecurring(item.entity.id)
+                            onDeleteRecurring(recId)
                         } else {
-                            armedDeleteId = item.entity.id
+                            armedDeleteId = recId
                         }
                     }
                 )
             }
 
-            if (summary.items.size > 4) {
+            if (summary.items.size > 5) {
                 Spacer(modifier = Modifier.height(4.dp))
                 TextButton(
                     onClick = { expanded = !expanded },
@@ -806,7 +865,7 @@ fun RecurringTransactionsCard(
                         .testTag("toggle_expand_recurring_btn")
                 ) {
                     Text(
-                        text = if (expanded) "Show less" else "Show all ${summary.items.size} recurring",
+                        text = if (expanded) "Show less" else "Show all ${summary.items.size} commitments",
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -828,19 +887,55 @@ fun RecurringTransactionsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Total recurring ($monthName)",
+                    text = "Total commitments ($monthName)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = mc.mutedText
                 )
                 Text(
                     text = MoneyUtils.displayMoney(animatedTotal.toDouble(), uiState.currency, uiState.hideBalances),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MoneyTextStyles.metricTileAmount,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.testTag("recurring_total_footer_amount")
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SourceSummaryPill(
+    label: String,
+    amount: String,
+    tint: Color
+) {
+    Surface(
+        shape = CircleShape,
+        color = tint.copy(alpha = 0.13f),
+        border = BorderStroke(0.8.dp, tint.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(tint)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalMoneyColors.current.mutedText,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = amount,
+                style = MoneyTextStyles.monoBadge,
+                color = tint
+            )
         }
     }
 }
@@ -851,14 +946,15 @@ private fun RecurringItemRow(
     uiState: ExpenseUiState,
     isArmed: Boolean,
     onClick: () -> Unit,
-    onConfirmClick: () -> Unit,
+    onActionClick: () -> Unit,
     onUnskipClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    val r = item.entity
-    val cat = uiState.categoryInfo(r.category)
+    val cat = uiState.categoryInfo(item.category)
     val catColor = parseHexColor(cat.colorHex)
+    val loanAccent = Color(0xFF818CF8)
+    val cardAccent = MaterialTheme.colorScheme.primary
 
     Row(
         modifier = Modifier
@@ -866,38 +962,99 @@ private fun RecurringItemRow(
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 2.dp)
-            .testTag("recurring_row_${r.id}"),
+            .testTag("recurring_row_${item.key}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(catColor.copy(alpha = if (mc.isDark) 0.26f else 0.15f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = cat.emoji, fontSize = 18.sp)
+        // Leading Icon Badge tailored by source (Manual Emoji / Loan Bank / Credit Card)
+        when (item.source) {
+            RecurringItemSource.LOAN_EMI -> {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(loanAccent.copy(alpha = if (mc.isDark) 0.24f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AccountBalance,
+                        contentDescription = "Loan EMI",
+                        tint = loanAccent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            RecurringItemSource.CREDIT_CARD -> {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cardAccent.copy(alpha = if (mc.isDark) 0.24f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreditCard,
+                        contentDescription = "Credit Card Due",
+                        tint = cardAccent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            RecurringItemSource.MANUAL -> {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(catColor.copy(alpha = if (mc.isDark) 0.26f else 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = cat.emoji, fontSize = 18.sp)
+                }
+            }
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = r.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "${r.category} · Day ${r.dayOfMonth}",
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (item.source != RecurringItemSource.MANUAL) {
+                    val tagColor = if (item.source == RecurringItemSource.LOAN_EMI) loanAccent else cardAccent
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = tagColor.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = item.source.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tagColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = item.subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = mc.mutedText,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 val statusColor = when {
                     item.isPostedForMonth -> mc.income
@@ -926,7 +1083,8 @@ private fun RecurringItemRow(
                             text = item.dueLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = statusColor
+                            color = statusColor,
+                            maxLines = 1
                         )
                     }
                 }
@@ -938,18 +1096,17 @@ private fun RecurringItemRow(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = MoneyUtils.displayMoney(r.amount, uiState.currency, uiState.hideBalances),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
+                text = MoneyUtils.displayMoney(item.amount, uiState.currency, uiState.hideBalances),
+                style = MoneyTextStyles.rowAmount,
                 color = if (item.isSkippedForMonth) mc.mutedText else MaterialTheme.colorScheme.onSurface
             )
             when {
-                item.isSkippedForMonth -> {
+                item.isSkippedForMonth && item.source == RecurringItemSource.MANUAL -> {
                     Surface(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable(onClick = onUnskipClick)
-                            .testTag("unskip_recurring_${r.id}"),
+                            .testTag("unskip_recurring_${item.key}"),
                         shape = CircleShape,
                         color = mc.surfacePill
                     ) {
@@ -963,19 +1120,29 @@ private fun RecurringItemRow(
                     }
                 }
                 !item.isPostedForMonth -> {
+                    val actionLabel = when (item.source) {
+                        RecurringItemSource.MANUAL -> if (item.isPendingConfirmation) "✓ Confirm" else "✓ Done"
+                        RecurringItemSource.LOAN_EMI -> "Pay EMI"
+                        RecurringItemSource.CREDIT_CARD -> "Pay Bill"
+                    }
+                    val actionColor = when {
+                        item.isPendingConfirmation -> mc.income
+                        item.source == RecurringItemSource.LOAN_EMI -> loanAccent
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Surface(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onConfirmClick)
-                            .testTag("confirm_recurring_done_${r.id}"),
+                            .clickable(onClick = onActionClick)
+                            .testTag("confirm_recurring_done_${item.key}"),
                         shape = CircleShape,
-                        color = (if (item.isPendingConfirmation) mc.income else MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)
+                        color = actionColor.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = if (item.isPendingConfirmation) "✓ Confirm" else "✓ Done",
+                            text = actionLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (item.isPendingConfirmation) mc.income else MaterialTheme.colorScheme.primary,
+                            color = actionColor,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
@@ -983,19 +1150,22 @@ private fun RecurringItemRow(
             }
         }
 
-        TextButton(
-            onClick = onDeleteClick,
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-            modifier = Modifier
-                .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
-                .testTag("delete_recurring_${r.id}")
-        ) {
-            Text(
-                text = if (isArmed) "Sure?" else "✕",
-                color = if (isArmed) mc.danger else mc.mutedText,
-                fontWeight = if (isArmed) FontWeight.Bold else FontWeight.Normal,
-                style = MaterialTheme.typography.labelSmall
-            )
+        // Delete action only for manual recurring entries (Loan EMIs & Card Dues are auto-synced from Accounts)
+        if (item.source == RecurringItemSource.MANUAL) {
+            TextButton(
+                onClick = onDeleteClick,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 34.dp, minHeight = 36.dp)
+                    .testTag("delete_recurring_${item.key}")
+            ) {
+                Text(
+                    text = if (isArmed) "Sure?" else "✕",
+                    color = if (isArmed) mc.danger else mc.mutedText,
+                    fontWeight = if (isArmed) FontWeight.Bold else FontWeight.Normal,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
         }
     }
 }

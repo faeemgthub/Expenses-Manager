@@ -48,8 +48,23 @@ enum class TxTypeFilter(val label: String) {
     CARDS("Cards")
 }
 
+enum class RecurringItemSource(val label: String) {
+    MANUAL("Recurring"),
+    LOAN_EMI("Loan EMI"),
+    CREDIT_CARD("Card Due")
+}
+
 data class RecurringItemStatus(
-    val entity: RecurringEntity,
+    val key: String,
+    val source: RecurringItemSource,
+    val name: String,
+    val amount: Double,
+    val category: String,
+    val dayOfMonth: Int,
+    val subtitle: String,
+    val entity: RecurringEntity? = null,
+    val loan: LoanEntity? = null,
+    val card: CreditCardEntity? = null,
     val isPostedForMonth: Boolean,
     val isSkippedForMonth: Boolean,
     val isPendingConfirmation: Boolean,
@@ -60,6 +75,9 @@ data class RecurringItemStatus(
 data class RecurringMonthSummary(
     val items: List<RecurringItemStatus>,
     val totalRecurring: Double,
+    val manualRecurringTotal: Double,
+    val loanEmiTotal: Double,
+    val cardOutstandingTotal: Double,
     val postedCount: Int,
     val pendingCount: Int,
     val skippedCount: Int,
@@ -262,14 +280,16 @@ data class ExpenseUiState(
         val todayDay = now.get(Calendar.DAY_OF_MONTH)
         val maxDayInView = MoneyUtils.daysInMonth(year, month)
 
-        fun hasRecurringTag(tx: TransactionEntity): Boolean =
-            tx.tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("recurring", ignoreCase = true) }
+        fun hasTag(tx: TransactionEntity, tag: String): Boolean =
+            tx.tags.split(Regex("""\s*,\s*""")).any { it.trim().equals(tag, ignoreCase = true) }
 
-        val postedRecurringTxs = monthItems.filter { !it.isIncome && hasRecurringTag(it) }
-        val nonRecurringSpent = monthItems.filter { !it.isIncome && !hasRecurringTag(it) }.sumOf { it.amount }
+        val postedRecurringTxs = monthItems.filter { !it.isIncome && hasTag(it, "recurring") }
+        val postedEmiTxs = monthItems.filter { !it.isIncome && hasTag(it, "emi") }
+        val postedCardPayTxs = monthItems.filter { !it.isIncome && hasTag(it, "card-payment") }
         val monthIncome = monthItems.filter { it.isIncome }.sumOf { it.amount }
 
-        val statuses = recurring.sortedBy { it.dayOfMonth }.map { r ->
+        // 1. Manual recurring bills, SIPs & subscriptions
+        val manualStatuses = recurring.map { r ->
             val matchedTx = postedRecurringTxs.any { it.note.equals(r.name, ignoreCase = true) }
             val postedForMonth = matchedTx || (viewYm <= curYm && (r.lastPostedYearMonth ?: -1) >= viewYm)
             val skippedForMonth = !postedForMonth && ("${r.id}:$viewYm" in prefs.skippedRecurringKeys)
@@ -288,6 +308,13 @@ data class ExpenseUiState(
                 else -> "Day ${r.dayOfMonth}" to false
             }
             RecurringItemStatus(
+                key = "rec_${r.id}",
+                source = RecurringItemSource.MANUAL,
+                name = r.name,
+                amount = r.amount,
+                category = r.category,
+                dayOfMonth = r.dayOfMonth,
+                subtitle = "${r.category} · Day ${r.dayOfMonth}",
                 entity = r,
                 isPostedForMonth = postedForMonth,
                 isSkippedForMonth = skippedForMonth,
@@ -297,18 +324,123 @@ data class ExpenseUiState(
             )
         }
 
+        // 2. Automatically included active Loan EMIs
+        val loanStatuses = loans.mapNotNull { loan ->
+            val paidTx = postedEmiTxs.firstOrNull { it.note.contains(loan.name, ignoreCase = true) }
+            val emiPaidThisMonth = paidTx != null
+            if (loan.emi <= 0.0 || (loan.outstanding <= 0.0 && !emiPaidThisMonth)) return@mapNotNull null
+
+            val emiAmount = when {
+                emiPaidThisMonth -> paidTx!!.amount
+                loan.outstanding < loan.emi -> loan.outstanding
+                else -> loan.emi
+            }
+            val dueDay = loan.dueDay.coerceIn(1, 31)
+            val clampedDue = min(dueDay, maxDayInView)
+            val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
+            val pendingConfirmation = isDueOrOverdueNow && !emiPaidThisMonth && loan.outstanding > 0.0
+
+            val (dueLabel, dueSoon) = when {
+                emiPaidThisMonth -> "Paid" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Pay?" else "Due day $clampedDue · Pay?") to true
+                viewYm == curYm -> {
+                    val info = MoneyUtils.dueInfo(dueDay)
+                    info.label to (info.daysUntil <= 3)
+                }
+                else -> "Day $dueDay" to false
+            }
+            RecurringItemStatus(
+                key = "loan_${loan.id}",
+                source = RecurringItemSource.LOAN_EMI,
+                name = "${loan.name} EMI",
+                amount = emiAmount,
+                category = "Bills",
+                dayOfMonth = dueDay,
+                subtitle = "Loan EMI · Day $dueDay",
+                loan = loan,
+                isPostedForMonth = emiPaidThisMonth,
+                isSkippedForMonth = false,
+                isPendingConfirmation = pendingConfirmation,
+                dueLabel = dueLabel,
+                isDueSoon = dueSoon
+            )
+        }
+
+        // 3. Automatically included Credit Card Outstanding dues
+        val cardStatuses = cards.mapNotNull { card ->
+            val paidCardAmount = postedCardPayTxs
+                .filter { it.note.contains(card.name, ignoreCase = true) || it.tags.contains("card:${card.id}") }
+                .sumOf { it.amount }
+            val remainingDue = card.outstanding.coerceAtLeast(0.0)
+            if (remainingDue <= 0.01 && paidCardAmount <= 0.01) return@mapNotNull null
+
+            val isFullyPaid = remainingDue <= 0.01 && paidCardAmount > 0.01
+            val displayAmount = if (isFullyPaid) paidCardAmount else remainingDue
+            val dueDay = card.dueDay.coerceIn(1, 31)
+            val clampedDue = min(dueDay, maxDayInView)
+            val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
+            val pendingConfirmation = isDueOrOverdueNow && !isFullyPaid && remainingDue > 0.01
+
+            val (dueLabel, dueSoon) = when {
+                isFullyPaid -> "Paid" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Pay?" else "Due day $clampedDue · Pay?") to true
+                viewYm == curYm -> {
+                    val info = MoneyUtils.dueInfo(dueDay)
+                    info.label to (info.daysUntil <= 3)
+                }
+                else -> "Day $dueDay" to false
+            }
+            val last4Suffix = if (card.last4.isNotBlank()) " ••${card.last4}" else ""
+            RecurringItemStatus(
+                key = "card_${card.id}",
+                source = RecurringItemSource.CREDIT_CARD,
+                name = "${card.name}$last4Suffix Bill",
+                amount = displayAmount,
+                category = "Bills",
+                dayOfMonth = dueDay,
+                subtitle = "Card Outstanding · Day $dueDay",
+                card = card,
+                isPostedForMonth = isFullyPaid,
+                isSkippedForMonth = false,
+                isPendingConfirmation = pendingConfirmation,
+                dueLabel = dueLabel,
+                isDueSoon = dueSoon
+            )
+        }
+
+        val statuses = (manualStatuses + loanStatuses + cardStatuses)
+            .sortedWith(compareBy<RecurringItemStatus> { it.dayOfMonth }.thenBy { it.source.ordinal })
+
+        // Non-recurring expenses: exclude items already accounted for inside recurring, EMI, or credit card outstandings
+        val activeCardKeys = cardStatuses.mapNotNull { it.card?.id }.map { "c:$it" }.toSet()
+        val nonRecurringSpent = monthItems.filter { tx ->
+            !tx.isIncome &&
+                !hasTag(tx, "recurring") &&
+                !hasTag(tx, "emi") &&
+                !hasTag(tx, "card-payment") &&
+                tx.paymentMode !in activeCardKeys
+        }.sumOf { it.amount }
+
         val activeStatuses = statuses.filter { !it.isSkippedForMonth }
-        val totalRecurring = activeStatuses.sumOf { it.entity.amount }
+        val manualRecurringTotal = activeStatuses
+            .filter { it.source == RecurringItemSource.MANUAL }
+            .sumOf { it.amount }
+        val loanEmiTotal = activeStatuses
+            .filter { it.source == RecurringItemSource.LOAN_EMI }
+            .sumOf { it.amount }
+        val cardOutstandingTotal = activeStatuses
+            .filter { it.source == RecurringItemSource.CREDIT_CARD }
+            .sumOf { it.amount }
+        val totalRecurring = manualRecurringTotal + loanEmiTotal + cardOutstandingTotal
+
         val postedCount = statuses.count { it.isPostedForMonth }
         val pendingCount = statuses.count { it.isPendingConfirmation }
         val skippedCount = statuses.count { it.isSkippedForMonth }
-        val postedAmount = statuses.filter { it.isPostedForMonth }.sumOf { it.entity.amount }
+        val postedAmount = statuses.filter { it.isPostedForMonth }.sumOf { it.amount }
         val upcomingAmount = (totalRecurring - postedAmount).coerceAtLeast(0.0)
         val liquidInHand = accounts.sumOf { it.balance }
-        val recurringDeductedFromAccounts = postedRecurringTxs
-            .filter { it.paymentMode.startsWith("a:") }
-            .sumOf { it.amount }
-        val inHandDeduction = (totalRecurring - recurringDeductedFromAccounts).coerceAtLeast(0.0)
+        val recurringDeductedFromAccounts = postedAmount
+        val inHandDeduction = upcomingAmount
         val inHandAfterRecurring = liquidInHand - inHandDeduction
 
         val hasMonthlyBase: Boolean
@@ -346,6 +478,9 @@ data class ExpenseUiState(
         return RecurringMonthSummary(
             items = statuses,
             totalRecurring = totalRecurring,
+            manualRecurringTotal = manualRecurringTotal,
+            loanEmiTotal = loanEmiTotal,
+            cardOutstandingTotal = cardOutstandingTotal,
             postedCount = postedCount,
             pendingCount = pendingCount,
             skippedCount = skippedCount,
