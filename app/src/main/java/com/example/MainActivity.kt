@@ -1043,6 +1043,12 @@ private fun ExpenseManagerApp(
                         }
                     }
 
+                    Text(
+                        text = "Tip: If Google Play Protect blocks updating from Chrome (due to SMS/Notification auto-detect), open the downloaded APK from your Files app or temporarily pause Play Protect scanning while updating.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.mutedText
+                    )
+
                     if (info != null) {
                         PrimaryActionButton(
                             text = if (driveLinked) "Sync Drive & Update Now" else "Download & Update Now",
