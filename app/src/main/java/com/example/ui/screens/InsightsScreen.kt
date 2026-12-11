@@ -1,9 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Savings
@@ -23,11 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -41,7 +35,6 @@ import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.LocalMoneyColors
-import com.example.ui.theme.parseHexColor
 import java.util.Calendar
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -58,6 +51,7 @@ fun InsightsScreen(
     uiState: ExpenseUiState,
     alerts: List<AlertBannerItem>,
     listState: LazyListState,
+    onOpenSpendingFlow: () -> Unit,
     onOpenPdfReport: (Int, Int) -> Unit,
     onTagFilterChange: (String, String, String) -> Unit,
     onExportFilteredCsv: (String, List<TransactionEntity>) -> Unit,
@@ -69,18 +63,26 @@ fun InsightsScreen(
 ) {
     val mc = LocalMoneyColors.current
     var goalSheet by remember { mutableStateOf<GoalSheetState?>(null) }
+    var showIncomeBreakdown by remember { mutableStateOf(false) }
 
     val curKey = MoneyUtils.yearMonthKey(uiState.viewYear, uiState.viewMonth)
-    val byCat = remember(uiState.transactions, curKey) {
+    val monthTxs = remember(uiState.transactions, curKey) {
+        uiState.transactions.filter { it.date.startsWith(curKey) }
+    }
+    val breakdownItems = remember(monthTxs, uiState.categories, showIncomeBreakdown) {
+        buildCategoryBreakdown(monthTxs, uiState, isIncome = showIncomeBreakdown)
+    }
+    val breakdownTotal = remember(breakdownItems) { breakdownItems.sumOf { it.total } }
+
+    val byCat = remember(monthTxs) {
         val m = mutableMapOf<String, Double>()
-        uiState.transactions.forEach { tx ->
-            if (!tx.isIncome && tx.date.startsWith(curKey)) {
+        monthTxs.forEach { tx ->
+            if (!tx.isIncome) {
                 m[tx.category] = (m[tx.category] ?: 0.0) + tx.amount
             }
         }
         m.entries.sortedByDescending { it.value }
     }
-    val totalSpent = remember(byCat) { byCat.sumOf { it.value } }
 
     // 6-month Income vs Expense
     data class MonthBar(val label: String, val income: Double, val expense: Double)
@@ -185,105 +187,133 @@ fun InsightsScreen(
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (alerts.isNotEmpty()) {
             item(key = "alerts") { Column { alerts.forEach { AlertBanner(it) } } }
         }
 
-        // PDF Report Button
-        item(key = "pdf_btn") {
-            Button(
-                onClick = { onOpenPdfReport(uiState.viewYear, uiState.viewMonth) },
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("insights_pdf_report_button")
+        // Top Visual Tools Row: Spending Flow + PDF Report
+        item(key = "report_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.Description, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Monthly PDF Report", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        // Donut Chart Card
-        item(key = "donut") {
-            MoneyCard {
-                Text("Spending by category", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
-                if (totalSpent <= 0) {
-                    EmptyStateBox(
-                        icon = Icons.Rounded.DonutLarge,
-                        title = "No spending this month."
-                    )
-                } else {
-                    var startAnim by remember(curKey) { mutableStateOf(false) }
-                    LaunchedEffect(curKey) { startAnim = true }
-                    val sweepProgress by animateFloatAsState(
-                        targetValue = if (startAnim) 1f else 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessVeryLow),
-                        label = "donut_sweep"
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 14.dp),
-                        contentAlignment = Alignment.Center
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenSpendingFlow)
+                        .testTag("insights_spending_flow_button"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = mc.heroPrimary,
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Canvas(modifier = Modifier.size(168.dp)) {
-                            val strokeW = 28.dp.toPx()
-                            val inset = strokeW / 2f
-                            val arcSize = Size(size.width - strokeW, size.height - strokeW)
-                            var startAngle = -90f
-                            byCat.forEach { (catName, amt) ->
-                                val sweep = (amt / totalSpent * 360.0).toFloat() * sweepProgress
-                                val color = parseHexColor(uiState.categoryInfo(catName).colorHex)
-                                drawArc(
-                                    color = color,
-                                    startAngle = startAngle,
-                                    sweepAngle = sweep.coerceAtLeast(0.5f),
-                                    useCenter = false,
-                                    topLeft = Offset(inset, inset),
-                                    size = arcSize,
-                                    style = Stroke(width = strokeW, cap = StrokeCap.Butt)
-                                )
-                                startAngle += sweep
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.AccountTree,
+                            contentDescription = null,
+                            tint = Color(0xFFFCEEE6),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = MoneyUtils.formatMoney(totalSpent, uiState.currency),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "Spending Flow",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFCEEE6)
                         )
                     }
+                }
 
-                    byCat.forEach { (catName, amt) ->
-                        val cat = uiState.categoryInfo(catName)
-                        val pct = (amt / totalSpent * 100.0).roundToInt()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(cat.colorHex))
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(catName, style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Text("$pct%", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onOpenPdfReport(uiState.viewYear, uiState.viewMonth) }
+                        .testTag("insights_pdf_report_button"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = mc.cardBackground,
+                    border = BorderStroke(1.dp, mc.dividerLine)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "PDF Reports",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
+        }
+
+        // Expense / Income Mode Toggle + Rounded-Cap Callout Donut Chart (Screenshot 2 Style!)
+        item(key = "callout_donut") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PillChip(
+                        label = "Expense",
+                        selected = !showIncomeBreakdown,
+                        onClick = { showIncomeBreakdown = false },
+                        modifier = Modifier.testTag("reports_mode_expense")
+                    )
+                    PillChip(
+                        label = "Income",
+                        selected = showIncomeBreakdown,
+                        onClick = { showIncomeBreakdown = true },
+                        modifier = Modifier.testTag("reports_mode_income")
+                    )
+                }
+
+                if (breakdownItems.isEmpty()) {
+                    MoneyCard {
+                        EmptyStateBox(
+                            icon = Icons.Rounded.DonutLarge,
+                            title = if (showIncomeBreakdown) "No income recorded this month." else "No expenses recorded this month."
+                        )
+                    }
+                } else {
+                    CalloutDonutChart(
+                        items = breakdownItems,
+                        animKey = "${curKey}_$showIncomeBreakdown"
+                    )
+                }
+            }
+        }
+
+        // Filled-Bar Category Breakdown Stack (Screenshot 1 Style!)
+        item(key = "filled_breakdown") {
+            FilledCategoryBreakdownSection(
+                title = if (showIncomeBreakdown) "Income" else "Expense",
+                items = breakdownItems,
+                totalAmount = breakdownTotal,
+                currency = uiState.currency,
+                hideBalances = uiState.hideBalances,
+                allowExpandSubItems = true,
+                onCategoryClick = {}
+            )
         }
 
         // 6-Month Income vs Expense
@@ -317,14 +347,14 @@ fun InsightsScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight(if (bar.income > 0) incFrac.coerceAtLeast(0.03f) else 0.02f)
-                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
                                         .background(mc.income)
                                 )
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight(if (bar.expense > 0) expFrac.coerceAtLeast(0.03f) else 0.02f)
-                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
                                         .background(mc.danger)
                                 )
                             }
@@ -335,7 +365,7 @@ fun InsightsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Green is income, red is expense. Net this month: ${MoneyUtils.formatMoney(thisMonthNet, uiState.currency)}",
+                    text = "Green is income, red is expense. Net this month: ${MoneyUtils.displayMoney(thisMonthNet, uiState.currency, uiState.hideBalances)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = mc.mutedText
                 )
@@ -388,18 +418,18 @@ fun InsightsScreen(
                                 if (dayNum in 1..daysInMonth) {
                                     val spent = dailyTotals[dayNum] ?: 0.0
                                     val alpha = if (spent > 0 && maxDaySpend > 0) {
-                                        (0.16f + 0.84f * (spent / maxDaySpend).toFloat()).coerceIn(0.16f, 1f)
-                                    } else 0.06f
+                                        (0.18f + 0.82f * (spent / maxDaySpend).toFloat()).coerceIn(0.18f, 1f)
+                                    } else 0.08f
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
                                             .aspectRatio(1f)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFFDC2626).copy(alpha = alpha))
+                                            .background(mc.heroSecondary.copy(alpha = alpha))
                                             .clickable {
                                                 onShowToast(
                                                     "$dayNum ${MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)}: " +
-                                                        MoneyUtils.formatMoney(spent, uiState.currency)
+                                                        MoneyUtils.displayMoney(spent, uiState.currency, uiState.hideBalances)
                                                 )
                                             },
                                         contentAlignment = Alignment.Center
@@ -440,7 +470,7 @@ fun InsightsScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(goal.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "${MoneyUtils.formatMoney(goal.savedAmount, uiState.currency)} / ${MoneyUtils.formatMoney(goal.targetAmount, uiState.currency)}",
+                            "${MoneyUtils.displayMoney(goal.savedAmount, uiState.currency, uiState.hideBalances)} / ${MoneyUtils.displayMoney(goal.targetAmount, uiState.currency, uiState.hideBalances)}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -510,7 +540,7 @@ fun InsightsScreen(
                 val filteredByCat = tagFilteredItems.groupBy { it.category }.mapValues { e -> e.value.sumOf { it.amount } }
                     .entries.sortedByDescending { it.value }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(MoneyUtils.formatMoney(filteredTotal, uiState.currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(MoneyUtils.displayMoney(filteredTotal, uiState.currency, uiState.hideBalances), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("${tagFilteredItems.size} items", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -521,7 +551,7 @@ fun InsightsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("${cat.emoji} $catName", style = MaterialTheme.typography.bodyMedium)
-                        Text(MoneyUtils.formatMoney(amt, uiState.currency), style = MaterialTheme.typography.bodyMedium)
+                        Text(MoneyUtils.displayMoney(amt, uiState.currency, uiState.hideBalances), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -574,36 +604,46 @@ fun InsightsScreen(
                     }
                     is GoalSheetState.AddFunds -> {
                         var amount by remember { mutableStateOf("") }
-                        var accIdx by remember { mutableIntStateOf(accOptions.indexOfFirst { it.key == uiState.prefs.lastPaymentMode }.coerceAtLeast(0)) }
+                        var accKey by remember(accOptions) {
+                            mutableStateOf(
+                                if (accOptions.any { it.key == uiState.prefs.lastPaymentMode }) uiState.prefs.lastPaymentMode
+                                else accOptions.firstOrNull()?.key ?: ""
+                            )
+                        }
                         var err by remember { mutableStateOf("") }
                         Text("Add funds to ${s.goal.name}", style = MaterialTheme.typography.headlineSmall)
                         MoneyTextField(amount, { amount = it }, "Amount (math allowed)")
                         if (accOptions.isNotEmpty()) {
-                            MoneyDropdown("Take from", accOptions[accIdx].label, accOptions.map { it.label }, { accIdx = it })
+                            AccountSelectorButtons("Take from", accOptions, accKey, { accKey = it })
                         }
                         if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                         PrimaryActionButton("Add", onClick = {
                             val a = MoneyUtils.evalMathExpression(amount)
                             if (a == null || a <= 0) err = "Enter an amount."
                             else {
-                                onAddFundsToGoal(s.goal, a, accOptions.getOrNull(accIdx)?.key ?: "")
+                                onAddFundsToGoal(s.goal, a, accKey)
                                 goalSheet = null
                             }
                         })
                     }
                     is GoalSheetState.DeleteGoal -> {
-                        var accIdx by remember { mutableIntStateOf(accOptions.indexOfFirst { it.key == uiState.prefs.lastPaymentMode }.coerceAtLeast(0)) }
+                        var accKey by remember(accOptions) {
+                            mutableStateOf(
+                                if (accOptions.any { it.key == uiState.prefs.lastPaymentMode }) uiState.prefs.lastPaymentMode
+                                else accOptions.firstOrNull()?.key ?: ""
+                            )
+                        }
                         Text("Delete ${s.goal.name}", style = MaterialTheme.typography.headlineSmall)
                         if (accOptions.isNotEmpty()) {
-                            MoneyDropdown(
+                            AccountSelectorButtons(
                                 label = "Return ${MoneyUtils.formatMoney(s.goal.savedAmount, uiState.currency)} to",
-                                selectedLabel = accOptions[accIdx].label,
-                                options = accOptions.map { it.label },
-                                onSelect = { accIdx = it }
+                                options = accOptions,
+                                selectedKey = accKey,
+                                onSelect = { accKey = it }
                             )
                         }
                         PrimaryActionButton("Delete goal", onClick = {
-                            onDeleteGoal(s.goal, accOptions.getOrNull(accIdx)?.key ?: "")
+                            onDeleteGoal(s.goal, accKey)
                             goalSheet = null
                         })
                     }

@@ -13,7 +13,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -561,5 +566,241 @@ fun PrimaryActionButton(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AccountSelectorButtons(
+    label: String,
+    options: List<com.example.ui.AccountOption>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onAddCardClick: (() -> Unit)? = null
+) {
+    val mc = LocalMoneyColors.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            options.forEach { opt ->
+                val isSelected = opt.key == selectedKey
+                val isCash = !opt.isCard && opt.label.contains("cash", ignoreCase = true)
+                val icon = when {
+                    opt.isCard -> Icons.Rounded.CreditCard
+                    isCash -> Icons.Rounded.Payments
+                    else -> Icons.Rounded.AccountBalance
+                }
+                val containerColor = when {
+                    isSelected && opt.isCard -> MaterialTheme.colorScheme.secondary
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    else -> mc.surfacePill
+                }
+                val contentColor = when {
+                    isSelected && opt.isCard -> MaterialTheme.colorScheme.onSecondary
+                    isSelected -> MaterialTheme.colorScheme.onPrimary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                val borderStroke = if (isSelected) {
+                    BorderStroke(1.5.dp, containerColor)
+                } else {
+                    BorderStroke(1.dp, mc.dividerLine)
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onSelect(opt.key) }
+                        .testTag("pm_btn_${opt.key}"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = containerColor,
+                    border = borderStroke,
+                    shadowElevation = if (isSelected) 3.dp else 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = opt.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = contentColor
+                            )
+                            if (opt.subtitle.isNotBlank()) {
+                                Text(
+                                    text = opt.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contentColor.copy(alpha = if (isSelected) 0.85f else 0.7f)
+                                )
+                            }
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = contentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onAddCardClick != null) {
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onAddCardClick)
+                        .testTag("pm_btn_add_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddCard,
+                            contentDescription = "Add Credit Card",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "+ Card",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickDateSelector(
+    dateYmd: String,
+    onDateSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    val today = remember { MoneyUtils.todayYmd() }
+    val yesterday = remember { MoneyUtils.yesterdayYmd() }
+    val isCustom = dateYmd != today && dateYmd != yesterday
+    var showPicker by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PillChip(
+            label = "Today",
+            selected = dateYmd == today,
+            onClick = { onDateSelected(today) },
+            modifier = Modifier.testTag("date_today_btn")
+        )
+        PillChip(
+            label = "Yesterday",
+            selected = dateYmd == yesterday,
+            onClick = { onDateSelected(yesterday) },
+            modifier = Modifier.testTag("date_yesterday_btn")
+        )
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 38.dp)
+                .clip(CircleShape)
+                .clickable { showPicker = true }
+                .testTag("date_custom_btn"),
+            shape = CircleShape,
+            color = if (isCustom) MaterialTheme.colorScheme.primary else mc.surfacePill
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = "Pick date",
+                    tint = if (isCustom) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isCustom) dateYmd else "Pick date",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isCustom) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+
+    if (showPicker) {
+        val initialMillis = remember(dateYmd) {
+            val parts = dateYmd.split("-")
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            if (parts.size == 3) {
+                val y = parts[0].toIntOrNull()
+                val m = parts[1].toIntOrNull()?.minus(1)
+                val d = parts[2].toIntOrNull()
+                if (y != null && m != null && d != null) {
+                    cal.set(y, m, d, 12, 0, 0)
+                }
+            }
+            cal.timeInMillis
+        }
+        val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { ms ->
+                        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+                        cal.timeInMillis = ms
+                        onDateSelected(
+                            MoneyUtils.formatYmd(
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            )
+                        )
+                    }
+                    showPicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = state)
+        }
     }
 }

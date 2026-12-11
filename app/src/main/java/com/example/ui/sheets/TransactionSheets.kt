@@ -1,14 +1,27 @@
 package com.example.ui.sheets
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -20,6 +33,7 @@ import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.parseHexColor
 
 enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT, SMS }
 
@@ -29,12 +43,16 @@ fun AddEditTransactionSheetContent(
     uiState: ExpenseUiState,
     editing: TransactionEntity?,
     initialMode: AddSheetMode = AddSheetMode.EXPENSE,
+    initialPaymentMode: String? = null,
     initialSmsText: String = "",
     onSaveTransaction: (TransactionEntity, TransactionEntity?) -> Unit,
     onQuickRepeat: (TransactionEntity) -> Unit,
+    onDuplicateTransaction: (TransactionEntity) -> Unit = {},
+    onDeleteTransaction: (TransactionEntity) -> Unit = {},
     onSaveTransfer: (String, String, Double, String) -> Unit,
     onSaveSplit: (String, String, String, List<Pair<String, Double>>) -> Unit,
     onParseSms: (String) -> String?,
+    onQuickAddCard: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var mode by remember {
@@ -55,7 +73,7 @@ fun AddEditTransactionSheetContent(
             .verticalScroll(scrollState)
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -63,8 +81,9 @@ fun AddEditTransactionSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (editing != null) "Edit" else "Add",
-                style = MaterialTheme.typography.headlineSmall
+                text = if (editing != null) "Edit Entry" else "Quick Add",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold
             )
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -111,6 +130,7 @@ fun AddEditTransactionSheetContent(
                     uiState = uiState,
                     editing = editing,
                     isIncome = mode == AddSheetMode.INCOME,
+                    initialPaymentMode = initialPaymentMode,
                     onSave = { tx ->
                         onSaveTransaction(tx, editing)
                         onDismiss()
@@ -119,6 +139,15 @@ fun AddEditTransactionSheetContent(
                         onQuickRepeat(tx)
                         onDismiss()
                     },
+                    onDuplicate = { tx ->
+                        onDuplicateTransaction(tx)
+                        onDismiss()
+                    },
+                    onDelete = { tx ->
+                        onDeleteTransaction(tx)
+                        onDismiss()
+                    },
+                    onQuickAddCard = onQuickAddCard,
                     onDismiss = onDismiss
                 )
             }
@@ -163,8 +192,12 @@ private fun ExpenseIncomeForm(
     uiState: ExpenseUiState,
     editing: TransactionEntity?,
     isIncome: Boolean,
+    initialPaymentMode: String?,
     onSave: (TransactionEntity) -> Unit,
     onQuickRepeat: (TransactionEntity) -> Unit,
+    onDuplicate: (TransactionEntity) -> Unit,
+    onDelete: (TransactionEntity) -> Unit,
+    onQuickAddCard: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -183,22 +216,38 @@ private fun ExpenseIncomeForm(
         else uiState.categories.firstOrNull()?.name ?: "Food"
     }
 
-    val accOptions = remember(uiState.accounts, uiState.cards) { uiState.accountOptions() }
-    val initialPm = remember(editing, accOptions, uiState.prefs.lastPaymentMode) {
-        val candidate = editing?.paymentMode?.ifBlank { null } ?: uiState.prefs.lastPaymentMode
+    val accOptions = remember(uiState.accounts, uiState.cards, isIncome) {
+        if (isIncome) uiState.bankAccountOptionsOnly() else uiState.accountOptions()
+    }
+    val initialPm = remember(editing, initialPaymentMode, accOptions, uiState.prefs.lastPaymentMode) {
+        val candidate = initialPaymentMode?.ifBlank { null }
+            ?: editing?.paymentMode?.ifBlank { null }
+            ?: uiState.prefs.lastPaymentMode
         if (accOptions.any { it.key == candidate }) candidate
         else accOptions.firstOrNull()?.key ?: ""
     }
 
-    var amountExpr by remember { mutableStateOf(editing?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var amountExpr by remember {
+        mutableStateOf(
+            editing?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
+        )
+    }
     var selectedCategory by remember { mutableStateOf(initialCat) }
     var note by remember { mutableStateOf(editing?.note ?: "") }
     var tags by remember { mutableStateOf(editing?.tags ?: "") }
-    var paymentMode by remember { mutableStateOf(initialPm) }
+    var paymentMode by remember(isIncome) { mutableStateOf(initialPm) }
     var date by remember { mutableStateOf(defaultDate) }
+    var showTagsField by remember { mutableStateOf(!editing?.tags.isNullOrBlank()) }
     var errorMsg by remember { mutableStateOf("") }
 
-    // Recent repeat chips (up to 4 unique recent expenses when adding new)
+    // Keep paymentMode valid if switching to Income (cards aren't income targets)
+    LaunchedEffect(accOptions) {
+        if (accOptions.isNotEmpty() && accOptions.none { it.key == paymentMode }) {
+            paymentMode = accOptions.first().key
+        }
+    }
+
+    // Recent 1-tap repeat chips
     val recentRepeats = remember(uiState.transactions, editing) {
         if (editing != null) emptyList()
         else {
@@ -218,13 +267,15 @@ private fun ExpenseIncomeForm(
     }
 
     if (recentRepeats.isNotEmpty() && !isIncome) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             recentRepeats.forEach { item ->
                 PillChip(
-                    label = "${item.note} ${MoneyUtils.formatMoney(item.amount, uiState.currency)}",
+                    label = "⚡ ${item.note} · ${MoneyUtils.formatMoney(item.amount, uiState.currency)}",
                     selected = false,
                     onClick = { onQuickRepeat(item) }
                 )
@@ -232,37 +283,104 @@ private fun ExpenseIncomeForm(
         }
     }
 
-    // Amount Display Box
+    // Amount Display Card + Live Evaluated Preview
+    val evaluatedPreview = remember(amountExpr) { MoneyUtils.evalMathExpression(amountExpr) }
+    val selectedOption = accOptions.firstOrNull { it.key == paymentMode }
+    val isCardSelected = selectedOption?.isCard == true
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = mc.surfacePill
+        shape = RoundedCornerShape(20.dp),
+        color = mc.surfacePill,
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (isCardSelected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = uiState.currency,
-                fontFamily = JetBrainsMono,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = mc.mutedText
-            )
-            Text(
-                text = amountExpr.ifEmpty { "0" },
-                fontFamily = JetBrainsMono,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (amountExpr.isEmpty()) mc.mutedText else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.testTag("amount_display")
-            )
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = uiState.currency,
+                    fontFamily = JetBrainsMono,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isIncome) mc.income else MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = amountExpr.ifEmpty { "0" },
+                    fontFamily = JetBrainsMono,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (amountExpr.isEmpty()) mc.mutedText else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("amount_display")
+                )
+            }
+            if (evaluatedPreview != null && amountExpr.any { it in "+-*/×÷" }) {
+                Text(
+                    text = "= ${MoneyUtils.formatMoney(evaluatedPreview, uiState.currency)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.End)
+                )
+            }
         }
     }
 
+    // Quick Amount Booster Chips (+50, +100, +200, +500, +1000, Clear)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(50, 100, 200, 500, 1000).forEach { delta ->
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        errorMsg = ""
+                        val cur = MoneyUtils.evalMathExpression(amountExpr) ?: 0.0
+                        val next = cur + delta
+                        amountExpr = if (next % 1.0 == 0.0) next.toLong().toString() else next.toString()
+                    }
+                    .testTag("quick_amt_$delta"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = "+$delta",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+        if (amountExpr.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { amountExpr = "" },
+                shape = CircleShape,
+                color = mc.danger.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = "Clear",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = mc.danger,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    // Tactile 4x4 Calculator Keypad
     CalculatorKeypad(
         onKeyPress = { key ->
             errorMsg = ""
@@ -282,21 +400,61 @@ private fun ExpenseIncomeForm(
         }
     )
 
+    // Button-Style Payment Mode Selector (Bank / Cash / Credit Cards)
+    AccountSelectorButtons(
+        label = if (isIncome) "Receive into" else "Pay via (Bank, Cash or Credit Card)",
+        options = accOptions,
+        selectedKey = paymentMode,
+        onSelect = { paymentMode = it },
+        onAddCardClick = if (!isIncome) onQuickAddCard else null
+    )
+
+    // Vibrant Category Chips (Horizontal single-row or wrapped for rapid 1-tap)
     if (!isIncome) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            uiState.categories.forEach { cat ->
-                PillChip(
-                    label = "${cat.emoji} ${cat.name}",
-                    selected = selectedCategory == cat.name,
-                    onClick = { selectedCategory = cat.name }
-                )
+        Column {
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                uiState.categories.forEach { cat ->
+                    val isSel = selectedCategory == cat.name
+                    val catColor = parseHexColor(cat.colorHex)
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(CircleShape)
+                            .clickable { selectedCategory = cat.name }
+                            .testTag("cat_chip_${cat.name}"),
+                        shape = CircleShape,
+                        color = if (isSel) catColor else mc.surfacePill,
+                        border = if (isSel) null else BorderStroke(1.dp, mc.dividerLine)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(cat.emoji, fontSize = 15.sp)
+                            Text(
+                                text = cat.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
+    // Note + Quick Date Row
     MoneyTextField(
         value = note,
         onValueChange = { newVal ->
@@ -309,40 +467,65 @@ private fun ExpenseIncomeForm(
             }
         },
         label = "",
-        placeholder = "Note (optional)",
+        placeholder = if (isCardSelected) "Merchant or note (e.g. Amazon, Fuel)" else "Note (optional)",
         modifier = Modifier.testTag("tx_note_input")
     )
 
-    MoneyTextField(
-        value = tags,
-        onValueChange = { tags = it.take(60) },
-        label = "",
-        placeholder = "Tags, e.g. goa-trip, work",
-        modifier = Modifier.testTag("tx_tags_input")
-    )
-
-    if (accOptions.isNotEmpty()) {
-        val currentIdx = accOptions.indexOfFirst { it.key == paymentMode }.coerceAtLeast(0)
-        MoneyDropdown(
-            label = "Account / Card",
-            selectedLabel = accOptions[currentIdx].label,
-            options = accOptions.map { it.label },
-            onSelect = { idx -> paymentMode = accOptions[idx].key }
-        )
-    }
-
-    DatePickerField(
-        label = "Date",
+    QuickDateSelector(
         dateYmd = date,
         onDateSelected = { date = it }
     )
+
+    // Collapsible Tags Row to keep the sheet compact and fast
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { showTagsField = !showTagsField }
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Rounded.Tag, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(16.dp))
+            Text(
+                text = if (tags.isBlank()) "Add tags (optional)" else "Tags: $tags",
+                style = MaterialTheme.typography.labelMedium,
+                color = mc.mutedText
+            )
+        }
+        Icon(
+            imageVector = if (showTagsField) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = mc.mutedText,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+
+    AnimatedVisibility(visible = showTagsField) {
+        MoneyTextField(
+            value = tags,
+            onValueChange = { tags = it.take(60) },
+            label = "",
+            placeholder = "Tags, e.g. goa-trip, work",
+            modifier = Modifier.testTag("tx_tags_input")
+        )
+    }
 
     if (errorMsg.isNotEmpty()) {
         Text(text = errorMsg, color = mc.danger, style = MaterialTheme.typography.bodySmall)
     }
 
+    val amtLabel = evaluatedPreview?.takeIf { it > 0 }?.let { " ${MoneyUtils.formatMoney(it, uiState.currency)}" } ?: ""
+    val saveLabel = when {
+        editing != null -> "Save changes$amtLabel"
+        isIncome -> "Save$amtLabel income"
+        isCardSelected -> "Charge$amtLabel to ${selectedOption?.label ?: "Card"}"
+        else -> "Save$amtLabel expense"
+    }
+
     PrimaryActionButton(
-        text = if (editing != null) "Save changes" else if (isIncome) "Save income" else "Save expense",
+        text = saveLabel,
         onClick = {
             val evaluated = MoneyUtils.evalMathExpression(amountExpr)
             if (evaluated == null || evaluated <= 0.0) {
@@ -365,6 +548,32 @@ private fun ExpenseIncomeForm(
         modifier = Modifier.testTag("save_tx_button")
     )
 
+    if (editing != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onDuplicate(editing) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Duplicate")
+            }
+            OutlinedButton(
+                onClick = { onDelete(editing) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = mc.danger),
+                border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.5f)),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Delete")
+            }
+        }
+    }
+
     TextButton(
         onClick = onDismiss,
         modifier = Modifier.fillMaxWidth()
@@ -381,24 +590,24 @@ fun TransferForm(
 ) {
     val mc = LocalMoneyColors.current
     val options = remember(uiState.accounts, uiState.cards) { uiState.accountOptions() }
-    var fromIdx by remember { mutableIntStateOf(0) }
-    var toIdx by remember { mutableIntStateOf(if (options.size > 1) 1 else 0) }
+    var fromKey by remember(options) { mutableStateOf(options.firstOrNull()?.key ?: "") }
+    var toKey by remember(options) { mutableStateOf(options.getOrNull(1)?.key ?: options.firstOrNull()?.key ?: "") }
     var amountText by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
     var errorMsg by remember { mutableStateOf("") }
 
     if (options.isNotEmpty()) {
-        MoneyDropdown(
+        AccountSelectorButtons(
             label = "From",
-            selectedLabel = options.getOrElse(fromIdx) { options.first() }.label,
-            options = options.map { it.label },
-            onSelect = { fromIdx = it }
+            options = options,
+            selectedKey = fromKey,
+            onSelect = { fromKey = it }
         )
-        MoneyDropdown(
+        AccountSelectorButtons(
             label = "To",
-            selectedLabel = options.getOrElse(toIdx) { options.first() }.label,
-            options = options.map { it.label },
-            onSelect = { toIdx = it }
+            options = options,
+            selectedKey = toKey,
+            onSelect = { toKey = it }
         )
     }
 
@@ -410,11 +619,7 @@ fun TransferForm(
         keyboardType = KeyboardType.Text
     )
 
-    DatePickerField(
-        label = "Date",
-        dateYmd = date,
-        onDateSelected = { date = it }
-    )
+    QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
 
     if (errorMsg.isNotEmpty()) {
         Text(errorMsg, color = mc.danger, style = MaterialTheme.typography.bodySmall)
@@ -428,8 +633,6 @@ fun TransferForm(
                 return@PrimaryActionButton
             }
             val amt = MoneyUtils.evalMathExpression(amountText)
-            val fromKey = options[fromIdx].key
-            val toKey = options[toIdx].key
             if (amt == null || amt <= 0) {
                 errorMsg = "Enter an amount."
                 return@PrimaryActionButton
@@ -460,8 +663,11 @@ fun SplitBillForm(
 
     var note by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
-    var pmIdx by remember {
-        mutableIntStateOf(accOptions.indexOfFirst { it.key == uiState.prefs.lastPaymentMode }.coerceAtLeast(0))
+    var pmKey by remember(accOptions) {
+        mutableStateOf(
+            if (accOptions.any { it.key == uiState.prefs.lastPaymentMode }) uiState.prefs.lastPaymentMode
+            else accOptions.firstOrNull()?.key ?: ""
+        )
     }
     var c1 by remember { mutableIntStateOf(catNames.indexOf("Food").coerceAtLeast(0)) }
     var a1 by remember { mutableStateOf("") }
@@ -472,13 +678,13 @@ fun SplitBillForm(
     var errorMsg by remember { mutableStateOf("") }
 
     MoneyTextField(value = note, onValueChange = { note = it }, label = "Note (optional)", placeholder = "Supermarket")
-    DatePickerField(label = "Date", dateYmd = date, onDateSelected = { date = it })
+    QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
     if (accOptions.isNotEmpty()) {
-        MoneyDropdown(
+        AccountSelectorButtons(
             label = "Paid from",
-            selectedLabel = accOptions[pmIdx].label,
-            options = accOptions.map { it.label },
-            onSelect = { pmIdx = it }
+            options = accOptions,
+            selectedKey = pmKey,
+            onSelect = { pmKey = it }
         )
     }
     if (catNames.isNotEmpty()) {
@@ -506,7 +712,6 @@ fun SplitBillForm(
                 errorMsg = "Enter at least two amounts."
                 return@PrimaryActionButton
             }
-            val pmKey = accOptions.getOrNull(pmIdx)?.key ?: ""
             onSave(note.trim(), date.ifBlank { MoneyUtils.todayYmd() }, pmKey, parts)
         },
         modifier = Modifier.testTag("save_split_button")
@@ -560,9 +765,11 @@ fun MonthlyBudgetSheetContent(
 ) {
     val mc = LocalMoneyColors.current
     var budgetText by remember {
-        mutableStateOf(if (currentBudget > 0) (if (currentBudget % 1.0 == 0.0) currentBudget.toLong().toString() else currentBudget.toString()) else "")
+        mutableStateOf(
+            if (currentBudget > 0) (if (currentBudget % 1.0 == 0.0) currentBudget.toLong().toString() else currentBudget.toString()) else ""
+        )
     }
-    var curIdx by remember { mutableIntStateOf(MoneyUtils.CURRENCIES.indexOf(currentCurrency).coerceAtLeast(0)) }
+    var selectedCurrency by remember { mutableStateOf(currentCurrency) }
 
     Column(
         modifier = Modifier
@@ -580,17 +787,21 @@ fun MonthlyBudgetSheetContent(
             keyboardType = KeyboardType.Decimal,
             modifier = Modifier.testTag("budget_amount_input")
         )
-        MoneyDropdown(
-            label = "Currency symbol",
-            selectedLabel = MoneyUtils.CURRENCIES[curIdx],
-            options = MoneyUtils.CURRENCIES,
-            onSelect = { curIdx = it }
-        )
+        Text("Currency symbol", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MoneyUtils.CURRENCIES.forEach { sym ->
+                PillChip(
+                    label = sym,
+                    selected = selectedCurrency == sym,
+                    onClick = { selectedCurrency = sym }
+                )
+            }
+        }
         PrimaryActionButton(
             text = "Save",
             onClick = {
                 val b = budgetText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                onSave(b, MoneyUtils.CURRENCIES[curIdx])
+                onSave(b, selectedCurrency)
                 onDismiss()
             },
             modifier = Modifier.testTag("save_budget_button")

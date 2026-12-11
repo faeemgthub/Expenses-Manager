@@ -10,9 +10,9 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 enum class MainTab(val title: String) {
-    SPEND("Spend"),
-    DEBTS("Debts"),
-    INSIGHTS("Insights"),
+    SPEND("Home"),
+    DEBTS("Accounts"),
+    INSIGHTS("Reports"),
     MORE("More")
 }
 
@@ -23,8 +23,17 @@ data class AlertBannerItem(
 
 data class AccountOption(
     val key: String, // "a:<id>" or "c:<id>"
-    val label: String
+    val label: String,
+    val subtitle: String = "",
+    val isCard: Boolean = false
 )
+
+enum class TxTypeFilter(val label: String) {
+    ALL("All"),
+    EXPENSES("Expenses"),
+    INCOME("Income"),
+    CARDS("Cards")
+}
 
 data class ExpenseUiState(
     val selectedTab: MainTab = MainTab.SPEND,
@@ -51,6 +60,7 @@ data class ExpenseUiState(
     val isInitialized: Boolean = false
 ) {
     val currency: String get() = prefs.currency
+    val hideBalances: Boolean get() = prefs.hideBalances
 
     fun categoryInfo(name: String): CategoryEntity {
         if (name == "Income") return CategoryEntity("Income", "💰", "#16A34A")
@@ -71,12 +81,38 @@ data class ExpenseUiState(
     }
 
     fun accountOptions(): List<AccountOption> {
-        val accs = accounts.map { AccountOption("a:${it.id}", it.name) }
+        val accs = accounts.map {
+            AccountOption(
+                key = "a:${it.id}",
+                label = it.name,
+                subtitle = MoneyUtils.formatMoney(it.balance, currency),
+                isCard = false
+            )
+        }
         val crds = cards.map {
             val suffix = if (it.last4.isNotBlank()) " ••${it.last4}" else ""
-            AccountOption("c:${it.id}", "💳 ${it.name}$suffix")
+            AccountOption(
+                key = "c:${it.id}",
+                label = "${it.name}$suffix",
+                subtitle = "Due ${MoneyUtils.formatMoney(it.outstanding, currency)}",
+                isCard = true
+            )
         }
         return accs + crds
+    }
+
+    fun bankAccountOptionsOnly(): List<AccountOption> =
+        accountOptions().filter { !it.isCard }
+
+    fun transactionsForCard(cardId: Long): List<TransactionEntity> {
+        val pmKey = "c:$cardId"
+        val tagKey = "card:$cardId"
+        val cardName = cards.firstOrNull { it.id == cardId }?.name
+        return transactions.filter { tx ->
+            tx.paymentMode == pmKey ||
+                tx.tags.contains(tagKey) ||
+                (cardName != null && tx.tags.contains("card-payment") && tx.note.contains(cardName, ignoreCase = true))
+        }.sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
     }
 
     fun matchesSearch(tx: TransactionEntity, query: String = searchQuery): Boolean {
@@ -95,6 +131,11 @@ data class ExpenseUiState(
         val pre = MoneyUtils.yearMonthKey(year, month)
         return transactions.filter { it.date.startsWith(pre) }
             .sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
+    }
+
+    fun transactionsForPrevMonth(year: Int = viewYear, month: Int = viewMonth): List<TransactionEntity> {
+        val (py, pm) = MoneyUtils.prevYearMonth(year, month)
+        return transactionsForMonth(py, pm)
     }
 
     fun alerts(): List<AlertBannerItem> {
@@ -177,6 +218,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    private val _deletedTxForUndo = MutableSharedFlow<TransactionEntity>(extraBufferCapacity = 4)
+    val deletedTxForUndo: SharedFlow<TransactionEntity> = _deletedTxForUndo.asSharedFlow()
 
     private var initialPinChecked = false
     private var backgroundedAtMs: Long = 0L
@@ -401,6 +445,25 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun deleteTransaction(tx: TransactionEntity) {
         viewModelScope.launch {
             repo.deleteTransaction(tx)
+            _deletedTxForUndo.tryEmit(tx)
+        }
+    }
+
+    fun undoDeleteTransaction(tx: TransactionEntity) {
+        viewModelScope.launch {
+            repo.restoreTransaction(tx)
+            showToast("Restored ${tx.note.ifBlank { tx.category }}")
+        }
+    }
+
+    fun duplicateTransaction(tx: TransactionEntity) {
+        viewModelScope.launch {
+            val copy = tx.copy(
+                id = System.currentTimeMillis(),
+                date = MoneyUtils.todayYmd()
+            )
+            repo.saveTransaction(copy, null)
+            showToast("Duplicated ${tx.note.ifBlank { tx.category }}")
         }
     }
 
@@ -446,6 +509,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.setThemeMode(mode) }
     }
 
+    fun toggleHideBalances() {
+        viewModelScope.launch { repo.setHideBalances(!uiState.value.prefs.hideBalances) }
+    }
+
     // Accounts & Transfers
     fun saveAccount(existingId: Long?, name: String, balance: Double) {
         viewModelScope.launch {
@@ -488,10 +555,24 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.deleteCard(id) }
     }
 
-    fun payCardBill(card: CreditCardEntity, amount: Double, logInLedger: Boolean) {
+    fun payCardBill(card: CreditCardEntity, amount: Double, logInLedger: Boolean, paidFromAccountKey: String = "") {
         viewModelScope.launch {
-            repo.payCardBill(card, amount, logInLedger)
+            repo.payCardBill(card, amount, logInLedger, paidFromAccountKey)
             showToast("Payment recorded")
+        }
+    }
+
+    fun addCardOutstanding(
+        card: CreditCardEntity,
+        amount: Double,
+        note: String,
+        category: String,
+        date: String,
+        recordAsTransaction: Boolean
+    ) {
+        viewModelScope.launch {
+            repo.addCardOutstanding(card, amount, note, category, date, recordAsTransaction)
+            showToast(if (recordAsTransaction) "Card expense added" else "Outstanding updated")
         }
     }
 

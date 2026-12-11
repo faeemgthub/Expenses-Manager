@@ -238,9 +238,17 @@ class ExpenseRepository(
         dao.deleteCard(id)
     }
 
-    suspend fun payCardBill(card: CreditCardEntity, amount: Double, logInLedger: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun payCardBill(
+        card: CreditCardEntity,
+        amount: Double,
+        logInLedger: Boolean,
+        paidFromAccountKey: String = ""
+    ) = withContext(Dispatchers.IO) {
         val newOut = max(0.0, MoneyUtils.round2(card.outstanding - amount))
         dao.upsertCard(card.copy(outstanding = newOut))
+        if (paidFromAccountKey.isNotBlank() && paidFromAccountKey.startsWith("a:")) {
+            adjustAccountOrCard(paidFromAccountKey, -amount)
+        }
         if (logInLedger) {
             dao.upsertTransaction(
                 TransactionEntity(
@@ -249,12 +257,44 @@ class ExpenseRepository(
                     category = "Bills",
                     isIncome = false,
                     note = "Card bill – ${card.name}",
-                    tags = "card-payment",
+                    tags = "card-payment,card:${card.id}",
                     date = MoneyUtils.todayYmd(),
-                    paymentMode = "Bank"
+                    paymentMode = paidFromAccountKey.ifBlank { "Bank" }
                 )
             )
         }
+    }
+
+    suspend fun addCardOutstanding(
+        card: CreditCardEntity,
+        amount: Double,
+        note: String,
+        category: String,
+        date: String,
+        recordAsTransaction: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (recordAsTransaction) {
+            val tx = TransactionEntity(
+                id = System.currentTimeMillis(),
+                amount = amount,
+                category = category.ifBlank { "Other" },
+                isIncome = false,
+                note = note.ifBlank { "${card.name} charge" },
+                tags = "credit-card",
+                date = date.ifBlank { MoneyUtils.todayYmd() },
+                paymentMode = "c:${card.id}"
+            )
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+        } else {
+            val newOut = MoneyUtils.round2(max(0.0, card.outstanding + amount))
+            dao.upsertCard(card.copy(outstanding = newOut))
+        }
+    }
+
+    suspend fun restoreTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
+        dao.upsertTransaction(tx)
+        applyTxBalanceEffect(tx, 1)
     }
 
     suspend fun addIou(iou: IouEntity) = withContext(Dispatchers.IO) {
@@ -348,6 +388,7 @@ class ExpenseRepository(
     suspend fun setBudgetAndCurrency(budget: Double, currency: String) = prefs.setBudgetAndCurrency(budget, currency)
     suspend fun setPalette(key: String) = prefs.setPalette(key)
     suspend fun setThemeMode(mode: String) = prefs.setThemeMode(mode)
+    suspend fun setHideBalances(hide: Boolean) = prefs.setHideBalances(hide)
     suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
     suspend fun markBackupNow() = prefs.markBackupNow()
 

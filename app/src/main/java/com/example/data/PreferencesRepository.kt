@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -17,12 +18,13 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppPreferences(
     val monthlyBudget: Double = 0.0,
     val currency: String = "₹",
-    val paletteKey: String = "emerald", // emerald, indigo, terra, oled
-    val themeMode: String = "auto",     // auto, light, dark
+    val paletteKey: String = "espresso", // espresso, emerald, indigo, terra, oled
+    val themeMode: String = "dark",      // dark, light, auto
     val lastCategory: String = "Food",
     val lastPaymentMode: String = "a:1",
     val pinHash: String? = null,
-    val lastBackupAt: Long = 0L
+    val lastBackupAt: Long = 0L,
+    val hideBalances: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -35,18 +37,20 @@ class PreferencesRepository(private val context: Context) {
         val LAST_PAYMENT_MODE = stringPreferencesKey("last_payment_mode")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
+        val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
         AppPreferences(
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
             currency = prefs[Keys.CURRENCY] ?: "₹",
-            paletteKey = prefs[Keys.PALETTE_KEY] ?: "emerald",
-            themeMode = prefs[Keys.THEME_MODE] ?: "auto",
+            paletteKey = prefs[Keys.PALETTE_KEY] ?: "espresso",
+            themeMode = prefs[Keys.THEME_MODE] ?: "dark",
             lastCategory = prefs[Keys.LAST_CATEGORY] ?: "Food",
             lastPaymentMode = prefs[Keys.LAST_PAYMENT_MODE] ?: "a:1",
             pinHash = prefs[Keys.PIN_HASH],
-            lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L
+            lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
+            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false
         )
     }
 
@@ -65,6 +69,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: String) {
         context.settingsDataStore.edit { it[Keys.THEME_MODE] = mode }
+    }
+
+    suspend fun setHideBalances(hide: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HIDE_BALANCES] = hide }
     }
 
     suspend fun setLastSelection(category: String, paymentMode: String) {

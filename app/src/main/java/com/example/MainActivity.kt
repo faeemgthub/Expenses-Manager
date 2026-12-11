@@ -13,14 +13,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -136,22 +133,39 @@ private fun ExpenseManagerApp(
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.deletedTxForUndo.collect { deletedTx ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val label = deletedTx.note.ifBlank { deletedTx.category }
+            val result = snackbarHostState.showSnackbar(
+                message = "Deleted $label",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoDeleteTransaction(deletedTx)
+            }
+        }
+    }
 
     // Active sheets & overlays
     var showAddTxSheet by remember { mutableStateOf(false) }
     var editingTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var addSheetInitialMode by remember { mutableStateOf(AddSheetMode.EXPENSE) }
+    var addSheetInitialPm by remember { mutableStateOf<String?>(null) }
     var smsPrefill by remember { mutableStateOf("") }
     var showBudgetSheet by remember { mutableStateOf(false) }
     var debtSheet by remember { mutableStateOf<DebtSheetState?>(null) }
     var exportPayload by remember { mutableStateOf<ExportPayload?>(null) }
     var pdfReportTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var showSpendingFlow by remember { mutableStateOf(false) }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
         if (!sharedSmsText.isNullOrBlank()) {
             editingTx = null
             addSheetInitialMode = AddSheetMode.SMS
+            addSheetInitialPm = null
             smsPrefill = sharedSmsText
             showAddTxSheet = true
             onConsumeSharedSms()
@@ -205,7 +219,7 @@ private fun ExpenseManagerApp(
                             PdfStatementGenerator.writePdfToStream(uiState, target.first, target.second, out)
                         }
                     }
-                    viewModel.showToast("Saved Statement-${MoneyUtils.yearMonthKey(target.first, target.second)}.pdf")
+                    viewModel.showToast("Saved Report-${MoneyUtils.yearMonthKey(target.first, target.second)}.pdf")
                 } catch (_: Exception) {
                     viewModel.showToast("Could not save PDF")
                 }
@@ -213,24 +227,21 @@ private fun ExpenseManagerApp(
         }
     }
 
-    // List states for each tab & scroll-aware collapsing FAB
+    // List states for each tab
     val spendListState = rememberLazyListState()
     val debtsListState = rememberLazyListState()
     val insightsListState = rememberLazyListState()
     val moreListState = rememberLazyListState()
 
-    val activeListState = when (uiState.selectedTab) {
-        MainTab.SPEND -> spendListState
-        MainTab.DEBTS -> debtsListState
-        MainTab.INSIGHTS -> insightsListState
-        MainTab.MORE -> moreListState
-    }
-    val fabExpanded by remember(activeListState) {
-        derivedStateOf { activeListState.firstVisibleItemIndex == 0 && activeListState.firstVisibleItemScrollOffset < 60 }
-    }
-
     val alerts = remember(uiState.transactions, uiState.categories, uiState.loans, uiState.cards, uiState.prefs) {
         uiState.alerts()
+    }
+
+    fun tabIcon(tab: MainTab) = when (tab) {
+        MainTab.SPEND -> Icons.Rounded.Home
+        MainTab.DEBTS -> Icons.Rounded.CreditCard
+        MainTab.INSIGHTS -> Icons.Rounded.DonutLarge
+        MainTab.MORE -> Icons.Rounded.Tune
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -244,22 +255,23 @@ private fun ExpenseManagerApp(
             ) {
                 if (isExpanded) {
                     NavigationRail(
-                        containerColor = mc.cardBackground,
+                        containerColor = mc.navBarBackground,
                         modifier = Modifier.statusBarsPadding().navigationBarsPadding()
                     ) {
                         Spacer(modifier = Modifier.height(16.dp))
                         MainTab.entries.forEach { tab ->
-                            val icon = when (tab) {
-                                MainTab.SPEND -> Icons.Rounded.AccountBalanceWallet
-                                MainTab.DEBTS -> Icons.Rounded.CreditCard
-                                MainTab.INSIGHTS -> Icons.Rounded.Insights
-                                MainTab.MORE -> Icons.Rounded.Tune
-                            }
                             NavigationRailItem(
                                 selected = uiState.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
-                                icon = { Icon(icon, contentDescription = tab.title) },
-                                label = { Text(tab.title) }
+                                icon = { Icon(tabIcon(tab), contentDescription = tab.title) },
+                                label = { Text(tab.title) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    indicatorColor = mc.navIndicator,
+                                    selectedIconColor = Color(0xFFFCEEE6),
+                                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                    unselectedIconColor = mc.mutedText,
+                                    unselectedTextColor = mc.mutedText
+                                )
                             )
                         }
                     }
@@ -273,32 +285,78 @@ private fun ExpenseManagerApp(
                             Snackbar(
                                 snackbarData = data,
                                 shape = CircleShape,
-                                containerColor = Color(0xFF111827),
-                                contentColor = Color.White
+                                containerColor = mc.cardBackground,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                actionColor = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    },
+                    bottomBar = {
+                        if (!isExpanded) {
+                            NavigationBar(
+                                containerColor = mc.navBarBackground,
+                                tonalElevation = 0.dp,
+                                windowInsets = NavigationBarDefaults.windowInsets
+                            ) {
+                                MainTab.entries.forEach { tab ->
+                                    val selected = uiState.selectedTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { viewModel.selectTab(tab) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = tabIcon(tab),
+                                                contentDescription = tab.title,
+                                                modifier = Modifier.size(23.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.title,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            indicatorColor = mc.navIndicator,
+                                            selectedIconColor = if (mc.isDark) Color(0xFFFCEEE6) else MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            unselectedIconColor = mc.mutedText,
+                                            unselectedTextColor = mc.mutedText
+                                        ),
+                                        modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
+                                    )
+                                }
+                            }
                         }
                     },
                     floatingActionButton = {
                         if (uiState.selectedTab == MainTab.SPEND || uiState.selectedTab == MainTab.DEBTS) {
-                            ExtendedFloatingActionButton(
+                            FloatingActionButton(
                                 onClick = {
                                     if (uiState.selectedTab == MainTab.DEBTS) {
                                         debtSheet = DebtSheetState.ChooseType
                                     } else {
                                         editingTx = null
                                         addSheetInitialMode = AddSheetMode.EXPENSE
+                                        addSheetInitialPm = null
                                         smsPrefill = ""
                                         showAddTxSheet = true
                                     }
                                 },
-                                expanded = fabExpanded,
-                                shape = CircleShape,
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = "Add") },
-                                text = { Text("Add", fontWeight = FontWeight.Bold) },
-                                modifier = Modifier.testTag("main_fab")
-                            )
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = mc.fabContainer,
+                                contentColor = mc.fabContent,
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .testTag("main_fab")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add",
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
                 ) { innerPadding ->
@@ -314,28 +372,21 @@ private fun ExpenseManagerApp(
                                 .widthIn(max = 600.dp)
                                 .fillMaxWidth()
                         ) {
-                            // Sticky Header: Money + Month Switcher + Pill Tabs
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                            // Top Bar for secondary tabs (Home has its own personalized greeting + hero month dropdown)
+                            if (uiState.selectedTab != MainTab.SPEND) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "Money",
+                                        text = uiState.selectedTab.title,
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.ExtraBold
                                     )
-                                    AnimatedVisibility(
-                                        visible = uiState.selectedTab == MainTab.SPEND || uiState.selectedTab == MainTab.INSIGHTS,
-                                        enter = fadeIn(),
-                                        exit = fadeOut()
-                                    ) {
+                                    if (uiState.selectedTab == MainTab.INSIGHTS) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -355,7 +406,7 @@ private fun ExpenseManagerApp(
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 textAlign = TextAlign.Center,
-                                                modifier = Modifier.widthIn(min = 118.dp)
+                                                modifier = Modifier.widthIn(min = 114.dp)
                                             )
                                             IconButton(
                                                 onClick = { viewModel.nextMonth() },
@@ -366,43 +417,6 @@ private fun ExpenseManagerApp(
                                                     .testTag("next_month_btn")
                                             ) {
                                                 Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month")
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (!isExpanded) {
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = CircleShape,
-                                        color = mc.surfacePill
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            MainTab.entries.forEach { tab ->
-                                                val selected = uiState.selectedTab == tab
-                                                Surface(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 40.dp)
-                                                        .clip(CircleShape)
-                                                        .clickable { viewModel.selectTab(tab) }
-                                                        .testTag("tab_${tab.name.lowercase()}"),
-                                                    shape = CircleShape,
-                                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                    shadowElevation = if (selected) 2.dp else 0.dp
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Text(
-                                                            text = tab.title,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else mc.mutedText
-                                                        )
-                                                    }
-                                                }
                                             }
                                         }
                                     }
@@ -420,13 +434,36 @@ private fun ExpenseManagerApp(
                                         uiState = uiState,
                                         alerts = alerts,
                                         listState = spendListState,
+                                        onPrevMonth = viewModel::prevMonth,
+                                        onNextMonth = viewModel::nextMonth,
+                                        onToggleHideBalances = viewModel::toggleHideBalances,
                                         onSearchChange = viewModel::setSearchQuery,
                                         onEditBudget = { showBudgetSheet = true },
                                         onToggleCategoryFilter = viewModel::toggleCategoryFilter,
                                         onClearCategoryFilter = viewModel::clearCategoryFilter,
+                                        onQuickAdd = { mode, pmKey ->
+                                            editingTx = null
+                                            addSheetInitialMode = mode
+                                            addSheetInitialPm = pmKey
+                                            smsPrefill = ""
+                                            showAddTxSheet = true
+                                        },
+                                        onOpenCardDetail = { card ->
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.CardDetail(card.id)
+                                        },
+                                        onQuickAddCard = {
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.EditCard(null)
+                                        },
+                                        onGoToAccounts = { viewModel.selectTab(MainTab.DEBTS) },
+                                        onGoToReports = { viewModel.selectTab(MainTab.INSIGHTS) },
+                                        onOpenSpendingFlow = { showSpendingFlow = true },
+                                        onGoToMore = { viewModel.selectTab(MainTab.MORE) },
                                         onEditTransaction = { tx ->
                                             editingTx = tx
                                             addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                                            addSheetInitialPm = tx.paymentMode
                                             showAddTxSheet = true
                                         },
                                         onDeleteTransaction = viewModel::deleteTransaction
@@ -438,12 +475,28 @@ private fun ExpenseManagerApp(
                                         activeSheet = debtSheet,
                                         onOpenSheet = { debtSheet = it },
                                         onDismissSheet = { debtSheet = null },
+                                        onSpendOnCard = { card ->
+                                            editingTx = null
+                                            addSheetInitialMode = AddSheetMode.EXPENSE
+                                            addSheetInitialPm = "c:${card.id}"
+                                            smsPrefill = ""
+                                            showAddTxSheet = true
+                                        },
+                                        onEditTransaction = { tx ->
+                                            editingTx = tx
+                                            addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                                            addSheetInitialPm = tx.paymentMode
+                                            showAddTxSheet = true
+                                        },
+                                        onDeleteTransaction = viewModel::deleteTransaction,
+                                        onSaveAccount = viewModel::saveAccount,
                                         onSaveLoan = viewModel::saveLoan,
                                         onDeleteLoan = viewModel::deleteLoan,
                                         onPayEmi = viewModel::payLoanEmi,
                                         onSaveCard = viewModel::saveCard,
                                         onDeleteCard = viewModel::deleteCard,
                                         onPayCard = viewModel::payCardBill,
+                                        onAddCardOutstanding = viewModel::addCardOutstanding,
                                         onAddIou = viewModel::addIou,
                                         onSettleIou = viewModel::settleIou,
                                         onDeleteIou = viewModel::deleteIou
@@ -452,6 +505,7 @@ private fun ExpenseManagerApp(
                                         uiState = uiState,
                                         alerts = alerts,
                                         listState = insightsListState,
+                                        onOpenSpendingFlow = { showSpendingFlow = true },
                                         onOpenPdfReport = { y, m -> pdfReportTarget = y to m },
                                         onTagFilterChange = viewModel::setTagFilter,
                                         onExportFilteredCsv = { title, items ->
@@ -514,22 +568,32 @@ private fun ExpenseManagerApp(
             }
         }
 
-        // Add / Edit Transaction Modal Bottom Sheet
+        // Add / Edit Transaction Modal Bottom Sheet (opens expanded for fast entry)
         if (showAddTxSheet) {
+            val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { showAddTxSheet = false },
+                sheetState = addSheetState,
                 containerColor = mc.cardBackground
             ) {
                 AddEditTransactionSheetContent(
                     uiState = uiState,
                     editing = editingTx,
                     initialMode = addSheetInitialMode,
+                    initialPaymentMode = addSheetInitialPm,
                     initialSmsText = smsPrefill,
                     onSaveTransaction = viewModel::saveTransaction,
                     onQuickRepeat = viewModel::quickRepeatTransaction,
+                    onDuplicateTransaction = viewModel::duplicateTransaction,
+                    onDeleteTransaction = viewModel::deleteTransaction,
                     onSaveTransfer = viewModel::recordTransfer,
                     onSaveSplit = viewModel::saveSplit,
                     onParseSms = viewModel::importSmsText,
+                    onQuickAddCard = {
+                        showAddTxSheet = false
+                        viewModel.selectTab(MainTab.DEBTS)
+                        debtSheet = DebtSheetState.EditCard(null)
+                    },
                     onDismiss = { showAddTxSheet = false }
                 )
             }
@@ -575,6 +639,14 @@ private fun ExpenseManagerApp(
             }
         }
 
+        // Interactive Spending Flow Full-Screen Overlay
+        if (showSpendingFlow) {
+            SpendingFlowScreen(
+                uiState = uiState,
+                onClose = { showSpendingFlow = false }
+            )
+        }
+
         // Monthly PDF Report Full-Screen Overlay
         pdfReportTarget?.let { (ry, rm) ->
             PdfReportScreen(
@@ -582,7 +654,7 @@ private fun ExpenseManagerApp(
                 year = ry,
                 month = rm,
                 onSavePdf = {
-                    pdfSaverLauncher.launch("Statement-${MoneyUtils.yearMonthKey(ry, rm)}.pdf")
+                    pdfSaverLauncher.launch("Report-${MoneyUtils.yearMonthKey(ry, rm)}.pdf")
                 },
                 onSharePdf = {
                     scope.launch {

@@ -57,6 +57,53 @@ object MoneyUtils {
         return Triple("$sign$currency", df.format(intPart), ".${parts[1]}")
     }
 
+    fun formatCompactMoney(amount: Double, currency: String): String {
+        val sign = if (amount < 0) "-" else ""
+        val v = abs(amount)
+        return when {
+            v >= 1_000_000.0 -> String.format(Locale.US, "%s%s%.2fM", sign, currency, v / 1_000_000.0)
+            v >= 100_000.0 -> String.format(Locale.US, "%s%s%.0fK", sign, currency, v / 1_000.0)
+            v >= 1_000.0 -> String.format(Locale.US, "%s%s%.2fK", sign, currency, v / 1_000.0)
+            else -> formatMoney(amount, currency)
+        }
+    }
+
+    fun displayMoney(amount: Double, currency: String, hideBalances: Boolean, compact: Boolean = false): String {
+        if (hideBalances) return "$currency••••"
+        return if (compact) formatCompactMoney(amount, currency) else formatMoney(amount, currency)
+    }
+
+    fun timeOfDayGreeting(): String {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return when (hour) {
+            in 5..11 -> "Good morning."
+            in 12..16 -> "Good afternoon."
+            else -> "Good evening."
+        }
+    }
+
+    fun monthNameOnly(year: Int, monthZeroBased: Int): String {
+        val c = Calendar.getInstance()
+        c.set(year, monthZeroBased, 1)
+        return String.format(Locale.getDefault(), "%tB", c)
+    }
+
+    fun prevYearMonth(year: Int, monthZeroBased: Int): Pair<Int, Int> =
+        if (monthZeroBased == 0) (year - 1) to 11 else year to (monthZeroBased - 1)
+
+    fun pctChange(current: Double, previous: Double): Double? {
+        if (previous <= 0.0) return null
+        return ((current - previous) / previous) * 100.0
+    }
+
+    fun currencyCode(symbol: String): String = when (symbol) {
+        "₹" -> "INR"
+        "$" -> "USD"
+        "€" -> "EUR"
+        "£" -> "GBP"
+        else -> symbol
+    }
+
     /** Safe recursive-descent math expression evaluator supporting +, -, *, /, parentheses. */
     fun evalMathExpression(raw: String): Double? {
         val s = raw
@@ -128,6 +175,27 @@ object MoneyUtils {
     fun todayYmd(): String {
         val c = Calendar.getInstance()
         return formatYmd(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+    }
+
+    fun yesterdayYmd(): String {
+        val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -1) }
+        return formatYmd(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+    }
+
+    fun loanMonthsRemaining(outstanding: Double, emi: Double, annualRatePct: Double): Int? {
+        if (outstanding <= 0 || emi <= 0) return null
+        val r = annualRatePct / 1200.0
+        if (r <= 0.0) return ceil(outstanding / emi).toInt()
+        val monthlyInterest = outstanding * r
+        if (emi <= monthlyInterest) return null
+        var rem = outstanding
+        var months = 0
+        while (rem > 0.01 && months < 600) {
+            val interest = rem * r
+            rem -= (emi - interest)
+            months++
+        }
+        return months
     }
 
     fun currentYearMonth(): Pair<Int, Int> {

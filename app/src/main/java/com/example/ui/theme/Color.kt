@@ -27,6 +27,27 @@ data class AppPaletteSpec(
 
 val AppPalettes: List<AppPaletteSpec> = listOf(
     AppPaletteSpec(
+        key = "espresso",
+        displayName = "Espresso Copper",
+        lightAccent = Color(0xFF83452A),
+        darkAccent = Color(0xFFE8A07C),
+        heroPrimary = Color(0xFF7B3E23),
+        heroSecondary = Color(0xFF9E5636),
+        heroDeep = Color(0xFF5D2D18),
+        lightBg = Color(0xFFFDF2EC),
+        lightCard = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFF4E6DE),
+        lightLine = Color(0xFFEAD9CF),
+        lightText = Color(0xFF231814),
+        lightMuted = Color(0xFF75635B),
+        darkBg = Color(0xFF1A1412),
+        darkCard = Color(0xFF28201C),
+        darkSurfaceVariant = Color(0xFF362B26),
+        darkLine = Color(0xFF443730),
+        darkText = Color(0xFFF4E8DF),
+        darkMuted = Color(0xFFB5A49B)
+    ),
+    AppPaletteSpec(
         key = "emerald",
         displayName = "Emerald Teal",
         lightAccent = Color(0xFF0F766E),
@@ -130,8 +151,11 @@ fun parseHexColor(hex: String, fallback: Color = Color(0xFF64748B)): Color {
     }
 }
 
-val IncomeGreen = Color(0xFF16A34A)
+val IncomeGreen = Color(0xFF22C55E)
+val IncomeGreenDeep = Color(0xFF15803D)
 val WarningAmber = Color(0xFFF59E0B)
+val KeptGold = Color(0xFFB59F3B)
 val TransferBlue = Color(0xFF3B82F6)
 val DangerRedLight = Color(0xFFDC2626)
 val DangerRedDark = Color(0xFFF87171)
+val OutRedBadge = Color(0xFFB91C1C)

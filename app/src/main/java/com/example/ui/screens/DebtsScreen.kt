@@ -1,43 +1,70 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
 import com.example.data.IouEntity
 import com.example.data.LoanEntity
+import com.example.data.TransactionEntity
 import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 sealed class DebtSheetState {
     data object ChooseType : DebtSheetState()
+    data class EditAccount(val account: com.example.data.AccountEntity?) : DebtSheetState()
     data class EditLoan(val loan: LoanEntity?) : DebtSheetState()
     data class EditCard(val card: CreditCardEntity?) : DebtSheetState()
     data class PayEmi(val loan: LoanEntity) : DebtSheetState()
     data class PayCard(val card: CreditCardEntity) : DebtSheetState()
+    data class AddCardOutstanding(val card: CreditCardEntity) : DebtSheetState()
+    data class CardDetail(val cardId: Long) : DebtSheetState()
     data object AddIou : DebtSheetState()
     data class SettleIou(val iou: IouEntity) : DebtSheetState()
 }
+
+private val CARD_GRADIENTS = listOf(
+    listOf(Color(0xFF0F2027), Color(0xFF203A43), Color(0xFF2C5364)),
+    listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF4338CA)),
+    listOf(Color(0xFF1F1C2C), Color(0xFF3A2D46), Color(0xFF594157)),
+    listOf(Color(0xFF064E3B), Color(0xFF0F766E), Color(0xFF115E59))
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,12 +75,17 @@ fun DebtsScreen(
     activeSheet: DebtSheetState?,
     onOpenSheet: (DebtSheetState) -> Unit,
     onDismissSheet: () -> Unit,
+    onSpendOnCard: (CreditCardEntity) -> Unit,
+    onEditTransaction: (TransactionEntity) -> Unit,
+    onDeleteTransaction: (TransactionEntity) -> Unit,
+    onSaveAccount: (Long?, String, Double) -> Unit,
     onSaveLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (Long) -> Unit,
     onPayEmi: (LoanEntity, Double, Double, String) -> Unit,
     onSaveCard: (CreditCardEntity) -> Unit,
     onDeleteCard: (Long) -> Unit,
-    onPayCard: (CreditCardEntity, Double, Boolean) -> Unit,
+    onPayCard: (CreditCardEntity, Double, Boolean, String) -> Unit,
+    onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
     onDeleteIou: (IouEntity) -> Unit,
@@ -71,6 +103,7 @@ fun DebtsScreen(
 
     val totalLoans = uiState.loans.sumOf { it.outstanding }
     val totalCards = uiState.cards.sumOf { it.outstanding }
+    val totalCardLimit = uiState.cards.sumOf { it.creditLimit }
     val monthlyEmi = uiState.loans.filter { it.outstanding > 0 }.sumOf { it.emi }
     val unsettledIous = uiState.ious.filter { !it.isSettled }
     val toReceive = unsettledIous.filter { it.isLent }.sumOf { it.amount }
@@ -88,49 +121,195 @@ fun DebtsScreen(
             }
         }
 
+        // Bank & Cash Wallets Section
+        item(key = "wallets_overview") {
+            val totalLiquid = uiState.accounts.sumOf { it.balance }
+            MoneyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Bank & cash balances", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                        Text(
+                            text = MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    TextButton(
+                        onClick = { onOpenSheet(DebtSheetState.EditAccount(null)) },
+                        modifier = Modifier.testTag("accounts_add_wallet_btn")
+                    ) {
+                        Text("+ Account", fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                uiState.accounts.forEachIndexed { idx, acc ->
+                    if (idx > 0) HorizontalDivider(color = mc.dividerLine, modifier = Modifier.padding(vertical = 6.dp))
+                    val isCash = acc.name.contains("cash", ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenSheet(DebtSheetState.EditAccount(acc)) }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(mc.surfacePill),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isCash) Icons.Rounded.Payments else Icons.Rounded.AccountBalance,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(acc.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            text = MoneyUtils.displayMoney(acc.balance, uiState.currency, uiState.hideBalances),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         // Total Owed Summary
         item(key = "summary") {
             MoneyCard {
                 Text("Total owed", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = MoneyUtils.formatMoney(totalLoans + totalCards, uiState.currency),
+                    text = MoneyUtils.displayMoney(totalLoans + totalCards, uiState.currency, uiState.hideBalances),
                     style = MaterialTheme.typography.displaySmall,
                     modifier = Modifier.testTag("total_owed_amount")
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        "Loans ${MoneyUtils.formatMoney(totalLoans, uiState.currency)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                    Text(
-                        "Cards ${MoneyUtils.formatMoney(totalCards, uiState.currency)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Loans", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            Text(MoneyUtils.formatMoney(totalLoans, uiState.currency), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("EMI ${MoneyUtils.formatMoney(monthlyEmi, uiState.currency)}/mo", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Credit Cards", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            Text(MoneyUtils.formatMoney(totalCards, uiState.currency), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            val utilText = if (totalCardLimit > 0) "${(totalCards / totalCardLimit * 100).roundToInt()}% of limit" else "${uiState.cards.size} card(s)"
+                            Text(utilText, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+            }
+        }
+
+        // Credit Cards Section (Promoted with sleek visual bank card design!)
+        item(key = "cards_hdr") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    "EMIs due each month: ${MoneyUtils.formatMoney(monthlyEmi, uiState.currency)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = mc.mutedText
+                    text = "Credit cards",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = mc.mutedText,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+                TextButton(
+                    onClick = { onOpenSheet(DebtSheetState.EditCard(null)) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("debts_add_card_inline")
+                ) {
+                    Text("+ Add card", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (uiState.cards.isEmpty()) {
+            item(key = "cards_empty") {
+                EmptyStateBox(
+                    icon = Icons.Rounded.CreditCard,
+                    title = "No credit cards yet.",
+                    subtitle = "Add a card to log card spends, track outstanding, utilisation, and bill due dates."
+                )
+            }
+        } else {
+            itemsIndexed(uiState.cards, key = { _, c -> "card_${c.id}" }) { idx, card ->
+                VisualCreditCardItem(
+                    card = card,
+                    currency = uiState.currency,
+                    txCount = uiState.transactionsForCard(card.id).size,
+                    gradientColors = CARD_GRADIENTS[idx % CARD_GRADIENTS.size],
+                    isArmedDelete = armedDeleteId == card.id,
+                    onCardTap = { onOpenSheet(DebtSheetState.CardDetail(card.id)) },
+                    onSpend = { onSpendOnCard(card) },
+                    onAddOutstanding = { onOpenSheet(DebtSheetState.AddCardOutstanding(card)) },
+                    onPayBill = { onOpenSheet(DebtSheetState.PayCard(card)) },
+                    onEdit = { onOpenSheet(DebtSheetState.EditCard(card)) },
+                    onDelete = {
+                        if (armedDeleteId == card.id) {
+                            armedDeleteId = null
+                            onDeleteCard(card.id)
+                        } else armedDeleteId = card.id
+                    }
                 )
             }
         }
 
         // Loans Header & List
-        item(key = "loans_hdr") { SectionHeading("Loans") }
+        item(key = "loans_hdr") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Loans",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = mc.mutedText,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+                TextButton(
+                    onClick = { onOpenSheet(DebtSheetState.EditLoan(null)) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("+ Add loan", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         if (uiState.loans.isEmpty()) {
             item(key = "loans_empty") {
                 EmptyStateBox(
                     icon = Icons.Rounded.AccountBalance,
                     title = "No loans added.",
-                    subtitle = "Tap + Add to track an EMI or loan."
+                    subtitle = "Track EMIs, interest rates, and remaining payoff months."
                 )
             }
         } else {
@@ -139,14 +318,25 @@ fun DebtsScreen(
                     ((1.0 - loan.outstanding / loan.originalAmount).coerceIn(0.0, 1.0)).toFloat()
                 } else null
                 val due = MoneyUtils.dueInfo(loan.dueDay)
+                val monthsLeft = MoneyUtils.loanMonthsRemaining(loan.outstanding, loan.emi, loan.interestRate)
                 val isArmed = armedDeleteId == loan.id
 
                 MoneyCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(loan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(loan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (monthsLeft != null && loan.outstanding > 0) {
+                                Text(
+                                    "~$monthsLeft months left",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Text(MoneyUtils.formatMoney(loan.outstanding, uiState.currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     if (repaidRatio != null) {
@@ -187,87 +377,6 @@ fun DebtsScreen(
                                 armedDeleteId = null
                                 onDeleteLoan(loan.id)
                             } else armedDeleteId = loan.id
-                        }) {
-                            Text(
-                                text = if (isArmed) "Sure?" else "Delete",
-                                color = if (isArmed) mc.danger else mc.mutedText
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Credit Cards Header & List
-        item(key = "cards_hdr") { SectionHeading("Credit cards") }
-        if (uiState.cards.isEmpty()) {
-            item(key = "cards_empty") {
-                EmptyStateBox(
-                    icon = Icons.Rounded.CreditCard,
-                    title = "No cards added.",
-                    subtitle = "Tap + Add to monitor limit and bill due date."
-                )
-            }
-        } else {
-            items(uiState.cards, key = { "card_${it.id}" }) { card ->
-                val util = if (card.creditLimit > 0) (card.outstanding / card.creditLimit).toFloat() else null
-                val due = MoneyUtils.dueInfo(card.dueDay)
-                val isArmed = armedDeleteId == card.id
-
-                MoneyCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = card.name + if (card.last4.isNotBlank()) " ••${card.last4}" else "",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = MoneyUtils.formatMoney(card.outstanding, uiState.currency),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (util != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        AnimatedProgressBar(
-                            fraction = util.coerceAtMost(1f),
-                            color = if (util > 0.7f) mc.danger else MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${(util * 100).roundToInt()}% of ${MoneyUtils.formatMoney(card.creditLimit, uiState.currency)} limit used · " +
-                                "${MoneyUtils.formatMoney(max(0.0, card.creditLimit - card.outstanding), uiState.currency)} available",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = mc.mutedText
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (card.outstanding > 0) due.label else "No bill pending",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (card.outstanding > 0 && due.daysUntil <= 3) mc.danger else mc.mutedText
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TextButton(onClick = { onOpenSheet(DebtSheetState.PayCard(card)) }) {
-                            Text("Pay bill")
-                        }
-                        TextButton(onClick = { onOpenSheet(DebtSheetState.EditCard(card)) }) {
-                            Text("Edit")
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            if (isArmed) {
-                                armedDeleteId = null
-                                onDeleteCard(card.id)
-                            } else armedDeleteId = card.id
                         }) {
                             Text(
                                 text = if (isArmed) "Sure?" else "Delete",
@@ -350,13 +459,294 @@ fun DebtsScreen(
                 sheet = activeSheet,
                 uiState = uiState,
                 onSelectType = onOpenSheet,
+                onSpendOnCard = { card ->
+                    onDismissSheet()
+                    onSpendOnCard(card)
+                },
+                onEditTransaction = { tx ->
+                    onDismissSheet()
+                    onEditTransaction(tx)
+                },
+                onDeleteTransaction = onDeleteTransaction,
+                onSaveAccount = { id, name, bal -> onSaveAccount(id, name, bal); onDismissSheet() },
                 onSaveLoan = { onSaveLoan(it); onDismissSheet() },
                 onPayEmi = { loan, emi, extra, dt -> onPayEmi(loan, emi, extra, dt); onDismissSheet() },
                 onSaveCard = { onSaveCard(it); onDismissSheet() },
-                onPayCard = { card, amt, log -> onPayCard(card, amt, log); onDismissSheet() },
+                onPayCard = { card, amt, log, fromAcc -> onPayCard(card, amt, log, fromAcc); onDismissSheet() },
+                onAddCardOutstanding = { card, amt, note, cat, dt, recTx ->
+                    onAddCardOutstanding(card, amt, note, cat, dt, recTx)
+                    onDismissSheet()
+                },
                 onAddIou = { who, amt, lent, note, dt, acc -> onAddIou(who, amt, lent, note, dt, acc); onDismissSheet() },
                 onSettleIou = { iou, acc -> onSettleIou(iou, acc); onDismissSheet() },
                 onDismiss = onDismissSheet
+            )
+        }
+    }
+}
+
+@Composable
+private fun VisualCreditCardItem(
+    card: CreditCardEntity,
+    currency: String,
+    txCount: Int,
+    gradientColors: List<Color>,
+    isArmedDelete: Boolean,
+    onCardTap: () -> Unit,
+    onSpend: () -> Unit,
+    onAddOutstanding: () -> Unit,
+    onPayBill: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    val util = if (card.creditLimit > 0) (card.outstanding / card.creditLimit).toFloat() else null
+    val due = MoneyUtils.dueInfo(card.dueDay)
+    val utilColor = when {
+        util == null -> Color(0xFF2DD4BF)
+        util > 0.7f -> Color(0xFFF87171)
+        util > 0.35f -> Color(0xFFFBBF24)
+        else -> Color(0xFF34D399)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = mc.cardBackground,
+        shadowElevation = if (mc.isDark) 6.dp else 4.dp
+    ) {
+        Column {
+            // Bank-card metallic upper visual
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Brush.linearGradient(gradientColors))
+                    .clickable(onClick = onCardTap)
+                    .drawBehind {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.08f),
+                            radius = size.width * 0.36f,
+                            center = Offset(size.width * 0.92f, size.height * 0.12f),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.05f),
+                            radius = size.width * 0.22f,
+                            center = Offset(size.width * 0.86f, size.height * 0.85f),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                    .padding(18.dp)
+                    .testTag("credit_card_visual_${card.id}")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // EMV Metallic Chip
+                        Box(
+                            modifier = Modifier
+                                .size(width = 34.dp, height = 24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFFFDE68A), Color(0xFFD97706)))
+                                )
+                        )
+                        Column {
+                            Text(
+                                text = card.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (card.last4.isNotBlank()) "•••• •••• •••• ${card.last4}" else "CREDIT CARD",
+                                fontFamily = JetBrainsMono,
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                        }
+                    }
+
+                    // Due Date Badge
+                    Surface(
+                        shape = CircleShape,
+                        color = if (card.outstanding > 0 && due.daysUntil <= 3) Color(0xFFEF4444) else Color.White.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (card.outstanding > 0) due.label.substringBefore(" ·") else "Paid",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column {
+                        Text(
+                            text = "OUTSTANDING BALANCE",
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp,
+                            color = Color.White.copy(alpha = 0.65f)
+                        )
+                        Text(
+                            text = MoneyUtils.formatMoney(card.outstanding, currency),
+                            fontFamily = JetBrainsMono,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                    if (card.creditLimit > 0) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "AVAILABLE",
+                                fontSize = 10.sp,
+                                letterSpacing = 0.8.sp,
+                                color = Color.White.copy(alpha = 0.65f)
+                            )
+                            Text(
+                                text = MoneyUtils.formatMoney(max(0.0, card.creditLimit - card.outstanding), currency),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFA7F3D0)
+                            )
+                        }
+                    }
+                }
+
+                if (util != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    AnimatedProgressBar(
+                        fraction = util.coerceAtMost(1f),
+                        color = utilColor,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        height = 7.dp
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${(util * 100).roundToInt()}% of ${MoneyUtils.formatMoney(card.creditLimit, currency)} used",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                        Text(
+                            text = "$txCount txns · Tap for history →",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+            }
+
+            // 4 Quick Action Buttons Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CardMiniActionButton(
+                    icon = Icons.Rounded.ShoppingBag,
+                    label = "Spend",
+                    accent = MaterialTheme.colorScheme.primary,
+                    onClick = onSpend,
+                    modifier = Modifier.weight(1f).testTag("card_spend_${card.id}")
+                )
+                CardMiniActionButton(
+                    icon = Icons.Rounded.AddCircleOutline,
+                    label = "+ Due",
+                    accent = Color(0xFFF59E0B),
+                    onClick = onAddOutstanding,
+                    modifier = Modifier.weight(1f).testTag("card_add_due_${card.id}")
+                )
+                CardMiniActionButton(
+                    icon = Icons.Rounded.CheckCircleOutline,
+                    label = "Pay Bill",
+                    accent = mc.income,
+                    onClick = onPayBill,
+                    modifier = Modifier.weight(1f).testTag("card_pay_${card.id}")
+                )
+                CardMiniActionButton(
+                    icon = Icons.Rounded.History,
+                    label = "Txns",
+                    accent = mc.transfer,
+                    onClick = onCardTap,
+                    modifier = Modifier.weight(1f).testTag("card_txns_${card.id}")
+                )
+            }
+
+            // Edit / Delete subtle footer
+            HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onEdit) {
+                    Text("Edit card", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(onClick = onDelete) {
+                    Text(
+                        text = if (isArmedDelete) "Tap again to delete" else "Delete",
+                        color = if (isArmedDelete) mc.danger else mc.mutedText,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardMiniActionButton(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.12f)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1
             )
         }
     }
@@ -367,10 +757,15 @@ private fun DebtBottomSheetHost(
     sheet: DebtSheetState,
     uiState: ExpenseUiState,
     onSelectType: (DebtSheetState) -> Unit,
+    onSpendOnCard: (CreditCardEntity) -> Unit,
+    onEditTransaction: (TransactionEntity) -> Unit,
+    onDeleteTransaction: (TransactionEntity) -> Unit,
+    onSaveAccount: (Long?, String, Double) -> Unit,
     onSaveLoan: (LoanEntity) -> Unit,
     onPayEmi: (LoanEntity, Double, Double, String) -> Unit,
     onSaveCard: (CreditCardEntity) -> Unit,
-    onPayCard: (CreditCardEntity, Double, Boolean) -> Unit,
+    onPayCard: (CreditCardEntity, Double, Boolean, String) -> Unit,
+    onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
     onDismiss: () -> Unit
@@ -386,24 +781,237 @@ private fun DebtBottomSheetHost(
     ) {
         when (sheet) {
             is DebtSheetState.ChooseType -> {
-                Text("Add", style = MaterialTheme.typography.headlineSmall)
+                Text("Add Account, Card or Loan", style = MaterialTheme.typography.headlineSmall)
                 PrimaryActionButton(
-                    text = "Add a loan",
-                    onClick = { onSelectType(DebtSheetState.EditLoan(null)) },
-                    modifier = Modifier.testTag("choose_add_loan")
+                    text = "Add a credit card",
+                    onClick = { onSelectType(DebtSheetState.EditCard(null)) },
+                    modifier = Modifier.testTag("choose_add_card")
                 )
                 OutlinedButton(
-                    onClick = { onSelectType(DebtSheetState.EditCard(null)) },
+                    onClick = { onSelectType(DebtSheetState.EditAccount(null)) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp)
-                        .testTag("choose_add_card")
+                        .testTag("choose_add_account")
                 ) {
-                    Text("Add a credit card", fontWeight = FontWeight.SemiBold)
+                    Text("Add a bank / cash account", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { onSelectType(DebtSheetState.EditLoan(null)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("choose_add_loan")
+                ) {
+                    Text("Add a loan", fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
                 }
+            }
+            is DebtSheetState.EditAccount -> {
+                var name by remember(sheet.account) { mutableStateOf(sheet.account?.name ?: "") }
+                var bal by remember(sheet.account) { mutableStateOf(sheet.account?.balance?.toString() ?: "0") }
+                var err by remember { mutableStateOf("") }
+                Text(
+                    text = if (sheet.account == null) "New account" else "Edit account",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                MoneyTextField(name, { name = it }, "Account name", placeholder = "Main Bank, Savings, Cash")
+                MoneyTextField(bal, { bal = it }, "Current balance", keyboardType = KeyboardType.Decimal)
+                if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                PrimaryActionButton("Save", onClick = {
+                    val b = bal.toDoubleOrNull()
+                    if (name.isBlank() || b == null) err = "Enter an account name and valid balance."
+                    else onSaveAccount(sheet.account?.id, name.trim(), b)
+                })
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text("Cancel", color = mc.mutedText)
+                }
+            }
+            is DebtSheetState.CardDetail -> {
+                val card = uiState.cards.firstOrNull { it.id == sheet.cardId }
+                if (card == null) {
+                    Text("Card not found", color = mc.mutedText)
+                } else {
+                    val cardTxs = uiState.transactionsForCard(card.id)
+                    val curMonthKey = MoneyUtils.yearMonthKey(uiState.viewYear, uiState.viewMonth)
+                    val monthCardSpend = cardTxs.filter { it.paymentMode == "c:${card.id}" && it.date.startsWith(curMonthKey) }
+                        .sumOf { it.amount }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = card.name + if (card.last4.isNotBlank()) " ••${card.last4}" else "",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Due ${MoneyUtils.formatMoney(card.outstanding, uiState.currency)} · This month ${MoneyUtils.formatMoney(monthCardSpend, uiState.currency)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { onSpendOnCard(card) },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("+ Spend") }
+                        OutlinedButton(
+                            onClick = { onSelectType(DebtSheetState.AddCardOutstanding(card)) },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("+ Due") }
+                        OutlinedButton(
+                            onClick = { onSelectType(DebtSheetState.PayCard(card)) },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Pay") }
+                    }
+
+                    HorizontalDivider(color = mc.dividerLine)
+                    Text(
+                        text = "Card transactions (${cardTxs.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = mc.mutedText
+                    )
+
+                    if (cardTxs.isEmpty()) {
+                        EmptyStateBox(
+                            icon = Icons.Rounded.ReceiptLong,
+                            title = "No transactions on this card yet.",
+                            subtitle = "Tap + Spend to log an expense directly to this card."
+                        )
+                    } else {
+                        cardTxs.forEach { tx ->
+                            val cat = uiState.categoryInfo(tx.category)
+                            val isPayment = tx.tags.contains("card-payment")
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onEditTransaction(tx) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.surfacePill
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(parseHexColor(cat.colorHex).copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(if (isPayment) "✅" else cat.emoji, fontSize = 18.sp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tx.note.ifBlank { tx.category },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${tx.date} · ${if (isPayment) "Bill payment" else tx.category}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                    Text(
+                                        text = (if (isPayment) "−" else "+") + MoneyUtils.formatMoney(tx.amount, uiState.currency),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPayment) mc.income else mc.danger
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteTransaction(tx) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Delete",
+                                            tint = mc.mutedText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("Close", color = mc.mutedText)
+                    }
+                }
+            }
+            is DebtSheetState.AddCardOutstanding -> {
+                val catNames = uiState.categories.map { it.name }
+                var amountText by remember { mutableStateOf("") }
+                var note by remember { mutableStateOf("") }
+                var recordAsTx by remember { mutableStateOf(true) }
+                var selectedCat by remember { mutableStateOf(catNames.firstOrNull() ?: "Shopping") }
+                var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
+                var err by remember { mutableStateOf("") }
+
+                Text("Add to ${sheet.card.name}", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Current outstanding: ${MoneyUtils.formatMoney(sheet.card.outstanding, uiState.currency)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+                MoneyTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it; err = "" },
+                    label = "Amount to add (math allowed)",
+                    placeholder = "e.g. 2450"
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(checked = recordAsTx, onCheckedChange = { recordAsTx = it })
+                    Column {
+                        Text("Record as an expense transaction", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Uncheck to only increase card outstanding (e.g. fees or previous due)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
+                if (recordAsTx) {
+                    MoneyTextField(note, { note = it }, "Merchant / Note", placeholder = "e.g. Amazon, Annual fee")
+                    MoneyDropdown(
+                        label = "Category",
+                        selectedLabel = selectedCat,
+                        options = catNames,
+                        onSelect = { selectedCat = catNames[it] }
+                    )
+                    QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
+                }
+                if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                PrimaryActionButton(
+                    text = if (recordAsTx) "Add Card Charge" else "Increase Outstanding",
+                    onClick = {
+                        val a = MoneyUtils.evalMathExpression(amountText)
+                        if (a == null || a <= 0) err = "Enter an amount greater than 0."
+                        else onAddCardOutstanding(sheet.card, a, note.trim(), selectedCat, date, recordAsTx)
+                    },
+                    modifier = Modifier.testTag("confirm_add_card_due")
+                )
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.EditLoan -> {
                 val o = sheet.loan
@@ -451,16 +1059,16 @@ private fun DebtBottomSheetHost(
                 var name by remember { mutableStateOf(o?.name ?: "") }
                 var last4 by remember { mutableStateOf(o?.last4 ?: "") }
                 var limit by remember { mutableStateOf(o?.creditLimit?.takeIf { it > 0 }?.toString() ?: "") }
-                var out by remember { mutableStateOf(o?.outstanding?.toString() ?: "") }
-                var day by remember { mutableStateOf(o?.dueDay?.toString() ?: "") }
+                var out by remember { mutableStateOf(o?.outstanding?.toString() ?: "0") }
+                var day by remember { mutableStateOf(o?.dueDay?.toString() ?: "15") }
                 var err by remember { mutableStateOf("") }
 
                 Text(if (o != null) "Edit credit card" else "Add credit card", style = MaterialTheme.typography.headlineSmall)
                 MoneyTextField(name, { name = it }, "Card name", placeholder = "HDFC Regalia")
                 MoneyTextField(last4, { last4 = it.filter(Char::isDigit).take(4) }, "Last 4 digits (optional)", placeholder = "1234", keyboardType = KeyboardType.Number)
-                MoneyTextField(limit, { limit = it }, "Credit limit", keyboardType = KeyboardType.Decimal)
-                MoneyTextField(out, { out = it }, "Outstanding amount", keyboardType = KeyboardType.Decimal)
-                MoneyTextField(day, { day = it }, "Bill due day of month (1–31)", keyboardType = KeyboardType.Number)
+                MoneyTextField(limit, { limit = it }, "Credit limit", placeholder = "100000", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(out, { out = it }, "Current outstanding amount", placeholder = "0", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(day, { day = it }, "Bill due day of month (1–31)", placeholder = "15", keyboardType = KeyboardType.Number)
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
                     val outVal = out.toDoubleOrNull()
@@ -491,7 +1099,7 @@ private fun DebtBottomSheetHost(
                 Text("Pay EMI: ${sheet.loan.name}", style = MaterialTheme.typography.headlineSmall)
                 MoneyTextField(emiAmt, { emiAmt = it }, "EMI amount", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(extraAmt, { extraAmt = it }, "Extra prepayment (optional)", keyboardType = KeyboardType.Decimal)
-                DatePickerField("Date", date, { date = it })
+                QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Confirm payment", onClick = {
                     val a = emiAmt.toDoubleOrNull()
@@ -502,13 +1110,23 @@ private fun DebtBottomSheetHost(
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.PayCard -> {
+                val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
                 var payAmt by remember { mutableStateOf(sheet.card.outstanding.toString()) }
-                var logLedger by remember { mutableStateOf(false) }
+                var paidFromKey by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull()?.key ?: "") }
+                var logLedger by remember { mutableStateOf(true) }
                 var err by remember { mutableStateOf("") }
 
                 Text("Pay ${sheet.card.name}", style = MaterialTheme.typography.headlineSmall)
                 Text("Outstanding ${MoneyUtils.formatMoney(sheet.card.outstanding, uiState.currency)}", color = mc.mutedText)
                 MoneyTextField(payAmt, { payAmt = it }, "Payment amount", keyboardType = KeyboardType.Decimal)
+                if (bankOptions.isNotEmpty()) {
+                    AccountSelectorButtons(
+                        label = "Pay from account",
+                        options = bankOptions,
+                        selectedKey = paidFromKey,
+                        onSelect = { paidFromKey = it }
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = logLedger, onCheckedChange = { logLedger = it })
                     Text("Also log this payment in the ledger as a Bills entry", style = MaterialTheme.typography.bodyMedium)
@@ -517,33 +1135,36 @@ private fun DebtBottomSheetHost(
                 PrimaryActionButton("Record payment", onClick = {
                     val a = payAmt.toDoubleOrNull()
                     if (a == null || a <= 0) err = "Enter an amount greater than 0."
-                    else onPayCard(sheet.card, a, logLedger)
+                    else onPayCard(sheet.card, a, logLedger, paidFromKey)
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.AddIou -> {
                 val options = uiState.accountOptions()
-                var typeIdx by remember { mutableIntStateOf(0) }
+                var isLent by remember { mutableStateOf(true) }
                 var person by remember { mutableStateOf("") }
                 var amount by remember { mutableStateOf("") }
                 var note by remember { mutableStateOf("") }
                 var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
-                var accIdx by remember { mutableIntStateOf(options.indexOfFirst { it.key == uiState.prefs.lastPaymentMode }.coerceAtLeast(0)) }
+                var accKey by remember(options) {
+                    mutableStateOf(
+                        if (options.any { it.key == uiState.prefs.lastPaymentMode }) uiState.prefs.lastPaymentMode
+                        else options.firstOrNull()?.key ?: ""
+                    )
+                }
                 var err by remember { mutableStateOf("") }
 
                 Text("New IOU", style = MaterialTheme.typography.headlineSmall)
-                MoneyDropdown(
-                    label = "Type",
-                    selectedLabel = if (typeIdx == 0) "Lent (they owe me)" else "Borrowed (I owe them)",
-                    options = listOf("Lent (they owe me)", "Borrowed (I owe them)"),
-                    onSelect = { typeIdx = it }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillChip("Lent (they owe me)", isLent, { isLent = true })
+                    PillChip("Borrowed (I owe)", !isLent, { isLent = false })
+                }
                 MoneyTextField(person, { person = it }, "Person", placeholder = "Alex")
                 MoneyTextField(amount, { amount = it }, "Amount (math allowed)")
                 MoneyTextField(note, { note = it }, "Note (optional)")
-                DatePickerField("Date", date, { date = it })
+                QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
                 if (options.isNotEmpty()) {
-                    MoneyDropdown("Account used", options[accIdx].label, options.map { it.label }, { accIdx = it })
+                    AccountSelectorButtons("Account used", options, accKey, { accKey = it })
                 }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Add", onClick = {
@@ -552,29 +1173,32 @@ private fun DebtBottomSheetHost(
                     else onAddIou(
                         person.trim(),
                         a,
-                        typeIdx == 0,
+                        isLent,
                         note.trim(),
                         date.ifBlank { MoneyUtils.todayYmd() },
-                        options.getOrNull(accIdx)?.key ?: ""
+                        accKey
                     )
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.SettleIou -> {
                 val options = uiState.accountOptions()
-                var accIdx by remember { mutableIntStateOf(options.indexOfFirst { it.key == sheet.iou.accountKey }.coerceAtLeast(0)) }
-                Text("Settle with ${sheet.iou.person}", style = MaterialTheme.typography.headlineSmall)
-                if (options.isNotEmpty()) {
-                    MoneyDropdown(
-                        label = if (sheet.iou.isLent) "Received into" else "Paid from",
-                        selectedLabel = options[accIdx].label,
-                        options = options.map { it.label },
-                        onSelect = { accIdx = it }
+                var accKey by remember(options) {
+                    mutableStateOf(
+                        if (options.any { it.key == sheet.iou.accountKey }) sheet.iou.accountKey
+                        else options.firstOrNull()?.key ?: ""
                     )
                 }
-                PrimaryActionButton("Settle", onClick = {
-                    onSettleIou(sheet.iou, options.getOrNull(accIdx)?.key ?: "")
-                })
+                Text("Settle with ${sheet.iou.person}", style = MaterialTheme.typography.headlineSmall)
+                if (options.isNotEmpty()) {
+                    AccountSelectorButtons(
+                        label = if (sheet.iou.isLent) "Received into" else "Paid from",
+                        options = options,
+                        selectedKey = accKey,
+                        onSelect = { accKey = it }
+                    )
+                }
+                PrimaryActionButton("Settle", onClick = { onSettleIou(sheet.iou, accKey) })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
         }
