@@ -3,9 +3,16 @@ package com.example.ui.components
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -21,8 +28,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -172,6 +181,16 @@ fun FilledCategoryBreakdownSection(
                 )
             }
         } else {
+            val barTransition = rememberInfiniteTransition(label = "cat_bar_sheen")
+            val barSheen by barTransition.animateFloat(
+                initialValue = -0.4f,
+                targetValue = 1.4f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "cat_sheen_pos"
+            )
             sortedItems.forEachIndexed { idx, item ->
                 val shape = when {
                     sortedItems.size == 1 -> RoundedCornerShape(22.dp)
@@ -193,6 +212,7 @@ fun FilledCategoryBreakdownSection(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateContentSize()
                         .clip(shape)
                         .clickable {
                             onCategoryClick(item.name)
@@ -207,12 +227,26 @@ fun FilledCategoryBreakdownSection(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            // Proportional horizontal background fill
+                            // Proportional horizontal background fill with animated charging-like light sheen
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .fillMaxWidth(animatedFill)
-                                    .background(fillTint)
+                                    .drawBehind {
+                                        drawRect(color = fillTint)
+                                        val sx = size.width * ((barSheen + idx * 0.18f) % 1.8f - 0.4f)
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    item.color.copy(alpha = if (mc.isDark) 0.24f else 0.18f),
+                                                    Color.Transparent
+                                                ),
+                                                startX = sx - size.width * 0.28f,
+                                                endX = sx + size.width * 0.28f
+                                            )
+                                        )
+                                    }
                             )
 
                             Row(
@@ -597,14 +631,29 @@ fun AccountsTreemapCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Proportional Bento Treemap
+            // Proportional Bento Treemap with animated liquid sheen & spring proportions
             if (treemapItems.isNotEmpty()) {
                 val primary = treemapItems.first()
                 val rest = treemapItems.drop(1)
                 val sumWeight = treemapItems.sumOf { max(1.0, abs(it.amount)) }
-                val primaryWeight = if (rest.isEmpty()) 1f else {
+                val targetPrimaryWeight = if (rest.isEmpty()) 1f else {
                     (max(1.0, abs(primary.amount)) / sumWeight).toFloat().coerceIn(0.45f, 0.78f)
                 }
+                val primaryWeight by animateFloatAsState(
+                    targetValue = targetPrimaryWeight,
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessLow),
+                    label = "treemap_primary_weight"
+                )
+                val treemapShimmerTransition = rememberInfiniteTransition(label = "treemap_sheen")
+                val treemapSheen by treemapShimmerTransition.animateFloat(
+                    initialValue = -0.35f,
+                    targetValue = 1.35f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "treemap_sheen_pos"
+                )
 
                 Row(
                     modifier = Modifier
@@ -612,13 +661,27 @@ fun AccountsTreemapCard(
                         .height(92.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // Main primary account block
+                    // Main primary account block with animated sheen
                     Box(
                         modifier = Modifier
                             .weight(primaryWeight)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(primary.color)
+                            .drawBehind {
+                                drawRect(color = primary.color)
+                                val sx = size.width * treemapSheen
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            Color.White.copy(alpha = 0.16f),
+                                            Color.Transparent
+                                        ),
+                                        start = Offset(sx - size.width * 0.25f, 0f),
+                                        end = Offset(sx + size.width * 0.25f, size.height)
+                                    )
+                                )
+                            }
                             .padding(12.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {

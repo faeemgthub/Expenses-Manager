@@ -10,4 +10,6 @@
     <string name="spent_this_month">Spent this month</string>
     <string name="privacy_notice">Data stays on this device. No ads, no tracking.</string>
     <string name="pdf_footer">Generated offline by Expense Manager · 100% Private Local Data</string>
+    <string name="widget_today_spend_label">Today\'s Spending</string>
+    <string name="widget_today_spend_desc">Shows today\'s spending and lets you add expenses or income in one tap.</string>
 </resources>

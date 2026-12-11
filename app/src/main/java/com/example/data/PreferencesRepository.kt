@@ -32,7 +32,10 @@ data class AppPreferences(
     val driveSyncUri: String = "",
     val driveSyncFileName: String = "",
     val autoDriveSync: Boolean = true,
-    val lastDriveSyncAt: Long = 0L
+    val lastDriveSyncAt: Long = 0L,
+    val autoSmsDetect: Boolean = true,
+    val autoNotifDetect: Boolean = true,
+    val autoDetectedCount: Int = 0
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -52,6 +55,9 @@ class PreferencesRepository(private val context: Context) {
         val DRIVE_SYNC_FILE_NAME = stringPreferencesKey("drive_sync_file_name")
         val AUTO_DRIVE_SYNC = booleanPreferencesKey("auto_drive_sync")
         val LAST_DRIVE_SYNC_AT = longPreferencesKey("last_drive_sync_at")
+        val AUTO_SMS_DETECT = booleanPreferencesKey("auto_sms_detect")
+        val AUTO_NOTIF_DETECT = booleanPreferencesKey("auto_notif_detect")
+        val AUTO_DETECTED_COUNT = intPreferencesKey("auto_detected_count")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -71,7 +77,10 @@ class PreferencesRepository(private val context: Context) {
             driveSyncUri = prefs[Keys.DRIVE_SYNC_URI] ?: "",
             driveSyncFileName = prefs[Keys.DRIVE_SYNC_FILE_NAME] ?: "",
             autoDriveSync = prefs[Keys.AUTO_DRIVE_SYNC] ?: true,
-            lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L
+            lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L,
+            autoSmsDetect = prefs[Keys.AUTO_SMS_DETECT] ?: true,
+            autoNotifDetect = prefs[Keys.AUTO_NOTIF_DETECT] ?: true,
+            autoDetectedCount = prefs[Keys.AUTO_DETECTED_COUNT] ?: 0
         )
     }
 
@@ -127,6 +136,21 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit {
             it[Keys.LAST_DRIVE_SYNC_AT] = now
             it[Keys.LAST_BACKUP_AT] = now
+        }
+    }
+
+    suspend fun setAutoSmsDetect(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_SMS_DETECT] = enabled }
+    }
+
+    suspend fun setAutoNotifDetect(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_NOTIF_DETECT] = enabled }
+    }
+
+    suspend fun incrementAutoDetectedCount(by: Int = 1) {
+        context.settingsDataStore.edit {
+            val cur = it[Keys.AUTO_DETECTED_COUNT] ?: 0
+            it[Keys.AUTO_DETECTED_COUNT] = cur + by
         }
     }
 

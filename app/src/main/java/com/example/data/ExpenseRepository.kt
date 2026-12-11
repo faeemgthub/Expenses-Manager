@@ -365,13 +365,23 @@ class ExpenseRepository(
     }
 
     suspend fun addRecurring(name: String, amount: Double, category: String, dayOfMonth: Int) = withContext(Dispatchers.IO) {
+        saveRecurring(null, name, amount, category, dayOfMonth)
+    }
+
+    suspend fun saveRecurring(
+        existing: RecurringEntity?,
+        name: String,
+        amount: Double,
+        category: String,
+        dayOfMonth: Int
+    ) = withContext(Dispatchers.IO) {
         val now = Calendar.getInstance()
-        val lastYm = if (dayOfMonth <= now.get(Calendar.DAY_OF_MONTH)) {
+        val lastYm = existing?.lastPostedYearMonth ?: if (dayOfMonth <= now.get(Calendar.DAY_OF_MONTH)) {
             now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH)
         } else null
         dao.upsertRecurring(
             RecurringEntity(
-                id = System.currentTimeMillis(),
+                id = existing?.id ?: System.currentTimeMillis(),
                 name = name,
                 amount = amount,
                 category = category,
@@ -395,6 +405,9 @@ class ExpenseRepository(
     suspend fun clearDriveSyncFile() = prefs.clearDriveSyncFile()
     suspend fun setAutoDriveSync(enabled: Boolean) = prefs.setAutoDriveSync(enabled)
     suspend fun markDriveSyncNow() = prefs.markDriveSyncNow()
+    suspend fun setAutoSmsDetect(enabled: Boolean) = prefs.setAutoSmsDetect(enabled)
+    suspend fun setAutoNotifDetect(enabled: Boolean) = prefs.setAutoNotifDetect(enabled)
+    suspend fun incrementAutoDetectedCount(by: Int = 1) = prefs.incrementAutoDetectedCount(by)
     suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
     suspend fun markBackupNow() = prefs.markBackupNow()
 

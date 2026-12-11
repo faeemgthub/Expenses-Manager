@@ -30,7 +30,9 @@ import com.example.BuildConfig
 import com.example.data.AccountEntity
 import com.example.data.CategoryEntity
 import com.example.data.TransferEntity
+import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.MoneyUtils
+import com.example.domain.TransactionNotificationListener
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -88,6 +90,15 @@ fun MoreScreen(
     onSaveGitHubRepo: (String, (String) -> Unit, () -> Unit) -> Unit,
     onOpenUpdateSheet: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    resumeCounter: Int,
+    onSetAutoSmsDetect: (Boolean) -> Unit,
+    onRequestSmsPermission: () -> Unit,
+    onScanRecentSms: () -> Unit,
+    onSetAutoNotifDetect: (Boolean) -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
+    onOpenAppBatteryDetails: () -> Unit,
+    onAddHomeWidget: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -96,10 +107,22 @@ fun MoreScreen(
     var reportYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var reportMonth by remember(uiState.viewMonth) { mutableIntStateOf(uiState.viewMonth) }
 
-    val notificationsGranted = remember(uiState.updateStatusMsg, uiState.isCheckingUpdate) {
+    val notificationsGranted = remember(resumeCounter, uiState.updateStatusMsg, uiState.isCheckingUpdate) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
+    }
+    val smsReceiveGranted = remember(resumeCounter) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+    }
+    val smsReadGranted = remember(resumeCounter) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+    }
+    val notifListenerEnabled = remember(resumeCounter) {
+        TransactionNotificationListener.isEnabled(context)
+    }
+    val batteryUnrestricted = remember(resumeCounter) {
+        BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
     }
 
     val backupBannerText = remember(uiState.transactions.size, uiState.prefs.lastBackupAt, uiState.prefs.lastDriveSyncAt) {
@@ -128,6 +151,272 @@ fun MoreScreen(
         if (backupBannerText != null) {
             item(key = "backup_banner") {
                 AlertBanner(AlertBannerItem(backupBannerText, isUrgent = false))
+            }
+        }
+
+        // Auto-Detection, Background Processing & Battery Reliability
+        item(key = "auto_hdr") { SectionHeading("Auto-detect & background reliability") }
+        item(key = "auto_card") {
+            val bgActive = (smsReceiveGranted && uiState.prefs.autoSmsDetect) ||
+                (notifListenerEnabled && uiState.prefs.autoNotifDetect)
+            MoneyCard {
+                // Header status strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background((if (bgActive) mc.income else MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Auto transaction detection",
+                            tint = if (bgActive) mc.income else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (bgActive) "Background auto-logging active" else "Auto-detect transactions",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Processes bank SMS & UPI notifications silently without opening the app · ${uiState.prefs.autoDetectedCount} auto-logged",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 1. Auto SMS Detection
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto SMS detection",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (smsReceiveGranted) "SMS permission granted · ignores OTPs" else "Grant SMS permission to auto-log bank SMS",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (smsReceiveGranted) mc.income else mc.warning
+                        )
+                    }
+                    Switch(
+                        checked = uiState.prefs.autoSmsDetect,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !smsReceiveGranted) onRequestSmsPermission()
+                            onSetAutoSmsDetect(enabled)
+                        },
+                        modifier = Modifier.testTag("auto_sms_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!smsReceiveGranted || !smsReadGranted) {
+                        FilledTonalButton(
+                            onClick = onRequestSmsPermission,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("grant_sms_permission_btn")
+                        ) {
+                            Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Grant SMS access", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (smsReadGranted) onScanRecentSms() else onRequestSmsPermission()
+                        },
+                        enabled = !uiState.isScanningSms,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("scan_recent_sms_btn")
+                    ) {
+                        if (uiState.isScanningSms) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Scanning...")
+                        } else {
+                            Icon(Icons.Rounded.ManageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Scan last 7 days SMS", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 2. Notification Auto-Detection
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notification detection (UPI & Banks)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (notifListenerEnabled) "Listening to GPay, PhonePe, Paytm, CRED & bank alerts" else "Enable Notification Access to detect UPI & app alerts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (notifListenerEnabled) mc.income else mc.warning
+                        )
+                    }
+                    Switch(
+                        checked = uiState.prefs.autoNotifDetect,
+                        onCheckedChange = { enabled ->
+                            onSetAutoNotifDetect(enabled)
+                            if (enabled && !notifListenerEnabled) onOpenNotificationListenerSettings()
+                        },
+                        modifier = Modifier.testTag("auto_notif_switch")
+                    )
+                }
+                if (!notifListenerEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FilledTonalButton(
+                        onClick = onOpenNotificationListenerSettings,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("grant_notif_listener_btn")
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Enable Notification Access", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 3. Battery Optimization Handling
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (batteryUnrestricted) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryAlert,
+                        contentDescription = "Battery optimization status",
+                        tint = if (batteryUnrestricted) mc.income else mc.warning,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (batteryUnrestricted) "Battery: Unrestricted (Optimal)" else "Battery: Optimized (May pause detection)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (batteryUnrestricted) mc.income else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (batteryUnrestricted) {
+                                "Background SMS & notification processing can run reliably without Android Doze delays."
+                            } else {
+                                "Set Expense Manager to Unrestricted in Battery settings so background processing never stops."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenBatteryOptimizationSettings,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("battery_opt_settings_btn")
+                    ) {
+                        Icon(Icons.Rounded.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (batteryUnrestricted) "Battery settings" else "Disable battery restriction", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAppBatteryDetails,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("app_battery_details_btn")
+                    ) {
+                        Text("App Info → Battery", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // Home Screen Widget
+        item(key = "widget_hdr") { SectionHeading("Home screen widget") }
+        item(key = "widget_card") {
+            MoneyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Widgets,
+                            contentDescription = "Home screen widget",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Today's Spending & Quick Add",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "See today's total spend live on your home screen with 1-tap + Expense, + Income, and + Card shortcuts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onAddHomeWidget,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pin_home_widget_btn")
+                ) {
+                    Icon(Icons.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Add Widget to Home Screen", fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -614,11 +903,31 @@ fun MoreScreen(
         // Recurring Bills
         item(key = "rec_hdr") { SectionHeading("Recurring bills, SIPs, subscriptions") }
         item(key = "rec_card") {
+            val totalRec = uiState.recurring.sumOf { it.amount }
             MoneyCard {
                 if (uiState.recurring.isEmpty()) {
                     Text("None yet", style = MaterialTheme.typography.bodyMedium, color = mc.mutedText)
                 } else {
-                    uiState.recurring.forEach { r ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Total recurring / month",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = mc.mutedText
+                        )
+                        Text(
+                            text = MoneyUtils.displayMoney(totalRec, uiState.currency, uiState.hideBalances),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = mc.warning
+                        )
+                    }
+                    HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    uiState.recurring.sortedBy { it.dayOfMonth }.forEach { r ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,

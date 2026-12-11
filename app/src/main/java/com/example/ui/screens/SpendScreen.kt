@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,6 +45,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
+import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
 import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
@@ -45,8 +58,11 @@ import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.OutRedBadge
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun SpendScreen(
@@ -71,6 +87,9 @@ fun SpendScreen(
     onDismissUpdateBanner: () -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit,
+    onAddRecurring: () -> Unit,
+    onEditRecurring: (RecurringEntity) -> Unit,
+    onDeleteRecurring: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -137,6 +156,18 @@ fun SpendScreen(
     val totalCardDebt = uiState.cards.sumOf { it.outstanding }
     val totalGoals = uiState.goals.sumOf { it.savedAmount }
     val totalBalance = totalLiquid + totalGoals - totalCardDebt
+
+    val recurringSummary = remember(
+        uiState.recurring,
+        uiState.transactions,
+        uiState.accounts,
+        uiState.prefs.monthlyBudget,
+        uiState.viewYear,
+        uiState.viewMonth
+    ) {
+        uiState.recurringMonthSummary()
+    }
+    val viewMonthName = MoneyUtils.monthNameOnly(uiState.viewYear, uiState.viewMonth)
 
     LazyColumn(
         state = listState,
@@ -268,9 +299,11 @@ fun SpendScreen(
                     )
                     StatusInlineChip(
                         icon = Icons.Rounded.Autorenew,
-                        label = "$recurringCount recurring",
+                        label = if (recurringSummary.totalRecurring > 0.0) {
+                            "$recurringCount recurring · ${MoneyUtils.displayMoney(recurringSummary.totalRecurring, uiState.currency, uiState.hideBalances, compact = true)}"
+                        } else "$recurringCount recurring",
                         tint = mc.warning,
-                        onClick = onGoToMore
+                        onClick = onAddRecurring
                     )
                 }
             }
@@ -313,39 +346,59 @@ fun SpendScreen(
                     onEditBudget = onEditBudget
                 )
 
-                // 3-Tile Row: In | Out | Kept
+                // 3-Tile Row: In | Out | Kept (with animated liquid fill levels)
+                val maxFlow = max(totalIncome, max(totalSpent, abs(netKept))).coerceAtLeast(1.0)
+                val inFill = if (totalIncome > 0) (totalIncome / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
+                val outFill = if (totalSpent > 0) (totalSpent / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
+                val keptFill = if (totalIncome > 0) (netKept / totalIncome).toFloat().coerceIn(0.12f, 0.92f) else 0.18f
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CashflowMetricTile(
                         title = "In",
-                        amount = MoneyUtils.displayMoney(totalIncome, uiState.currency, uiState.hideBalances, compact = true),
+                        amountValue = totalIncome,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         deltaPct = incDeltaPct,
                         icon = Icons.Rounded.SouthWest,
                         iconBg = IncomeGreenDeep,
                         iconTint = Color(0xFF86EFAC),
                         amountColor = MaterialTheme.colorScheme.onSurface,
+                        fillRatio = inFill,
+                        waveAccent = mc.income,
+                        phaseOffset = 0f,
                         modifier = Modifier.weight(1f).testTag("metric_tile_in")
                     )
                     CashflowMetricTile(
                         title = "Out",
-                        amount = MoneyUtils.displayMoney(totalSpent, uiState.currency, uiState.hideBalances, compact = true),
+                        amountValue = totalSpent,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         deltaPct = expDeltaPct,
                         icon = Icons.Rounded.NorthEast,
                         iconBg = OutRedBadge,
                         iconTint = Color(0xFFFCA5A5),
                         amountColor = MaterialTheme.colorScheme.onSurface,
+                        fillRatio = outFill,
+                        waveAccent = mc.danger,
+                        phaseOffset = 2.1f,
                         modifier = Modifier.weight(1f).testTag("metric_tile_out")
                     )
                     CashflowMetricTile(
                         title = "Kept",
-                        amount = MoneyUtils.displayMoney(netKept, uiState.currency, uiState.hideBalances, compact = true),
+                        amountValue = netKept,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         deltaPct = keptDeltaPct,
                         icon = Icons.Rounded.Savings,
                         iconBg = Color(0xFF5A4E1A),
                         iconTint = Color(0xFFE5D270),
                         amountColor = if (netKept >= 0) mc.income else mc.danger,
+                        fillRatio = keptFill,
+                        waveAccent = if (netKept >= 0) mc.keptGold else mc.danger,
+                        phaseOffset = 4.2f,
                         modifier = Modifier.weight(1f).testTag("metric_tile_kept")
                     )
                 }
@@ -407,6 +460,29 @@ fun SpendScreen(
                     modifier = Modifier.testTag("qa_sms")
                 )
             }
+        }
+
+        // In-Hand / Unspent After Recurring Card
+        item(key = "in_hand_after_recurring") {
+            InHandAfterRecurringCard(
+                summary = recurringSummary,
+                monthName = viewMonthName,
+                currency = uiState.currency,
+                hideBalances = uiState.hideBalances,
+                onAddRecurring = onAddRecurring
+            )
+        }
+
+        // Recurring Transactions List & Total Recurring Card
+        item(key = "recurring_transactions_list") {
+            RecurringTransactionsCard(
+                uiState = uiState,
+                summary = recurringSummary,
+                monthName = viewMonthName,
+                onAddRecurring = onAddRecurring,
+                onEditRecurring = onEditRecurring,
+                onDeleteRecurring = onDeleteRecurring
+            )
         }
 
         // Overview Section (Accounts Treemap + Reports & Budgets 2-col cards)
@@ -615,7 +691,10 @@ fun SpendScreen(
                 val dayNetStr = if (uiState.hideBalances) "${uiState.currency}••••"
                 else (if (dayNet >= 0) "+" else "−") + MoneyUtils.formatMoney(abs(dayNet), uiState.currency)
 
-                MoneyCard(contentPadding = 0.dp) {
+                MoneyCard(
+                    contentPadding = 0.dp,
+                    modifier = Modifier.animateItem()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -800,9 +879,71 @@ private fun TerracottaBalanceHeroCard(
     onEditBudget: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    val (sym, whole, frac) = MoneyUtils.formatBigParts(totalBalance, uiState.currency)
+    val animatedBalance by animateFloatAsState(
+        targetValue = totalBalance.toFloat(),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "hero_balance_rollup"
+    )
+    val (sym, whole, frac) = MoneyUtils.formatBigParts(animatedBalance.toDouble(), uiState.currency)
     val keptPct = if (totalIncome > 0) ((netKept / totalIncome) * 100.0).roundToInt().coerceIn(-999, 100) else null
     val monthName = MoneyUtils.monthNameOnly(uiState.viewYear, uiState.viewMonth)
+
+    // Battery-charging level represents live financial energy (budget remaining or income kept %)
+    val rawChargeLevel = when {
+        uiState.prefs.monthlyBudget > 0 -> {
+            ((uiState.prefs.monthlyBudget - totalSpent) / uiState.prefs.monthlyBudget).toFloat()
+        }
+        totalIncome > 0 -> (netKept / totalIncome).toFloat()
+        totalBalance > 0 -> 0.68f
+        else -> 0.36f
+    }.coerceIn(0.14f, 0.94f)
+
+    val chargePct = (rawChargeLevel * 100f).roundToInt()
+    val animatedCharge by animateFloatAsState(
+        targetValue = rawChargeLevel,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        label = "hero_battery_charge_level"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "hero_liquid_charge")
+    val wavePhase1 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase_1"
+    )
+    val wavePhase2 by infiniteTransition.animateFloat(
+        initialValue = (2.0 * PI).toFloat(),
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase_2"
+    )
+    val bubbleProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bubble_rise"
+    )
+    val shimmerPos by infiniteTransition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "charge_shimmer"
+    )
+
+    val lowChargeTint = rawChargeLevel < 0.28f
 
     Surface(
         modifier = Modifier
@@ -810,44 +951,110 @@ private fun TerracottaBalanceHeroCard(
             .clip(RoundedCornerShape(26.dp)),
         shape = RoundedCornerShape(26.dp),
         shadowElevation = 8.dp,
-        color = mc.heroPrimary
+        color = mc.heroDeep
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    drawRect(color = mc.heroPrimary)
-                    // Organic wavy lighter copper contour on the right side (matching Screenshot 4)
-                    val wavePath = Path().apply {
-                        moveTo(size.width * 0.44f, 0f)
-                        cubicTo(
-                            size.width * 0.56f, size.height * 0.22f,
-                            size.width * 0.36f, size.height * 0.52f,
-                            size.width * 0.50f, size.height * 0.78f
+                    // Unfilled battery tank base
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(mc.heroDeep, mc.heroPrimary.copy(alpha = 0.72f))
                         )
-                        cubicTo(
-                            size.width * 0.62f, size.height * 0.96f,
-                            size.width * 0.85f, size.height * 1.05f,
-                            size.width, size.height * 0.84f
-                        )
-                        lineTo(size.width, 0f)
-                        close()
-                    }
-                    drawPath(path = wavePath, color = mc.heroSecondary.copy(alpha = 0.58f))
+                    )
 
-                    // Subtle bottom organic scallop wave
-                    val bottomWave = Path().apply {
-                        moveTo(0f, size.height * 0.88f)
-                        cubicTo(
-                            size.width * 0.28f, size.height * 0.76f,
-                            size.width * 0.62f, size.height * 1.02f,
-                            size.width, size.height * 0.86f
-                        )
-                        lineTo(size.width, size.height)
-                        lineTo(0f, size.height)
+                    val w = size.width
+                    val h = size.height
+                    // Liquid surface Y rises smoothly from bottom up to top as charge increases
+                    val liquidTopY = h * (1f - animatedCharge)
+                    val amp1 = 8.dp.toPx()
+                    val amp2 = 5.5.dp.toPx()
+                    val step = (w / 32f).coerceAtLeast(8f)
+
+                    // Back counter-flowing translucent liquid wave (3D battery fluid depth)
+                    val backWave = Path().apply {
+                        moveTo(0f, h)
+                        lineTo(0f, liquidTopY)
+                        var x = 0f
+                        while (x <= w + step) {
+                            val clampedX = x.coerceAtMost(w)
+                            val angle = (clampedX / w) * (2f * PI.toFloat()) * 1.35f + wavePhase2
+                            val y = (liquidTopY + sin(angle) * amp2 - 2.dp.toPx()).coerceIn(0f, h)
+                            lineTo(clampedX, y)
+                            x += step
+                        }
+                        lineTo(w, h)
                         close()
                     }
-                    drawPath(path = bottomWave, color = mc.heroDeep.copy(alpha = 0.5f))
+                    val backColor = if (lowChargeTint) {
+                        Color(0xFFB91C1C).copy(alpha = 0.42f)
+                    } else {
+                        mc.heroSecondary.copy(alpha = 0.48f)
+                    }
+                    drawPath(path = backWave, color = backColor)
+
+                    // Front primary battery-charging liquid wave with smooth gradient
+                    val frontWave = Path().apply {
+                        moveTo(0f, h)
+                        lineTo(0f, liquidTopY)
+                        var x = 0f
+                        while (x <= w + step) {
+                            val clampedX = x.coerceAtMost(w)
+                            val angle = (clampedX / w) * (2f * PI.toFloat()) * 1.15f + wavePhase1
+                            val y = (liquidTopY + sin(angle) * amp1).coerceIn(0f, h)
+                            lineTo(clampedX, y)
+                            x += step
+                        }
+                        lineTo(w, h)
+                        close()
+                    }
+                    val frontBrush = if (lowChargeTint) {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFFD9483B).copy(alpha = 0.85f), mc.heroPrimary),
+                            startY = liquidTopY,
+                            endY = h
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(mc.heroSecondary.copy(alpha = 0.92f), mc.heroPrimary),
+                            startY = liquidTopY,
+                            endY = h
+                        )
+                    }
+                    drawPath(path = frontWave, brush = frontBrush)
+
+                    // Rising glowing charging bubbles inside the liquid body
+                    val bubbleSeeds = listOf(0.14f, 0.31f, 0.49f, 0.67f, 0.84f)
+                    val liquidHeight = (h - liquidTopY).coerceAtLeast(18f)
+                    bubbleSeeds.forEachIndexed { idx, xFrac ->
+                        val localT = (bubbleProgress + idx * 0.21f) % 1f
+                        val bx = w * xFrac + sin(wavePhase1 + idx * 1.4f) * 6.dp.toPx()
+                        val by = h - (localT * liquidHeight)
+                        if (by > liquidTopY + 6.dp.toPx()) {
+                            val alpha = (1f - localT).coerceIn(0f, 1f) * 0.26f
+                            val radius = (2.5f + (idx % 3) * 1.4f).dp.toPx()
+                            drawCircle(
+                                color = Color(0xFFFCEEE6).copy(alpha = alpha),
+                                radius = radius,
+                                center = Offset(bx, by)
+                            )
+                        }
+                    }
+
+                    // Diagonal charging energy shimmer sweep
+                    val sx = w * shimmerPos
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFFFCEEE6).copy(alpha = 0.10f),
+                                Color.Transparent
+                            ),
+                            start = Offset(sx - w * 0.22f, 0f),
+                            end = Offset(sx + w * 0.22f, h)
+                        )
+                    )
                 }
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -864,12 +1071,12 @@ private fun TerracottaBalanceHeroCard(
                         .clickable(onClick = onGoToAccounts)
                         .padding(vertical = 4.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Total balance",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFFFCEEE6).copy(alpha = 0.88f)
+                        color = Color(0xFFFCEEE6).copy(alpha = 0.9f)
                     )
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
@@ -890,7 +1097,7 @@ private fun TerracottaBalanceHeroCard(
                                 .clickable { onToggleMonthMenu(true) }
                                 .testTag("hero_month_picker"),
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.16f)
+                            color = Color.White.copy(alpha = 0.18f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -948,7 +1155,7 @@ private fun TerracottaBalanceHeroCard(
                 }
             }
 
-            // Huge Total Balance Figure
+            // Huge Animated Total Balance Figure
             if (uiState.hideBalances) {
                 Text(
                     text = "${uiState.currency}••••••",
@@ -964,7 +1171,7 @@ private fun TerracottaBalanceHeroCard(
                             append(sym)
                             append(whole)
                         }
-                        withStyle(SpanStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCEEE6).copy(alpha = 0.82f))) {
+                        withStyle(SpanStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFCEEE6).copy(alpha = 0.85f))) {
                             append(frac)
                         }
                     },
@@ -974,7 +1181,7 @@ private fun TerracottaBalanceHeroCard(
                 )
             }
 
-            // Kept % Pill + Spent/Income Context
+            // Kept % Charging Pill + Spent/Income Context
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -982,7 +1189,7 @@ private fun TerracottaBalanceHeroCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.14f)
+                    color = Color.Black.copy(alpha = 0.22f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -990,20 +1197,21 @@ private fun TerracottaBalanceHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Savings,
+                            imageVector = if (lowChargeTint) Icons.Rounded.BatteryAlert else Icons.Rounded.Bolt,
                             contentDescription = null,
-                            tint = if (keptPct != null && keptPct < 0) Color(0xFFFCA5A5) else Color(0xFF4ADE80),
+                            tint = if (lowChargeTint || (keptPct != null && keptPct < 0)) Color(0xFFFCA5A5) else Color(0xFF4ADE80),
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = when {
                                 keptPct != null -> "Kept $keptPct%"
+                                uiState.prefs.monthlyBudget > 0 -> "Level $chargePct%"
                                 totalSpent > 0 -> "Spent ${MoneyUtils.displayMoney(totalSpent, uiState.currency, uiState.hideBalances, compact = true)}"
-                                else -> "Ready to track"
+                                else -> "Charged $chargePct%"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (keptPct != null && keptPct < 0) Color(0xFFFCA5A5) else Color(0xFF4ADE80)
+                            color = if (lowChargeTint || (keptPct != null && keptPct < 0)) Color(0xFFFCA5A5) else Color(0xFF4ADE80)
                         )
                     }
                 }
@@ -1016,7 +1224,7 @@ private fun TerracottaBalanceHeroCard(
                 Text(
                     text = subLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFFFCEEE6).copy(alpha = 0.82f),
+                    color = Color(0xFFFCEEE6).copy(alpha = 0.88f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -1037,24 +1245,86 @@ private fun TerracottaBalanceHeroCard(
 @Composable
 private fun CashflowMetricTile(
     title: String,
-    amount: String,
+    amountValue: Double,
+    currency: String,
+    hideBalances: Boolean,
     deltaPct: Double?,
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
     amountColor: Color,
+    fillRatio: Float,
+    waveAccent: Color,
+    phaseOffset: Float,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
+    val animatedVal by animateFloatAsState(
+        targetValue = amountValue.toFloat(),
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "tile_val_$title"
+    )
+    val animatedFill by animateFloatAsState(
+        targetValue = fillRatio.coerceIn(0.08f, 0.92f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
+        label = "tile_fill_$title"
+    )
+    val waveTransition = rememberInfiniteTransition(label = "tile_wave_$title")
+    val wavePhase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "tile_phase_$title"
+    )
+    val displayText = MoneyUtils.displayMoney(animatedVal.toDouble(), currency, hideBalances, compact = true)
+
     Surface(
-        modifier = modifier,
+        modifier = modifier.clip(RoundedCornerShape(18.dp)),
         shape = RoundedCornerShape(18.dp),
         color = mc.cardBackground,
         tonalElevation = if (mc.isDark) 2.dp else 0.dp,
         shadowElevation = if (mc.isDark) 3.dp else 1.5.dp
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    // Gentle translucent battery-level liquid fill rising at the bottom of the metric tile
+                    val fillHeight = h * (animatedFill * 0.42f)
+                    val topY = h - fillHeight
+                    val amp = 2.6.dp.toPx()
+                    val step = (w / 14f).coerceAtLeast(6f)
+                    val wavePath = Path().apply {
+                        moveTo(0f, h)
+                        lineTo(0f, topY)
+                        var x = 0f
+                        while (x <= w + step) {
+                            val cx = x.coerceAtMost(w)
+                            val y = topY + sin((cx / w) * (2f * PI.toFloat()) + wavePhase + phaseOffset) * amp
+                            lineTo(cx, y.coerceIn(0f, h))
+                            x += step
+                        }
+                        lineTo(w, h)
+                        close()
+                    }
+                    drawPath(
+                        path = wavePath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                waveAccent.copy(alpha = if (mc.isDark) 0.16f else 0.12f),
+                                waveAccent.copy(alpha = if (mc.isDark) 0.05f else 0.04f)
+                            ),
+                            startY = topY,
+                            endY = h
+                        )
+                    )
+                }
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -1083,7 +1353,7 @@ private fun CashflowMetricTile(
             }
 
             Text(
-                text = amount,
+                text = displayText,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.ExtraBold,
                 color = amountColor,

@@ -11,11 +11,14 @@ import com.example.domain.AppUpdateManager
 import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.MoneyUtils
 import com.example.domain.SecurityUtils
+import com.example.domain.TransactionAutoProcessor
 import com.example.domain.UpdateCheckResult
+import com.example.widget.TodaySpendWidgetProvider
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 enum class MainTab(val title: String) {
     SPEND("Home"),
@@ -42,6 +45,33 @@ enum class TxTypeFilter(val label: String) {
     INCOME("Income"),
     CARDS("Cards")
 }
+
+data class RecurringItemStatus(
+    val entity: RecurringEntity,
+    val isPostedForMonth: Boolean,
+    val dueLabel: String,
+    val isDueSoon: Boolean
+)
+
+data class RecurringMonthSummary(
+    val items: List<RecurringItemStatus>,
+    val totalRecurring: Double,
+    val postedCount: Int,
+    val postedAmount: Double,
+    val upcomingAmount: Double,
+    val nonRecurringSpent: Double,
+    val monthIncome: Double,
+    val monthlyBudget: Double,
+    val liquidInHand: Double,
+    val recurringDeductedFromAccounts: Double,
+    val unspentAfterRecurring: Double,
+    val unspentBaseLabel: String,
+    val unspentBaseAmount: Double,
+    val hasMonthlyBase: Boolean,
+    val inHandAfterRecurring: Double,
+    val inHandRecurringDeduction: Double,
+    val remainingDaysInMonth: Int
+)
 
 data class ExpenseUiState(
     val selectedTab: MainTab = MainTab.SPEND,
@@ -71,7 +101,8 @@ data class ExpenseUiState(
     val updateStatusMsg: String = "",
     val updateBannerDismissed: Boolean = false,
     val isSyncingDrive: Boolean = false,
-    val pendingEncryptedDrivePayload: String? = null
+    val pendingEncryptedDrivePayload: String? = null,
+    val isScanningSms: Boolean = false
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
@@ -214,6 +245,103 @@ data class ExpenseUiState(
         }
         return result
     }
+
+    fun recurringMonthSummary(year: Int = viewYear, month: Int = viewMonth): RecurringMonthSummary {
+        val monthItems = transactionsForMonth(year, month)
+        val viewYm = year * 12 + month
+        val (curY, curM) = MoneyUtils.currentYearMonth()
+        val curYm = curY * 12 + curM
+
+        fun hasRecurringTag(tx: TransactionEntity): Boolean =
+            tx.tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("recurring", ignoreCase = true) }
+
+        val postedRecurringTxs = monthItems.filter { !it.isIncome && hasRecurringTag(it) }
+        val nonRecurringSpent = monthItems.filter { !it.isIncome && !hasRecurringTag(it) }.sumOf { it.amount }
+        val monthIncome = monthItems.filter { it.isIncome }.sumOf { it.amount }
+
+        val statuses = recurring.sortedBy { it.dayOfMonth }.map { r ->
+            val matchedTx = postedRecurringTxs.any { it.note.equals(r.name, ignoreCase = true) }
+            val postedForMonth = matchedTx || (viewYm <= curYm && (r.lastPostedYearMonth ?: -1) >= viewYm)
+            val (dueLabel, dueSoon) = when {
+                postedForMonth -> "Posted" to false
+                viewYm == curYm -> {
+                    val info = MoneyUtils.dueInfo(r.dayOfMonth)
+                    info.label to (info.daysUntil <= 3)
+                }
+                viewYm > curYm -> "Day ${r.dayOfMonth}" to false
+                else -> "Day ${r.dayOfMonth}" to false
+            }
+            RecurringItemStatus(
+                entity = r,
+                isPostedForMonth = postedForMonth,
+                dueLabel = dueLabel,
+                isDueSoon = dueSoon
+            )
+        }
+
+        val totalRecurring = recurring.sumOf { it.amount }
+        val postedCount = statuses.count { it.isPostedForMonth }
+        val postedAmount = statuses.filter { it.isPostedForMonth }.sumOf { it.entity.amount }
+        val upcomingAmount = (totalRecurring - postedAmount).coerceAtLeast(0.0)
+        val liquidInHand = accounts.sumOf { it.balance }
+        val recurringDeductedFromAccounts = postedRecurringTxs
+            .filter { it.paymentMode.startsWith("a:") }
+            .sumOf { it.amount }
+        val inHandDeduction = (totalRecurring - recurringDeductedFromAccounts).coerceAtLeast(0.0)
+        val inHandAfterRecurring = liquidInHand - inHandDeduction
+
+        val hasMonthlyBase: Boolean
+        val unspentBaseLabel: String
+        val unspentBaseAmount: Double
+        val unspentAfterRecurring: Double
+        when {
+            monthIncome > 0.0 -> {
+                hasMonthlyBase = true
+                unspentBaseLabel = "Month income"
+                unspentBaseAmount = monthIncome
+                unspentAfterRecurring = monthIncome - nonRecurringSpent - totalRecurring
+            }
+            prefs.monthlyBudget > 0.0 -> {
+                hasMonthlyBase = true
+                unspentBaseLabel = "Monthly budget"
+                unspentBaseAmount = prefs.monthlyBudget
+                unspentAfterRecurring = prefs.monthlyBudget - nonRecurringSpent - totalRecurring
+            }
+            else -> {
+                hasMonthlyBase = false
+                unspentBaseLabel = "In-hand balance"
+                unspentBaseAmount = liquidInHand
+                unspentAfterRecurring = inHandAfterRecurring
+            }
+        }
+
+        val totalDays = MoneyUtils.daysInMonth(year, month)
+        val remainingDays = if (viewYm == curYm) {
+            (totalDays - Calendar.getInstance().get(Calendar.DAY_OF_MONTH) + 1).coerceAtLeast(1)
+        } else {
+            totalDays
+        }
+
+        return RecurringMonthSummary(
+            items = statuses,
+            totalRecurring = totalRecurring,
+            postedCount = postedCount,
+            postedAmount = postedAmount,
+            upcomingAmount = upcomingAmount,
+            nonRecurringSpent = nonRecurringSpent,
+            monthIncome = monthIncome,
+            monthlyBudget = prefs.monthlyBudget,
+            liquidInHand = liquidInHand,
+            recurringDeductedFromAccounts = recurringDeductedFromAccounts,
+            unspentAfterRecurring = unspentAfterRecurring,
+            unspentBaseLabel = unspentBaseLabel,
+            unspentBaseAmount = unspentBaseAmount,
+            hasMonthlyBase = hasMonthlyBase,
+            inHandAfterRecurring = inHandAfterRecurring,
+            inHandRecurringDeduction = inHandDeduction,
+            remainingDaysInMonth = remainingDays
+        )
+    }
 }
 
 class ExpenseViewModel(application: Application) : AndroidViewModel(application) {
@@ -236,6 +364,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _updateBannerDismissed = MutableStateFlow(false)
     private val _isSyncingDrive = MutableStateFlow(false)
     private val _pendingEncryptedDrivePayload = MutableStateFlow<String?>(null)
+    private val _isScanningSms = MutableStateFlow(false)
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -322,20 +451,20 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val updateStatusMsg: String,
         val updateBannerDismissed: Boolean,
         val isSyncingDrive: Boolean,
-        val pendingEncryptedDrivePayload: String?
+        val pendingEncryptedDrivePayload: String?,
+        val isScanningSms: Boolean
     )
 
     private val syncUpdateFlow: Flow<SyncUpdateBundle> = combine(
         combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg) { u, c, m -> Triple(u, c, m) },
-        combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload) { d, s, p -> Triple(d, s, p) }
+        combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload, _isScanningSms) { d, s, p, sc ->
+            SyncUpdateBundle(null, false, "", d, s, p, sc)
+        }
     ) { a, b ->
-        SyncUpdateBundle(
+        b.copy(
             updateInfo = a.first,
             isCheckingUpdate = a.second,
-            updateStatusMsg = a.third,
-            updateBannerDismissed = b.first,
-            isSyncingDrive = b.second,
-            pendingEncryptedDrivePayload = b.third
+            updateStatusMsg = a.third
         )
     }
 
@@ -373,7 +502,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             updateStatusMsg = su.updateStatusMsg,
             updateBannerDismissed = su.updateBannerDismissed,
             isSyncingDrive = su.isSyncingDrive,
-            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload
+            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload,
+            isScanningSms = su.isScanningSms
         )
     }.stateIn(
         scope = viewModelScope,
@@ -392,8 +522,24 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             _isInitialized.value = true
+            TodaySpendWidgetProvider.updateAllWidgets(getApplication())
         }
         startAutoDriveSyncObserver()
+        startWidgetRefreshObserver()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startWidgetRefreshObserver() {
+        viewModelScope.launch {
+            combine(repo.transactions, repo.preferences.map { it.hideBalances to it.currency }) { txs, p ->
+                txs to p
+            }
+                .drop(1)
+                .debounce(400L)
+                .collect {
+                    TodaySpendWidgetProvider.updateAllWidgets(getApplication())
+                }
+        }
     }
 
     @OptIn(FlowPreview::class)
@@ -731,6 +877,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun saveRecurring(existing: RecurringEntity?, name: String, amount: Double, category: String, dayOfMonth: Int) {
+        viewModelScope.launch {
+            repo.saveRecurring(existing, name, amount, category, dayOfMonth)
+            showToast(if (existing == null) "Recurring entry added" else "Recurring entry updated")
+        }
+    }
+
     fun deleteRecurring(id: Long) {
         viewModelScope.launch { repo.deleteRecurring(id) }
     }
@@ -942,5 +1095,39 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearPendingEncryptedDrivePayload() {
         _pendingEncryptedDrivePayload.value = null
+    }
+
+    // Auto-Detection (SMS & Notifications) + Inbox Scan
+    fun setAutoSmsDetect(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setAutoSmsDetect(enabled)
+            showToast(if (enabled) "Auto SMS detection enabled" else "Auto SMS detection paused")
+        }
+    }
+
+    fun setAutoNotifDetect(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setAutoNotifDetect(enabled)
+            showToast(if (enabled) "Notification auto-detection enabled" else "Notification auto-detection paused")
+        }
+    }
+
+    fun scanRecentSmsInbox(daysBack: Int = 7) {
+        if (_isScanningSms.value) return
+        viewModelScope.launch {
+            _isScanningSms.value = true
+            try {
+                val added = TransactionAutoProcessor.scanRecentSmsInbox(getApplication(), daysBack)
+                if (added > 0) {
+                    showToast("Auto-imported $added recent SMS ${if (added == 1) "transaction" else "transactions"}")
+                } else {
+                    showToast("No new bank SMS found in the last $daysBack days")
+                }
+            } catch (_: Exception) {
+                showToast("Could not scan SMS inbox")
+            } finally {
+                _isScanningSms.value = false
+            }
+        }
     }
 }

@@ -16,6 +16,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -30,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -38,20 +45,26 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
 import com.example.domain.AppUpdateManager
+import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
+import com.example.domain.TransactionAutoProcessor
+import com.example.domain.TransactionNotificationListener
 import com.example.ui.ExpenseViewModel
 import com.example.ui.MainTab
 import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.screens.*
+import com.example.ui.sheets.AddEditRecurringSheetContent
 import com.example.ui.sheets.AddEditTransactionSheetContent
 import com.example.ui.sheets.AddSheetMode
 import com.example.ui.sheets.MonthlyBudgetSheetContent
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
+import com.example.widget.TodaySpendWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,10 +82,15 @@ class MainActivity : ComponentActivity() {
     private val viewModel: ExpenseViewModel by viewModels()
     private val pendingSharedSms = mutableStateOf<String?>(null)
     private val pendingOpenUpdate = mutableStateOf(false)
+    private val pendingQuickAddMode = mutableStateOf<String?>(null)
+    private val pendingEditTxId = mutableStateOf<Long?>(null)
+    private val resumeCounter = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppUpdateManager.ensureNotificationChannel(this)
+        TransactionAutoProcessor.ensureNotificationChannel(this)
+        TransactionNotificationListener.requestRebindSafe(this)
         handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -96,7 +114,12 @@ class MainActivity : ComponentActivity() {
                     sharedSmsText = pendingSharedSms.value,
                     onConsumeSharedSms = { pendingSharedSms.value = null },
                     openUpdateRequested = pendingOpenUpdate.value,
-                    onConsumeOpenUpdate = { pendingOpenUpdate.value = false }
+                    onConsumeOpenUpdate = { pendingOpenUpdate.value = false },
+                    quickAddModeFromWidget = pendingQuickAddMode.value,
+                    onConsumeQuickAddMode = { pendingQuickAddMode.value = null },
+                    editTxIdFromNotification = pendingEditTxId.value,
+                    onConsumeEditTxId = { pendingEditTxId.value = null },
+                    resumeCounter = resumeCounter.intValue
                 )
             }
         }
@@ -105,6 +128,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeCounter.intValue += 1
+        TransactionNotificationListener.requestRebindSafe(this)
     }
 
     override fun onStop() {
@@ -126,6 +155,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE, false) == true) {
             pendingOpenUpdate.value = true
         }
+        intent?.getStringExtra(TodaySpendWidgetProvider.EXTRA_QUICK_ADD_MODE)?.takeIf { it.isNotBlank() }?.let {
+            pendingQuickAddMode.value = it
+        }
+        val editId = intent?.getLongExtra(TransactionAutoProcessor.EXTRA_EDIT_TX_ID, -1L) ?: -1L
+        if (editId > 0L) {
+            pendingEditTxId.value = editId
+        }
     }
 }
 
@@ -136,7 +172,12 @@ private fun ExpenseManagerApp(
     sharedSmsText: String?,
     onConsumeSharedSms: () -> Unit,
     openUpdateRequested: Boolean,
-    onConsumeOpenUpdate: () -> Unit
+    onConsumeOpenUpdate: () -> Unit,
+    quickAddModeFromWidget: String?,
+    onConsumeQuickAddMode: () -> Unit,
+    editTxIdFromNotification: Long?,
+    onConsumeEditTxId: () -> Unit,
+    resumeCounter: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -177,6 +218,8 @@ private fun ExpenseManagerApp(
     var pdfReportTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showSpendingFlow by remember { mutableStateOf(false) }
     var showUpdateSheet by remember { mutableStateOf(false) }
+    var showRecurringSheet by remember { mutableStateOf(false) }
+    var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
@@ -205,6 +248,61 @@ private fun ExpenseManagerApp(
     LaunchedEffect(uiState.isInitialized, uiState.prefs.githubRepo) {
         if (uiState.isInitialized && uiState.prefs.githubRepo.isNotBlank()) {
             viewModel.checkForUpdates(manual = false)
+        }
+    }
+
+    // Open Add Sheet automatically when launched from Home Screen Widget quick-add buttons
+    LaunchedEffect(quickAddModeFromWidget, uiState.isInitialized) {
+        if (uiState.isInitialized && !quickAddModeFromWidget.isNullOrBlank()) {
+            editingTx = null
+            smsPrefill = ""
+            when (quickAddModeFromWidget) {
+                "INCOME" -> {
+                    addSheetInitialMode = AddSheetMode.INCOME
+                    addSheetInitialPm = null
+                }
+                "CARD" -> {
+                    addSheetInitialMode = AddSheetMode.EXPENSE
+                    addSheetInitialPm = uiState.cards.firstOrNull()?.let { "c:${it.id}" }
+                }
+                else -> {
+                    addSheetInitialMode = AddSheetMode.EXPENSE
+                    addSheetInitialPm = null
+                }
+            }
+            viewModel.selectTab(MainTab.SPEND)
+            showAddTxSheet = true
+            onConsumeQuickAddMode()
+        }
+    }
+
+    // Open Edit Sheet automatically when user taps an auto-detected transaction notification
+    LaunchedEffect(editTxIdFromNotification, uiState.transactions) {
+        if (editTxIdFromNotification != null && uiState.transactions.isNotEmpty()) {
+            val found = uiState.transactions.firstOrNull { it.id == editTxIdFromNotification }
+            if (found != null) {
+                editingTx = found
+                addSheetInitialMode = if (found.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                addSheetInitialPm = found.paymentMode
+                showAddTxSheet = true
+                onConsumeEditTxId()
+            }
+        }
+    }
+
+    // Runtime SMS permissions launcher (RECEIVE_SMS + READ_SMS)
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val receiveGranted = results[Manifest.permission.RECEIVE_SMS] == true
+        val readGranted = results[Manifest.permission.READ_SMS] == true
+        if (receiveGranted) {
+            viewModel.setAutoSmsDetect(true)
+            if (readGranted) {
+                viewModel.scanRecentSmsInbox(7)
+            }
+        } else {
+            viewModel.showToast("SMS permission denied")
         }
     }
 
@@ -407,6 +505,16 @@ private fun ExpenseManagerApp(
                     },
                     floatingActionButton = {
                         if (uiState.selectedTab == MainTab.SPEND || uiState.selectedTab == MainTab.DEBTS) {
+                            val fabPulse = rememberInfiniteTransition(label = "fab_pulse")
+                            val pulseScale by fabPulse.animateFloat(
+                                initialValue = 1.0f,
+                                targetValue = 1.045f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1800, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "fab_scale"
+                            )
                             FloatingActionButton(
                                 onClick = {
                                     if (uiState.selectedTab == MainTab.DEBTS) {
@@ -422,9 +530,13 @@ private fun ExpenseManagerApp(
                                 shape = RoundedCornerShape(18.dp),
                                 containerColor = mc.fabContainer,
                                 contentColor = mc.fabContent,
-                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
                                 modifier = Modifier
                                     .size(58.dp)
+                                    .graphicsLayer {
+                                        scaleX = pulseScale
+                                        scaleY = pulseScale
+                                    }
                                     .testTag("main_fab")
                             ) {
                                 Icon(
@@ -544,7 +656,16 @@ private fun ExpenseManagerApp(
                                             addSheetInitialPm = tx.paymentMode
                                             showAddTxSheet = true
                                         },
-                                        onDeleteTransaction = viewModel::deleteTransaction
+                                        onDeleteTransaction = viewModel::deleteTransaction,
+                                        onAddRecurring = {
+                                            editingRecurring = null
+                                            showRecurringSheet = true
+                                        },
+                                        onEditRecurring = { rec ->
+                                            editingRecurring = rec
+                                            showRecurringSheet = true
+                                        },
+                                        onDeleteRecurring = viewModel::deleteRecurring
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
                                         uiState = uiState,
@@ -656,7 +777,39 @@ private fun ExpenseManagerApp(
                                             viewModel.saveGitHubRepo(raw, onErr, onDone)
                                         },
                                         onOpenUpdateSheet = { showUpdateSheet = true },
-                                        onRequestNotificationPermission = { requestNotificationsIfNeeded() }
+                                        onRequestNotificationPermission = { requestNotificationsIfNeeded() },
+                                        resumeCounter = resumeCounter,
+                                        onSetAutoSmsDetect = viewModel::setAutoSmsDetect,
+                                        onRequestSmsPermission = {
+                                            requestNotificationsIfNeeded()
+                                            smsPermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.RECEIVE_SMS,
+                                                    Manifest.permission.READ_SMS
+                                                )
+                                            )
+                                        },
+                                        onScanRecentSms = { viewModel.scanRecentSmsInbox(7) },
+                                        onSetAutoNotifDetect = viewModel::setAutoNotifDetect,
+                                        onOpenNotificationListenerSettings = {
+                                            requestNotificationsIfNeeded()
+                                            if (!TransactionNotificationListener.openSettings(context)) {
+                                                viewModel.showToast("Open Settings → Notification access → Expense Manager")
+                                            }
+                                        },
+                                        onOpenBatteryOptimizationSettings = {
+                                            if (!BatteryOptimizationHelper.openBatteryOptimizationSettings(context)) {
+                                                viewModel.showToast("Open Settings → Battery → Expense Manager → Unrestricted")
+                                            }
+                                        },
+                                        onOpenAppBatteryDetails = {
+                                            BatteryOptimizationHelper.openAppDetailsSettings(context)
+                                        },
+                                        onAddHomeWidget = {
+                                            if (!TodaySpendWidgetProvider.requestPinWidget(context)) {
+                                                viewModel.showToast("Long-press your home screen → Widgets → Expense Manager")
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -708,6 +861,24 @@ private fun ExpenseManagerApp(
                     currentCurrency = uiState.prefs.currency,
                     onSave = viewModel::saveBudgetAndCurrency,
                     onDismiss = { showBudgetSheet = false }
+                )
+            }
+        }
+
+        // Add / Edit Recurring Entry Sheet
+        if (showRecurringSheet) {
+            val recSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showRecurringSheet = false },
+                sheetState = recSheetState,
+                containerColor = mc.cardBackground
+            ) {
+                AddEditRecurringSheetContent(
+                    categories = uiState.categories,
+                    editing = editingRecurring,
+                    onSave = viewModel::saveRecurring,
+                    onDelete = viewModel::deleteRecurring,
+                    onDismiss = { showRecurringSheet = false }
                 )
             }
         }

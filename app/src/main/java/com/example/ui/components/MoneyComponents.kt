@@ -1,9 +1,15 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,9 +31,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -88,13 +96,24 @@ fun AnimatedProgressBar(
 ) {
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
         label = "bar_progress"
     )
     val animatedColor by animateColorAsState(
         targetValue = color,
         label = "bar_color"
     )
+    val shimmerTransition = rememberInfiniteTransition(label = "bar_charge_shimmer")
+    val shimmerX by shimmerTransition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bar_shimmer_x"
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -102,13 +121,29 @@ fun AnimatedProgressBar(
             .clip(RoundedCornerShape(height / 2))
             .background(trackColor)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(animatedFraction)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(height / 2))
-                .background(animatedColor)
-        )
+        if (animatedFraction > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedFraction)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(height / 2))
+                    .drawBehind {
+                        drawRect(color = animatedColor)
+                        val cx = size.width * shimmerX
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.35f),
+                                    Color.Transparent
+                                ),
+                                startX = cx - size.width * 0.25f,
+                                endX = cx + size.width * 0.25f
+                            )
+                        )
+                    }
+            )
+        }
     }
 }
 
@@ -120,11 +155,21 @@ fun SegmentedHeroProgressBar(
 ) {
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
         label = "hero_bar"
     )
+    val pulseTransition = rememberInfiniteTransition(label = "hero_seg_pulse")
+    val activeAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hero_seg_alpha"
+    )
     val fillColor = if (isOverBudget) Color(0xFFFECACA) else Color.White
-    val trackColor = Color.White.copy(alpha = 0.25f)
+    val trackColor = Color.White.copy(alpha = 0.24f)
 
     Canvas(
         modifier = modifier
@@ -147,8 +192,9 @@ fun SegmentedHeroProgressBar(
             )
             val overlap = (filledTotalWidth - left).coerceIn(0f, segWidth)
             if (overlap > 0f) {
+                val isLeadingSegment = overlap < segWidth || ((i + 1) * (segWidth + gap) >= filledTotalWidth && i < segments - 1)
                 drawRoundRect(
-                    color = fillColor,
+                    color = if (isLeadingSegment) fillColor.copy(alpha = activeAlpha) else fillColor,
                     topLeft = Offset(left, 0f),
                     size = Size(overlap, size.height),
                     cornerRadius = corner
