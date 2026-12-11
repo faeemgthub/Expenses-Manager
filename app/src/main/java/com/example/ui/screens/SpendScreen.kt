@@ -356,12 +356,21 @@ fun SpendScreen(
             }
         }
 
-        // Hero Terracotta Balance Card + 3-Tile In / Out / Kept Row
+        // Hero Balance Card + Connected Segmented 3-Tile In / Out / Kept Row
         item(key = "hero_and_metrics") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val bankLiquid = uiState.accounts.filter { !it.name.contains("cash", ignoreCase = true) }.sumOf { it.balance }
+            val cashLiquid = uiState.accounts.filter { it.name.contains("cash", ignoreCase = true) }.sumOf { it.balance }
+            val incomeCount = remember(monthItems) { monthItems.count { it.isIncome } }
+            val expenseCount = remember(monthItems) { monthItems.count { !it.isIncome } }
+            val keptPctInline = if (totalIncome > 0) ((netKept / totalIncome) * 100.0).roundToInt().coerceIn(-999, 100) else null
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TerracottaBalanceHeroCard(
                     uiState = uiState,
                     totalBalance = totalBalance,
+                    bankLiquid = bankLiquid,
+                    cashLiquid = cashLiquid,
+                    cardDebt = totalCardDebt,
                     totalIncome = totalIncome,
                     totalSpent = totalSpent,
                     netKept = netKept,
@@ -375,15 +384,17 @@ fun SpendScreen(
                     onEditBudget = onEditBudget
                 )
 
-                // 3-Tile Row: In | Out | Kept (with animated liquid fill levels)
+                // Connected 3-Tile Row: In | Out | Kept (Material 3 Expressive segmented corners + animated liquid fill)
                 val maxFlow = max(totalIncome, max(totalSpent, abs(netKept))).coerceAtLeast(1.0)
                 val inFill = if (totalIncome > 0) (totalIncome / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
                 val outFill = if (totalSpent > 0) (totalSpent / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
                 val keptFill = if (totalIncome > 0) (netKept / totalIncome).toFloat().coerceIn(0.12f, 0.92f) else 0.18f
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     CashflowMetricTile(
                         title = "In",
@@ -391,6 +402,7 @@ fun SpendScreen(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         deltaPct = incDeltaPct,
+                        fallbackDetail = if (incomeCount > 0) "$incomeCount ${if (incomeCount == 1) "entry" else "entries"}" else "No income",
                         icon = Icons.Rounded.SouthWest,
                         iconBg = IncomeGreenDeep,
                         iconTint = Color(0xFF86EFAC),
@@ -398,7 +410,12 @@ fun SpendScreen(
                         fillRatio = inFill,
                         waveAccent = mc.income,
                         phaseOffset = 0f,
-                        modifier = Modifier.weight(1f).testTag("metric_tile_in")
+                        tileShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 28.dp, bottomEnd = 8.dp),
+                        onClick = { txTypeFilter = if (txTypeFilter == TxTypeFilter.INCOME) TxTypeFilter.ALL else TxTypeFilter.INCOME },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("metric_tile_in")
                     )
                     CashflowMetricTile(
                         title = "Out",
@@ -406,6 +423,7 @@ fun SpendScreen(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         deltaPct = expDeltaPct,
+                        fallbackDetail = if (expenseCount > 0) "$expenseCount ${if (expenseCount == 1) "spend" else "spends"}" else "No spends",
                         icon = Icons.Rounded.NorthEast,
                         iconBg = OutRedBadge,
                         iconTint = Color(0xFFFCA5A5),
@@ -413,7 +431,12 @@ fun SpendScreen(
                         fillRatio = outFill,
                         waveAccent = mc.danger,
                         phaseOffset = 2.1f,
-                        modifier = Modifier.weight(1f).testTag("metric_tile_out")
+                        tileShape = RoundedCornerShape(8.dp),
+                        onClick = { txTypeFilter = if (txTypeFilter == TxTypeFilter.EXPENSES) TxTypeFilter.ALL else TxTypeFilter.EXPENSES },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("metric_tile_out")
                     )
                     CashflowMetricTile(
                         title = "Kept",
@@ -421,6 +444,11 @@ fun SpendScreen(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         deltaPct = keptDeltaPct,
+                        fallbackDetail = when {
+                            keptPctInline != null -> "$keptPctInline% saved"
+                            netKept < 0 -> "Over income"
+                            else -> "Net flow"
+                        },
                         icon = Icons.Rounded.Savings,
                         iconBg = Color(0xFF5A4E1A),
                         iconTint = Color(0xFFE5D270),
@@ -428,7 +456,12 @@ fun SpendScreen(
                         fillRatio = keptFill,
                         waveAccent = if (netKept >= 0) mc.keptGold else mc.danger,
                         phaseOffset = 4.2f,
-                        modifier = Modifier.weight(1f).testTag("metric_tile_kept")
+                        tileShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 28.dp),
+                        onClick = onGoToReports,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("metric_tile_kept")
                     )
                 }
             }
@@ -925,6 +958,9 @@ private fun UpdateNotificationBanner(
 private fun TerracottaBalanceHeroCard(
     uiState: ExpenseUiState,
     totalBalance: Double,
+    bankLiquid: Double,
+    cashLiquid: Double,
+    cardDebt: Double,
     totalIncome: Double,
     totalSpent: Double,
     netKept: Double,
@@ -1004,11 +1040,12 @@ private fun TerracottaBalanceHeroCard(
 
     val lowChargeTint = rawChargeLevel < 0.28f
 
+    val heroShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(30.dp)),
-        shape = RoundedCornerShape(30.dp),
+            .clip(heroShape),
+        shape = heroShape,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         shadowElevation = 8.dp,
         color = mc.heroDeep
@@ -1116,71 +1153,42 @@ private fun TerracottaBalanceHeroCard(
                         )
                     )
                 }
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top bar: "Total balance >"  |  [December ▾]  |  [👁]
+            // Top bar matching reference layout: "Total balance >"  |  [December ▾]  |  [👁]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onGoToAccounts)
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onGoToAccounts)
-                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Total balance",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Accounts",
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onAdjustBalances)
-                            .testTag("hero_adjust_balance_btn"),
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.16f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Adjust bank and cash balances",
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Edit",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Total balance",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.90f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Accounts",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box {
                         Surface(
@@ -1189,24 +1197,26 @@ private fun TerracottaBalanceHeroCard(
                                 .clickable { onToggleMonthMenu(true) }
                                 .testTag("hero_month_picker"),
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.18f)
+                            color = Color.White.copy(alpha = 0.16f)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = monthName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    ),
                                     color = Color.White
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Switch month",
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
@@ -1234,20 +1244,20 @@ private fun TerracottaBalanceHeroCard(
                     IconButton(
                         onClick = onToggleHideBalances,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .testTag("toggle_privacy_eye")
                     ) {
                         Icon(
                             imageVector = if (uiState.hideBalances) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                             contentDescription = if (uiState.hideBalances) "Show balances" else "Hide balances",
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(20.dp)
+                            tint = Color.White.copy(alpha = 0.90f),
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
             }
 
-            // Huge Animated Total Balance Figure
+            // Huge Ultra-Bold Google Sans Flex Total Balance Figure (matching reference screenshot)
             if (uiState.hideBalances) {
                 Text(
                     text = "${uiState.currency}••••••",
@@ -1261,9 +1271,9 @@ private fun TerracottaBalanceHeroCard(
                         withStyle(
                             SpanStyle(
                                 fontFamily = OutfitDisplay,
-                                fontSize = 38.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-1.1).sp,
+                                fontSize = 44.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-1.4).sp,
                                 fontFeatureSettings = "tnum",
                                 color = Color.White
                             )
@@ -1274,10 +1284,11 @@ private fun TerracottaBalanceHeroCard(
                         withStyle(
                             SpanStyle(
                                 fontFamily = OutfitDisplay,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.4).sp,
                                 fontFeatureSettings = "tnum",
-                                color = Color.White.copy(alpha = 0.85f)
+                                color = Color.White.copy(alpha = 0.88f)
                             )
                         ) {
                             append(frac)
@@ -1289,54 +1300,120 @@ private fun TerracottaBalanceHeroCard(
                 )
             }
 
-            // Kept % Charging Pill + Spent/Income Context
+            // Kept % Pill + Context Amount ("Kept 75%   ₹5,307 of ₹7,042")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val isNegativeKept = (keptPct != null && keptPct < 0) || lowChargeTint
+                val pillTint = if (isNegativeKept) Color(0xFFFCA5A5) else Color(0xFF4ADE80)
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.22f)
+                    color = Color.White.copy(alpha = 0.14f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = if (lowChargeTint) Icons.Rounded.BatteryAlert else Icons.Rounded.Bolt,
+                            imageVector = if (isNegativeKept) Icons.Rounded.BatteryAlert else Icons.Rounded.Savings,
                             contentDescription = null,
-                            tint = if (lowChargeTint || (keptPct != null && keptPct < 0)) Color(0xFFFCA5A5) else Color(0xFF4ADE80),
-                            modifier = Modifier.size(15.dp)
+                            tint = pillTint,
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = when {
                                 keptPct != null -> "Kept $keptPct%"
-                                uiState.prefs.monthlyBudget > 0 -> "Level $chargePct%"
+                                uiState.prefs.monthlyBudget > 0 -> "Left $chargePct%"
                                 totalSpent > 0 -> "Spent ${MoneyUtils.displayMoney(totalSpent, uiState.currency, uiState.hideBalances, compact = true)}"
                                 else -> "Charged $chargePct%"
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (lowChargeTint || (keptPct != null && keptPct < 0)) Color(0xFFFCA5A5) else Color(0xFF4ADE80)
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp
+                            ),
+                            color = pillTint
                         )
                     }
                 }
 
                 val subLabel = when {
                     totalIncome > 0 -> "${MoneyUtils.displayMoney(netKept, uiState.currency, uiState.hideBalances)} of ${MoneyUtils.displayMoney(totalIncome, uiState.currency, uiState.hideBalances)}"
-                    uiState.prefs.monthlyBudget > 0 -> "Budget ${MoneyUtils.displayMoney(uiState.prefs.monthlyBudget, uiState.currency, uiState.hideBalances)}"
+                    uiState.prefs.monthlyBudget > 0 -> "of ${MoneyUtils.displayMoney(uiState.prefs.monthlyBudget, uiState.currency, uiState.hideBalances)} budget"
                     else -> MoneyUtils.monthLongLabel(uiState.viewYear, uiState.viewMonth)
                 }
                 Text(
                     text = subLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    ),
                     color = Color.White.copy(alpha = 0.88f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // Complete Balance Breakdown Footer (Bank · Cash · Card Due + Quick Edit)
+            HorizontalDivider(color = Color.White.copy(alpha = 0.14f), thickness = 0.8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HeroBalanceSubItem(
+                        label = "Bank",
+                        value = MoneyUtils.displayMoney(bankLiquid, uiState.currency, uiState.hideBalances, compact = true)
+                    )
+                    HeroBalanceSubItem(
+                        label = "Cash",
+                        value = MoneyUtils.displayMoney(cashLiquid, uiState.currency, uiState.hideBalances, compact = true)
+                    )
+                    if (cardDebt > 0.5) {
+                        HeroBalanceSubItem(
+                            label = "Cards",
+                            value = "−${MoneyUtils.displayMoney(cardDebt, uiState.currency, uiState.hideBalances, compact = true)}",
+                            valueColor = Color(0xFFFCA5A5)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onAdjustBalances)
+                        .testTag("hero_adjust_balance_btn"),
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.16f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Adjust bank and cash balances",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                }
             }
 
             // Optional Budget Bar if user configured a monthly budget
@@ -1351,12 +1428,37 @@ private fun TerracottaBalanceHeroCard(
 }
 
 @Composable
+private fun HeroBalanceSubItem(
+    label: String,
+    value: String,
+    valueColor: Color = Color.White
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.68f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = valueColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun CashflowMetricTile(
     title: String,
     amountValue: Double,
     currency: String,
     hideBalances: Boolean,
     deltaPct: Double?,
+    fallbackDetail: String,
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
@@ -1364,6 +1466,8 @@ private fun CashflowMetricTile(
     fillRatio: Float,
     waveAccent: Color,
     phaseOffset: Float,
+    tileShape: RoundedCornerShape,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -1390,8 +1494,10 @@ private fun CashflowMetricTile(
     val displayText = MoneyUtils.displayMoney(animatedVal.toDouble(), currency, hideBalances, compact = true)
 
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .clip(tileShape)
+            .clickable(onClick = onClick),
+        shape = tileShape,
         color = mc.cardBackground,
         tonalElevation = if (mc.isDark) 2.dp else 0.dp,
         shadowElevation = if (mc.isDark) 3.dp else 1.5.dp
@@ -1402,10 +1508,10 @@ private fun CashflowMetricTile(
                 .drawBehind {
                     val w = size.width
                     val h = size.height
-                    // Gentle translucent battery-level liquid fill rising at the bottom of the metric tile
-                    val fillHeight = h * (animatedFill * 0.42f)
+                    // Subtle animated liquid fill rising from the bottom of the tile
+                    val fillHeight = h * (animatedFill * 0.34f)
                     val topY = h - fillHeight
-                    val amp = 2.6.dp.toPx()
+                    val amp = 2.4.dp.toPx()
                     val step = (w / 14f).coerceAtLeast(6f)
                     val wavePath = Path().apply {
                         moveTo(0f, h)
@@ -1424,25 +1530,25 @@ private fun CashflowMetricTile(
                         path = wavePath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                waveAccent.copy(alpha = if (mc.isDark) 0.16f else 0.12f),
-                                waveAccent.copy(alpha = if (mc.isDark) 0.05f else 0.04f)
+                                waveAccent.copy(alpha = if (mc.isDark) 0.14f else 0.10f),
+                                waveAccent.copy(alpha = if (mc.isDark) 0.04f else 0.03f)
                             ),
                             startY = topY,
                             endY = h
                         )
                     )
                 }
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 13.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(iconBg),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1450,13 +1556,17 @@ private fun CashflowMetricTile(
                         imageVector = icon,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = mc.mutedText
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    ),
+                    color = mc.mutedText,
+                    maxLines = 1
                 )
             }
 
@@ -1475,25 +1585,33 @@ private fun CashflowMetricTile(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (deltaPct != null) {
                     Icon(
                         imageVector = if (deltaPct >= 0) Icons.AutoMirrored.Rounded.TrendingUp else Icons.AutoMirrored.Rounded.TrendingDown,
                         contentDescription = null,
                         tint = deltaColor,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "${abs(deltaPct).roundToInt()}%",
-                        style = MoneyTextStyles.monoBadge,
-                        color = deltaColor
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        ),
+                        color = deltaColor,
+                        maxLines = 1
                     )
                 } else {
                     Text(
-                        text = "This mo",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = mc.mutedText
+                        text = fallbackDetail,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = if (title == "Kept" && amountValue > 0) mc.income else mc.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

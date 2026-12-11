@@ -2,6 +2,10 @@ package com.example.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
+import androidx.core.content.res.ResourcesCompat
+import androidx.compose.ui.platform.LocalContext
+import com.example.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -410,6 +414,18 @@ fun CalloutDonutChart(
         }
     }
 
+    val context = LocalContext.current
+    val gsBold = remember(context) {
+        val base = ResourcesCompat.getFont(context, R.font.google_sans_flex) ?: Typeface.DEFAULT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Typeface.create(base, 700, false)
+        else Typeface.create(base, Typeface.BOLD)
+    }
+    val gsMedium = remember(context) {
+        val base = ResourcesCompat.getFont(context, R.font.google_sans_flex) ?: Typeface.DEFAULT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Typeface.create(base, 500, false)
+        else Typeface.create(base, Typeface.NORMAL)
+    }
+
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -500,12 +516,12 @@ fun CalloutDonutChart(
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textColor
             textSize = 12.5.sp.toPx()
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = gsBold
         }
         val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = mutedColor
             textSize = 11.5.sp.toPx()
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            typeface = gsMedium
         }
 
         callouts.forEach { co ->

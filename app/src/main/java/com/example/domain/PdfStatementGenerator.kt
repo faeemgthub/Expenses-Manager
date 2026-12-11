@@ -3,6 +3,7 @@ package com.example.domain
 import android.content.Context
 import android.graphics.*
 import android.graphics.pdf.PdfDocument
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -11,6 +12,8 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import com.example.data.TransactionEntity
 import com.example.ui.ExpenseUiState
 import java.io.File
@@ -25,8 +28,8 @@ object PdfStatementGenerator {
 
     private const val PAGE_W = 595
     private const val PAGE_H = 842
-    private val BRAND_COPPER = Color.parseColor("#83452A")
-    private val BRAND_GOLD = Color.parseColor("#C28A52")
+    private val BRAND_COPPER = Color.parseColor("#1A73E8")
+    private val BRAND_GOLD = Color.parseColor("#8AB4F8")
     private val GREEN = Color.parseColor("#16A34A")
     private val RED = Color.parseColor("#DC2626")
     private val TEXT_DARK = Color.parseColor("#111827")
@@ -40,14 +43,14 @@ object PdfStatementGenerator {
     fun generatePdfFile(context: Context, state: ExpenseUiState, year: Int, month: Int): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(dir, "Report-${MoneyUtils.yearMonthKey(year, month)}.pdf")
-        val doc = buildPdfDocument(state, year, month)
+        val doc = buildPdfDocument(context, state, year, month)
         FileOutputStream(file).use { out -> doc.writeTo(out) }
         doc.close()
         return file
     }
 
-    fun writePdfToStream(state: ExpenseUiState, year: Int, month: Int, output: FileOutputStream) {
-        val doc = buildPdfDocument(state, year, month)
+    fun writePdfToStream(context: Context, state: ExpenseUiState, year: Int, month: Int, output: FileOutputStream) {
+        val doc = buildPdfDocument(context, state, year, month)
         doc.writeTo(output)
         doc.close()
     }
@@ -95,8 +98,23 @@ object PdfStatementGenerator {
         }, null)
     }
 
-    private fun buildPdfDocument(state: ExpenseUiState, year: Int, month: Int): PdfDocument {
+    private fun buildPdfDocument(context: Context, state: ExpenseUiState, year: Int, month: Int): PdfDocument {
         val doc = PdfDocument()
+        val gsBase = try {
+            ResourcesCompat.getFont(context, R.font.google_sans_flex)
+        } catch (_: Exception) {
+            null
+        } ?: Typeface.DEFAULT
+        val gsRegular = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(gsBase, 500, false)
+        } else {
+            Typeface.create(gsBase, Typeface.NORMAL)
+        }
+        val gsBold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(gsBase, 800, false)
+        } else {
+            Typeface.create(gsBase, Typeface.BOLD)
+        }
         val key = MoneyUtils.yearMonthKey(year, month)
         val (prevY, prevM) = MoneyUtils.prevYearMonth(year, month)
         val prevKey = MoneyUtils.yearMonthKey(prevY, prevM)
@@ -148,7 +166,7 @@ object PdfStatementGenerator {
             maxWidth: Float? = null
         ) {
             paintText.textSize = size
-            paintText.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            paintText.typeface = if (bold) gsBold else gsRegular
             paintText.color = color
             paintText.textAlign = align
             var str = text

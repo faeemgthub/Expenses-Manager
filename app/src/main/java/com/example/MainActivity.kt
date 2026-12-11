@@ -464,7 +464,7 @@ private fun ExpenseManagerApp(
                 try {
                     context.contentResolver.openFileDescriptor(uri, "w")?.use { pfd ->
                         FileOutputStream(pfd.fileDescriptor).use { out ->
-                            PdfStatementGenerator.writePdfToStream(uiState, target.first, target.second, out)
+                            PdfStatementGenerator.writePdfToStream(context, uiState, target.first, target.second, out)
                         }
                     }
                     viewModel.showToast("Saved Report-${MoneyUtils.yearMonthKey(target.first, target.second)}.pdf")

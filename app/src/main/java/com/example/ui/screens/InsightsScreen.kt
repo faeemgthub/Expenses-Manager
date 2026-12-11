@@ -219,15 +219,15 @@ fun InsightsScreen(
                         Icon(
                             imageVector = Icons.Rounded.AccountTree,
                             contentDescription = null,
-                            tint = Color(0xFFFCEEE6),
+                            tint = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Spending Flow",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFCEEE6)
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
                         )
                     }
                 }
