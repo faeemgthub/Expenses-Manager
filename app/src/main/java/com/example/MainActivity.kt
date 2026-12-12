@@ -57,8 +57,6 @@ import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
 import com.example.domain.ReceiptOcrHelper
 import com.example.domain.RecurringReminderManager
-import com.example.domain.TransactionAutoProcessor
-import com.example.domain.TransactionNotificationListener
 import com.example.ui.ExpenseViewModel
 import com.example.ui.MainTab
 import com.example.ui.UpdateInstallState
@@ -70,7 +68,6 @@ import com.example.ui.sheets.AddEditTransactionSheetContent
 import com.example.ui.sheets.AddSheetMode
 import com.example.ui.sheets.AdjustBalancesSheetContent
 import com.example.ui.sheets.ConfirmRecurringSheetContent
-import com.example.ui.sheets.ReviewScannedSmsSheetContent
 import com.example.ui.sheets.MonthlyBudgetSheetContent
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
@@ -102,9 +99,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppUpdateManager.ensureNotificationChannel(this)
-        TransactionAutoProcessor.ensureNotificationChannel(this)
         RecurringReminderManager.ensureNotificationChannel(this)
-        TransactionNotificationListener.requestRebindSafe(this)
         handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -153,7 +148,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeCounter.intValue += 1
-        TransactionNotificationListener.requestRebindSafe(this)
     }
 
     override fun onStop() {
@@ -177,10 +171,6 @@ class MainActivity : ComponentActivity() {
         }
         intent?.getStringExtra(TodaySpendWidgetProvider.EXTRA_QUICK_ADD_MODE)?.takeIf { it.isNotBlank() }?.let {
             pendingQuickAddMode.value = it
-        }
-        val editId = intent?.getLongExtra(TransactionAutoProcessor.EXTRA_EDIT_TX_ID, -1L) ?: -1L
-        if (editId > 0L) {
-            pendingEditTxId.value = editId
         }
         val recConfirmId = intent?.getLongExtra(RecurringReminderManager.EXTRA_CONFIRM_RECURRING_ID, -1L) ?: -1L
         if (recConfirmId > 0L) {
@@ -445,22 +435,6 @@ private fun ExpenseManagerApp(
                 debtSheet = DebtSheetState.PayCard(found)
                 onConsumePayCardId()
             }
-        }
-    }
-
-    // Runtime SMS permissions launcher (RECEIVE_SMS + READ_SMS)
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val receiveGranted = results[Manifest.permission.RECEIVE_SMS] == true
-        val readGranted = results[Manifest.permission.READ_SMS] == true
-        if (receiveGranted) {
-            viewModel.setAutoSmsDetect(true)
-            if (readGranted) {
-                viewModel.scanRecentSmsInbox(7)
-            }
-        } else {
-            viewModel.showToast("SMS permission denied")
         }
     }
 
@@ -951,31 +925,10 @@ private fun ExpenseManagerApp(
                                         onOpenUpdateSheet = { showUpdateSheet = true },
                                         onRequestNotificationPermission = { requestNotificationsIfNeeded() },
                                         resumeCounter = resumeCounter,
-                                        onSetAutoSmsDetect = viewModel::setAutoSmsDetect,
-                                        onRequestSmsPermission = {
-                                            requestNotificationsIfNeeded()
-                                            smsPermissionLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.RECEIVE_SMS,
-                                                    Manifest.permission.READ_SMS
-                                                )
-                                            )
-                                        },
-                                        onScanRecentSms = { viewModel.scanRecentSmsInbox(7) },
-                                        onSetAutoNotifDetect = viewModel::setAutoNotifDetect,
-                                        onOpenNotificationListenerSettings = {
-                                            requestNotificationsIfNeeded()
-                                            if (!TransactionNotificationListener.openSettings(context)) {
-                                                viewModel.showToast("Open Settings → Notification access → Expense Manager")
-                                            }
-                                        },
                                         onOpenBatteryOptimizationSettings = {
                                             if (!BatteryOptimizationHelper.openBatteryOptimizationSettings(context)) {
                                                 viewModel.showToast("Open Settings → Battery → Expense Manager → Unrestricted")
                                             }
-                                        },
-                                        onOpenAppBatteryDetails = {
-                                            BatteryOptimizationHelper.openAppDetailsSettings(context)
                                         },
                                         onAddHomeWidget = {
                                             if (!TodaySpendWidgetProvider.requestPinWidget(context)) {
@@ -1129,25 +1082,6 @@ private fun ExpenseManagerApp(
                         debtSheet = DebtSheetState.EditAccount(null)
                     },
                     onDismiss = { showAdjustBalancesSheet = false }
-                )
-            }
-        }
-
-        // Review & Confirm Scanned 7-Day SMS Sheet (never auto-deducts or auto-saves without confirmation)
-        if (uiState.pendingScannedSms.isNotEmpty()) {
-            val smsReviewSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.dismissAllScannedSms() },
-                sheetState = smsReviewSheetState,
-                containerColor = mc.cardBackground
-            ) {
-                ReviewScannedSmsSheetContent(
-                    uiState = uiState,
-                    candidates = uiState.pendingScannedSms,
-                    onConfirmOne = viewModel::confirmScannedSmsItem,
-                    onConfirmAll = viewModel::confirmAllScannedSms,
-                    onSkipOne = viewModel::skipScannedSmsItem,
-                    onDismissAll = viewModel::dismissAllScannedSms
                 )
             }
         }

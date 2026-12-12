@@ -2,7 +2,6 @@ package com.example
 
 import com.example.data.*
 import com.example.domain.MoneyUtils
-import com.example.domain.TransactionAutoProcessor
 import com.example.ui.ExpenseUiState
 import org.junit.Assert.*
 import org.junit.Test
@@ -88,35 +87,6 @@ class FinancialLogicUnitTest {
         assertEquals(441.0, parsed.amount ?: 0.0, 0.01)
         assertTrue(parsed.merchant.contains("STARBUCKS", ignoreCase = true))
         assertEquals("2024-12-10", parsed.dateYmd)
-        assertEquals("Food", parsed.category)
-    }
-
-    @Test
-    fun `sms auto processor ignores self transfers and logs real merchant debits`() {
-        val accounts = listOf(AccountEntity(1L, "Bank", 10000.0))
-        val selfTransferSms = "Rs. 5,000 debited from A/c XX1234 for self transfer to own account XX5678."
-        val ignored = TransactionAutoProcessor.parseMessage(
-            rawText = selfTransferSms,
-            rules = emptyList(),
-            cards = emptyList(),
-            accounts = accounts,
-            sourceTag = "sms",
-            sourceLabel = "HDFCBK"
-        )
-        assertNull("Self-transfer must not be auto-logged as an expense", ignored)
-
-        val realDebitSms = "Rs. 649.50 debited from A/c XX1234 at Swiggy on 11-12-2026. UPI Ref 1234567890."
-        val parsed = TransactionAutoProcessor.parseMessage(
-            rawText = realDebitSms,
-            rules = emptyList(),
-            cards = emptyList(),
-            accounts = accounts,
-            sourceTag = "sms",
-            sourceLabel = "HDFCBK"
-        )
-        assertNotNull(parsed)
-        assertEquals(649.50, parsed!!.amount, 0.01)
-        assertFalse(parsed.isIncome)
         assertEquals("Food", parsed.category)
     }
 

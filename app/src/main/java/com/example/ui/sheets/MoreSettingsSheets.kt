@@ -47,8 +47,6 @@ sealed class MoreSheetState {
     data object Transfer : MoreSheetState()
     data object RecurringAndReminders : MoreSheetState()
     data object AddRecurring : MoreSheetState()
-    data object SmsAutomation : MoreSheetState()
-    data object NotificationDetection : MoreSheetState()
     data object CategorizationRules : MoreSheetState()
     data object DriveSync : MoreSheetState()
     data object ConfirmDriveRestore : MoreSheetState()
@@ -69,9 +67,6 @@ fun MoreSettingsSheetHost(
     sheet: MoreSheetState?,
     uiState: ExpenseUiState,
     notificationsGranted: Boolean,
-    smsReceiveGranted: Boolean,
-    smsReadGranted: Boolean,
-    notifListenerEnabled: Boolean,
     batteryUnrestricted: Boolean,
     onNavigate: (MoreSheetState?) -> Unit,
     onSelectPalette: (String) -> Unit,
@@ -103,13 +98,7 @@ fun MoreSettingsSheetHost(
     onSaveGitHubRepo: (String, (String) -> Unit, () -> Unit) -> Unit,
     onOpenUpdateSheet: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
-    onSetAutoSmsDetect: (Boolean) -> Unit,
-    onRequestSmsPermission: () -> Unit,
-    onScanRecentSms: () -> Unit,
-    onSetAutoNotifDetect: (Boolean) -> Unit,
-    onOpenNotificationListenerSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
-    onOpenAppBatteryDetails: () -> Unit,
     onSetRecurringRemindersEnabled: (Boolean) -> Unit,
     onSetRecurringReminderHour: (Int) -> Unit,
     onTestRecurringReminder: () -> Unit
@@ -471,136 +460,6 @@ fun MoreSettingsSheetHost(
                     )
                 }
 
-                is MoreSheetState.SmsAutomation -> {
-                    Text("SMS Auto-Detection", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Detects UPI, card & bank SMS alerts locally on your device. Reading past SMS always asks you to confirm each transaction before adjusting balances.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-detect incoming SMS", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (smsReceiveGranted && smsReadGranted) "SMS permissions granted" else "SMS permission required",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (smsReceiveGranted && smsReadGranted) mc.income else mc.warning
-                                )
-                            }
-                            Switch(
-                                checked = uiState.prefs.autoSmsDetect,
-                                onCheckedChange = { enabled ->
-                                    if (enabled && (!smsReceiveGranted || !smsReadGranted)) onRequestSmsPermission()
-                                    onSetAutoSmsDetect(enabled)
-                                },
-                                modifier = Modifier.testTag("toggle_auto_sms")
-                            )
-                        }
-                    }
-                    if (!smsReceiveGranted || !smsReadGranted) {
-                        PrimaryActionButton(
-                            text = "Grant SMS Permission",
-                            onClick = onRequestSmsPermission,
-                            modifier = Modifier.testTag("grant_sms_permission_btn")
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            if (!smsReadGranted) onRequestSmsPermission()
-                            else {
-                                onNavigate(null)
-                                onScanRecentSms()
-                            }
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan_recent_sms_btn")
-                    ) {
-                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Review Last 7 Days SMS", fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onNavigate(null)
-                            onOpenSmsImport()
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        Text("Paste Bank SMS Manually", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                is MoreSheetState.NotificationDetection -> {
-                    Text("Notification Detection", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Listens to GPay, PhonePe, Paytm, and banking app notifications to auto-log payments in the background.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-log payment alerts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (notifListenerEnabled) "Notification access active" else "Notification access not enabled",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (notifListenerEnabled) mc.income else mc.warning
-                                )
-                            }
-                            Switch(
-                                checked = uiState.prefs.autoNotifDetect,
-                                onCheckedChange = { enabled ->
-                                    if (enabled && !notifListenerEnabled) onOpenNotificationListenerSettings()
-                                    onSetAutoNotifDetect(enabled)
-                                },
-                                modifier = Modifier.testTag("toggle_auto_notif")
-                            )
-                        }
-                    }
-                    if (!notifListenerEnabled) {
-                        PrimaryActionButton("Enable Notification Access", onClick = onOpenNotificationListenerSettings)
-                    }
-                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Background battery mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (batteryUnrestricted) "Unrestricted (recommended)" else "Optimized — may pause background detection",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (batteryUnrestricted) mc.income else mc.warning
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = onOpenBatteryOptimizationSettings,
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Allow Unrestricted", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            OutlinedButton(
-                                onClick = onOpenAppBatteryDetails,
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("App Settings", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        }
-                    }
-                }
-
                 is MoreSheetState.CategorizationRules -> {
                     Text("Auto-Categorization Rules", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
@@ -882,27 +741,9 @@ fun MoreSettingsSheetHost(
                         )
                         FintechHairlineDivider(horizontalInset = 14.dp)
                         FintechSettingsRow(
-                            icon = Icons.Rounded.Sms,
-                            title = "SMS Access",
-                            subtitle = "Detect & review bank alerts",
-                            badgeText = if (smsReceiveGranted && smsReadGranted) "Allowed" else "Off",
-                            badgeColor = if (smsReceiveGranted && smsReadGranted) mc.income else mc.warning,
-                            onClick = onRequestSmsPermission
-                        )
-                        FintechHairlineDivider(horizontalInset = 14.dp)
-                        FintechSettingsRow(
-                            icon = Icons.Rounded.MarkChatRead,
-                            title = "Notification Listener",
-                            subtitle = "UPI & bank push alerts",
-                            badgeText = if (notifListenerEnabled) "Active" else "Off",
-                            badgeColor = if (notifListenerEnabled) mc.income else mc.warning,
-                            onClick = onOpenNotificationListenerSettings
-                        )
-                        FintechHairlineDivider(horizontalInset = 14.dp)
-                        FintechSettingsRow(
                             icon = Icons.Rounded.BatteryChargingFull,
                             title = "Battery Unrestricted",
-                            subtitle = "Prevents background pause",
+                            subtitle = "Keeps bill reminders reliable",
                             badgeText = if (batteryUnrestricted) "Unrestricted" else "Optimized",
                             badgeColor = if (batteryUnrestricted) mc.income else mc.warning,
                             onClick = onOpenBatteryOptimizationSettings

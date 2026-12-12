@@ -926,13 +926,6 @@ fun SpendScreen(
                 } else {
                     alerts.forEach { AlertBanner(it) }
                 }
-                if (uiState.pendingScannedSms.isNotEmpty()) {
-                    Text(
-                        text = "${uiState.pendingScannedSms.size} scanned SMS entries awaiting confirmation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
             }
         }
     }

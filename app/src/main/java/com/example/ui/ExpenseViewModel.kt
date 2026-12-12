@@ -12,7 +12,6 @@ import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.MoneyUtils
 import com.example.domain.RecurringReminderManager
 import com.example.domain.SecurityUtils
-import com.example.domain.TransactionAutoProcessor
 import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateInstallReceiver
 import com.example.widget.TodaySpendWidgetProvider
@@ -148,9 +147,7 @@ data class ExpenseUiState(
     val updateStatusMsg: String = "",
     val updateBannerDismissed: Boolean = false,
     val isSyncingDrive: Boolean = false,
-    val pendingEncryptedDrivePayload: String? = null,
-    val isScanningSms: Boolean = false,
-    val pendingScannedSms: List<TransactionAutoProcessor.ScannedSmsCandidate> = emptyList()
+    val pendingEncryptedDrivePayload: String? = null
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
@@ -546,8 +543,6 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _updateBannerDismissed = MutableStateFlow(false)
     private val _isSyncingDrive = MutableStateFlow(false)
     private val _pendingEncryptedDrivePayload = MutableStateFlow<String?>(null)
-    private val _isScanningSms = MutableStateFlow(false)
-    private val _pendingScannedSms = MutableStateFlow<List<TransactionAutoProcessor.ScannedSmsCandidate>>(emptyList())
 
     private val _updateInstallState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
     val updateInstallState: StateFlow<UpdateInstallState> = _updateInstallState.asStateFlow()
@@ -640,25 +635,21 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val updateStatusMsg: String,
         val updateBannerDismissed: Boolean,
         val isSyncingDrive: Boolean,
-        val pendingEncryptedDrivePayload: String?,
-        val isScanningSms: Boolean,
-        val pendingScannedSms: List<TransactionAutoProcessor.ScannedSmsCandidate>
+        val pendingEncryptedDrivePayload: String?
     )
 
     private val syncUpdateFlow: Flow<SyncUpdateBundle> = combine(
-        combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg, _pendingScannedSms) { u, c, m, sms ->
-            arrayOf(u, c, m, sms)
+        combine(_updateInfo, _isCheckingUpdate, _updateStatusMsg) { u, c, m ->
+            Triple(u, c, m)
         },
-        combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload, _isScanningSms) { d, s, p, sc ->
-            SyncUpdateBundle(null, false, "", d, s, p, sc, emptyList())
+        combine(_updateBannerDismissed, _isSyncingDrive, _pendingEncryptedDrivePayload) { d, s, p ->
+            SyncUpdateBundle(null, false, "", d, s, p)
         }
     ) { a, b ->
-        @Suppress("UNCHECKED_CAST")
         b.copy(
-            updateInfo = a[0] as AppUpdateInfo?,
-            isCheckingUpdate = a[1] as Boolean,
-            updateStatusMsg = a[2] as String,
-            pendingScannedSms = a[3] as List<TransactionAutoProcessor.ScannedSmsCandidate>
+            updateInfo = a.first,
+            isCheckingUpdate = a.second,
+            updateStatusMsg = a.third
         )
     }
 
@@ -696,9 +687,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             updateStatusMsg = su.updateStatusMsg,
             updateBannerDismissed = su.updateBannerDismissed,
             isSyncingDrive = su.isSyncingDrive,
-            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload,
-            isScanningSms = su.isScanningSms,
-            pendingScannedSms = su.pendingScannedSms
+            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1612,89 +1601,5 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearPendingEncryptedDrivePayload() {
         _pendingEncryptedDrivePayload.value = null
-    }
-
-    // Auto-Detection (SMS & Notifications) + Inbox Scan
-    fun setAutoSmsDetect(enabled: Boolean) {
-        viewModelScope.launch {
-            repo.setAutoSmsDetect(enabled)
-            showToast(if (enabled) "Auto SMS detection enabled" else "Auto SMS detection paused")
-        }
-    }
-
-    fun setAutoNotifDetect(enabled: Boolean) {
-        viewModelScope.launch {
-            repo.setAutoNotifDetect(enabled)
-            showToast(if (enabled) "Notification auto-detection enabled" else "Notification auto-detection paused")
-        }
-    }
-
-    fun scanRecentSmsInbox(daysBack: Int = 7) {
-        if (_isScanningSms.value) return
-        viewModelScope.launch {
-            _isScanningSms.value = true
-            try {
-                val found = TransactionAutoProcessor.findRecentSmsCandidates(getApplication(), daysBack)
-                if (found.isNotEmpty()) {
-                    _pendingScannedSms.value = found
-                } else {
-                    showToast("No new bank/UPI SMS found in the last $daysBack days")
-                }
-            } catch (_: Exception) {
-                showToast("Could not scan SMS inbox")
-            } finally {
-                _isScanningSms.value = false
-            }
-        }
-    }
-
-    fun confirmScannedSmsItem(
-        candidateId: Long,
-        txToSave: TransactionEntity,
-        adjustBalance: Boolean
-    ) {
-        viewModelScope.launch {
-            repo.saveTransaction(txToSave, null, adjustBalance = adjustBalance)
-            repo.incrementAutoDetectedCount(1)
-            _pendingScannedSms.update { list -> list.filterNot { it.id == candidateId } }
-            TodaySpendWidgetProvider.updateAllWidgets(getApplication())
-            showToast(
-                if (adjustBalance) "Added ${txToSave.note.ifBlank { txToSave.category }}"
-                else "Added ${txToSave.note.ifBlank { txToSave.category }} (balance unchanged)"
-            )
-        }
-    }
-
-    fun confirmAllScannedSms(
-        items: List<Pair<Long, TransactionEntity>>,
-        adjustBalance: Boolean
-    ) {
-        if (items.isEmpty()) return
-        viewModelScope.launch {
-            var seq = 0L
-            items.forEach { (_, tx) ->
-                repo.saveTransaction(
-                    tx.copy(id = System.currentTimeMillis() + (seq++)),
-                    null,
-                    adjustBalance = adjustBalance
-                )
-            }
-            repo.incrementAutoDetectedCount(items.size)
-            val confirmedIds = items.map { it.first }.toSet()
-            _pendingScannedSms.update { list -> list.filterNot { it.id in confirmedIds } }
-            TodaySpendWidgetProvider.updateAllWidgets(getApplication())
-            showToast(
-                if (adjustBalance) "Confirmed ${items.size} SMS ${if (items.size == 1) "entry" else "entries"}"
-                else "Logged ${items.size} SMS ${if (items.size == 1) "entry" else "entries"} (balance unchanged)"
-            )
-        }
-    }
-
-    fun skipScannedSmsItem(candidateId: Long) {
-        _pendingScannedSms.update { list -> list.filterNot { it.id == candidateId } }
-    }
-
-    fun dismissAllScannedSms() {
-        _pendingScannedSms.value = emptyList()
     }
 }

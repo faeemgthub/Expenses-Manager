@@ -25,7 +25,6 @@ import com.example.BuildConfig
 import com.example.data.TransferEntity
 import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.BiometricAuthHelper
-import com.example.domain.TransactionNotificationListener
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -78,13 +77,7 @@ fun MoreScreen(
     onOpenUpdateSheet: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     resumeCounter: Int,
-    onSetAutoSmsDetect: (Boolean) -> Unit,
-    onRequestSmsPermission: () -> Unit,
-    onScanRecentSms: () -> Unit,
-    onSetAutoNotifDetect: (Boolean) -> Unit,
-    onOpenNotificationListenerSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
-    onOpenAppBatteryDetails: () -> Unit,
     onAddHomeWidget: () -> Unit,
     onSetRecurringRemindersEnabled: (Boolean) -> Unit,
     onSetRecurringReminderHour: (Int) -> Unit,
@@ -100,15 +93,6 @@ fun MoreScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
-    }
-    val smsReceiveGranted = remember(resumeCounter) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
-    }
-    val smsReadGranted = remember(resumeCounter) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
-    }
-    val notifListenerEnabled = remember(resumeCounter) {
-        TransactionNotificationListener.isEnabled(context)
     }
     val batteryUnrestricted = remember(resumeCounter) {
         BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
@@ -127,8 +111,6 @@ fun MoreScreen(
         }
     }
 
-    val smsActive = smsReceiveGranted && uiState.prefs.autoSmsDetect
-    val notifActive = notifListenerEnabled && uiState.prefs.autoNotifDetect
     val isDriveLinked = uiState.prefs.driveSyncUri.isNotBlank()
     val hasPin = !uiState.prefs.pinHash.isNullOrBlank()
     val currentPaletteName = remember(uiState.prefs.paletteKey) {
@@ -243,32 +225,10 @@ fun MoreScreen(
         }
 
         // ============================================================
-        // 2. AUTOMATION
+        // 2. SMART TOOLS
         // ============================================================
         item(key = "section_automation") {
-            FintechGroupedSection(overline = "Automation") {
-                FintechSettingsRow(
-                    icon = Icons.Rounded.Sms,
-                    title = "SMS Auto-Detection",
-                    subtitle = "Scan & confirm bank SMS alerts",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    badgeText = if (smsActive) "Active" else "Off",
-                    badgeColor = if (smsActive) mc.income else mc.mutedText,
-                    onClick = { sheet = MoreSheetState.SmsAutomation },
-                    modifier = Modifier.testTag("more_row_sms")
-                )
-                FintechHairlineDivider()
-                FintechSettingsRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    title = "Notification Detection",
-                    subtitle = "UPI & bank push notifications",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    badgeText = if (notifActive) "Active" else "Off",
-                    badgeColor = if (notifActive) mc.income else mc.mutedText,
-                    onClick = { sheet = MoreSheetState.NotificationDetection },
-                    modifier = Modifier.testTag("more_row_notif")
-                )
-                FintechHairlineDivider()
+            FintechGroupedSection(overline = "Smart Tools") {
                 FintechSettingsRow(
                     icon = Icons.Rounded.DocumentScanner,
                     title = "Receipt Scanner (OCR)",
@@ -364,7 +324,7 @@ fun MoreScreen(
                 FintechSettingsRow(
                     icon = Icons.Rounded.AdminPanelSettings,
                     title = "Permissions",
-                    subtitle = "SMS, notifications & battery status",
+                    subtitle = "Notifications & battery status",
                     iconTint = mc.warning,
                     onClick = { sheet = MoreSheetState.Permissions },
                     modifier = Modifier.testTag("more_row_permissions")
@@ -431,9 +391,6 @@ fun MoreScreen(
         sheet = sheet,
         uiState = uiState,
         notificationsGranted = notificationsGranted,
-        smsReceiveGranted = smsReceiveGranted,
-        smsReadGranted = smsReadGranted,
-        notifListenerEnabled = notifListenerEnabled,
         batteryUnrestricted = batteryUnrestricted,
         onNavigate = { sheet = it },
         onSelectPalette = onSelectPalette,
@@ -465,13 +422,7 @@ fun MoreScreen(
         onSaveGitHubRepo = onSaveGitHubRepo,
         onOpenUpdateSheet = onOpenUpdateSheet,
         onRequestNotificationPermission = onRequestNotificationPermission,
-        onSetAutoSmsDetect = onSetAutoSmsDetect,
-        onRequestSmsPermission = onRequestSmsPermission,
-        onScanRecentSms = onScanRecentSms,
-        onSetAutoNotifDetect = onSetAutoNotifDetect,
-        onOpenNotificationListenerSettings = onOpenNotificationListenerSettings,
         onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
-        onOpenAppBatteryDetails = onOpenAppBatteryDetails,
         onSetRecurringRemindersEnabled = onSetRecurringRemindersEnabled,
         onSetRecurringReminderHour = onSetRecurringReminderHour,
         onTestRecurringReminder = onTestRecurringReminder
