@@ -76,6 +76,7 @@ class RecurringActionReceiver : BroadcastReceiver() {
                     }
                     RecurringReminderManager.ACTION_SKIP_MONTH -> {
                         repo.skipRecurringForMonth(recId, targetYear, targetMonth)
+                        TodaySpendWidgetProvider.updateAllWidgets(appContext)
                     }
                 }
             } catch (_: Exception) {

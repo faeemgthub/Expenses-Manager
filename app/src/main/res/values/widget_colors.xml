@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light theme widget palette (Warm Ivory & Copper) -->
+    <color name="widget_bg_start">#FFFBF8F4</color>
+    <color name="widget_bg_center">#FFF7F2EC</color>
+    <color name="widget_bg_end">#FFF1EAE1</color>
+    <color name="widget_bg_stroke">#FFE2D6C9</color>
+
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_surface_secondary">#FFEFE7DE</color>
+    <color name="widget_surface_stroke">#FFE5DACD</color>
+    <color name="widget_divider">#FFE2D6C9</color>
+
+    <color name="widget_accent">#FFD47A4C</color>
+    <color name="widget_on_accent">#FFFFFFFF</color>
+
+    <color name="widget_text_primary">#FF191410</color>
+    <color name="widget_text_secondary">#FF6B5F55</color>
+
+    <color name="widget_income">#FF138A5B</color>
+    <color name="widget_expense">#FFCF4747</color>
+    <color name="widget_warning">#FFB87314</color>
+    <color name="widget_progress_track">#FFE5DACD</color>
+</resources>

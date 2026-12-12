@@ -11,5 +11,17 @@
     <string name="privacy_notice">Data stays on this device. No ads, no tracking.</string>
     <string name="pdf_footer">Generated offline by Expense Manager · 100% Private Local Data</string>
     <string name="widget_today_spend_label">Money Overview</string>
-    <string name="widget_today_spend_desc">Live-synced Available, Bank &amp; Cash balances, today\'s spend, monthly cashflow, budget/dues, and 1-tap quick add.</string>
+    <string name="widget_today_spend_desc">Interactive Money Overview with Available, Bank &amp; Cash balances, Income, Expenses, Dues, Today\'s Spending, privacy toggle, and quick actions.</string>
+    <string name="widget_cd_available_balance">Open Home financial overview</string>
+    <string name="widget_cd_bank_accounts">Open Bank accounts</string>
+    <string name="widget_cd_cash_accounts">Open Cash accounts</string>
+    <string name="widget_cd_monthly_income">Open Monthly Income report</string>
+    <string name="widget_cd_monthly_expenses">Open Monthly Expenses report</string>
+    <string name="widget_cd_upcoming_dues">Open Upcoming Commitments and Dues</string>
+    <string name="widget_cd_today_spending">Open Today\'s Transactions</string>
+    <string name="widget_cd_add_expense">Add Expense</string>
+    <string name="widget_cd_add_income">Add Income</string>
+    <string name="widget_cd_add_card">Add Credit Card</string>
+    <string name="widget_cd_refresh">Refresh widget data</string>
+    <string name="widget_cd_toggle_visibility">Toggle hide or show balances</string>
 </resources>

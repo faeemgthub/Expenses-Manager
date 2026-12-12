@@ -72,6 +72,7 @@ import com.example.ui.sheets.MonthlyBudgetSheetContent
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
 import com.example.widget.TodaySpendWidgetProvider
+import com.example.widget.WidgetRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +91,8 @@ class MainActivity : ComponentActivity() {
     private val pendingSharedSms = mutableStateOf<String?>(null)
     private val pendingOpenUpdate = mutableStateOf(false)
     private val pendingQuickAddMode = mutableStateOf<String?>(null)
+    private val pendingWidgetRoute = mutableStateOf<Pair<Int, String>?>(null)
+    private var widgetRouteSeq = 0
     private val pendingEditTxId = mutableStateOf<Long?>(null)
     private val pendingConfirmRecurringId = mutableStateOf<Long?>(null)
     private val pendingPayLoanId = mutableStateOf<Long?>(null)
@@ -126,6 +129,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeOpenUpdate = { pendingOpenUpdate.value = false },
                     quickAddModeFromWidget = pendingQuickAddMode.value,
                     onConsumeQuickAddMode = { pendingQuickAddMode.value = null },
+                    widgetRouteRequest = pendingWidgetRoute.value,
+                    onConsumeWidgetRoute = { pendingWidgetRoute.value = null },
                     editTxIdFromNotification = pendingEditTxId.value,
                     onConsumeEditTxId = { pendingEditTxId.value = null },
                     confirmRecurringIdFromNotification = pendingConfirmRecurringId.value,
@@ -171,8 +176,14 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE, false) == true) {
             pendingOpenUpdate.value = true
         }
-        intent?.getStringExtra(TodaySpendWidgetProvider.EXTRA_QUICK_ADD_MODE)?.takeIf { it.isNotBlank() }?.let {
-            pendingQuickAddMode.value = it
+        val widgetRoute = intent?.getStringExtra(TodaySpendWidgetProvider.EXTRA_WIDGET_ROUTE)?.takeIf { it.isNotBlank() }
+        if (widgetRoute != null) {
+            widgetRouteSeq += 1
+            pendingWidgetRoute.value = widgetRouteSeq to widgetRoute
+        } else {
+            intent?.getStringExtra(TodaySpendWidgetProvider.EXTRA_QUICK_ADD_MODE)?.takeIf { it.isNotBlank() }?.let {
+                pendingQuickAddMode.value = it
+            }
         }
         val recConfirmId = intent?.getLongExtra(RecurringReminderManager.EXTRA_CONFIRM_RECURRING_ID, -1L) ?: -1L
         if (recConfirmId > 0L) {
@@ -199,6 +210,8 @@ private fun ExpenseManagerApp(
     onConsumeOpenUpdate: () -> Unit,
     quickAddModeFromWidget: String?,
     onConsumeQuickAddMode: () -> Unit,
+    widgetRouteRequest: Pair<Int, String>?,
+    onConsumeWidgetRoute: () -> Unit,
     editTxIdFromNotification: Long?,
     onConsumeEditTxId: () -> Unit,
     confirmRecurringIdFromNotification: Long?,
@@ -275,6 +288,11 @@ private fun ExpenseManagerApp(
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
     var confirmingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
     var showAdjustBalancesSheet by remember { mutableStateOf(false) }
+    var openCommitmentsTrigger by remember { mutableIntStateOf(0) }
+    var todayFilterTrigger by remember { mutableIntStateOf(0) }
+    var focusedAccountGroup by remember { mutableStateOf<String?>(null) }
+    var widgetReportFilter by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    var reportFilterSeq by remember { mutableIntStateOf(0) }
 
     fun clearOcrPrefills() {
         ocrAmountPrefill = ""
@@ -365,7 +383,7 @@ private fun ExpenseManagerApp(
         }
     }
 
-    // Open Add Sheet automatically when launched from Home Screen Widget quick-add buttons
+    // Open Add Sheet automatically when launched from legacy widget quick-add extra
     LaunchedEffect(quickAddModeFromWidget, uiState.isInitialized) {
         if (uiState.isInitialized && !quickAddModeFromWidget.isNullOrBlank()) {
             editingTx = null
@@ -374,19 +392,87 @@ private fun ExpenseManagerApp(
                 "INCOME" -> {
                     addSheetInitialMode = AddSheetMode.INCOME
                     addSheetInitialPm = null
+                    viewModel.selectTab(MainTab.SPEND)
+                    showAddTxSheet = true
                 }
                 "CARD" -> {
-                    addSheetInitialMode = AddSheetMode.EXPENSE
-                    addSheetInitialPm = uiState.cards.firstOrNull()?.let { "c:${it.id}" }
+                    viewModel.selectTab(MainTab.DEBTS)
+                    debtSheet = DebtSheetState.EditCard(null)
                 }
                 else -> {
                     addSheetInitialMode = AddSheetMode.EXPENSE
                     addSheetInitialPm = null
+                    viewModel.selectTab(MainTab.SPEND)
+                    showAddTxSheet = true
                 }
             }
-            viewModel.selectTab(MainTab.SPEND)
-            showAddTxSheet = true
             onConsumeQuickAddMode()
+        }
+    }
+
+    // Handle all Money Overview interactive widget deep-link routes
+    LaunchedEffect(widgetRouteRequest, uiState.isInitialized) {
+        if (uiState.isInitialized && widgetRouteRequest != null) {
+            when (widgetRouteRequest.second) {
+                WidgetRoute.HOME -> {
+                    focusedAccountGroup = null
+                    viewModel.selectTab(MainTab.SPEND)
+                }
+                WidgetRoute.ACCOUNTS_BANK -> {
+                    focusedAccountGroup = "BANK"
+                    viewModel.selectTab(MainTab.DEBTS)
+                }
+                WidgetRoute.ACCOUNTS_CASH -> {
+                    focusedAccountGroup = "CASH"
+                    viewModel.selectTab(MainTab.DEBTS)
+                }
+                WidgetRoute.REPORTS_INCOME -> {
+                    reportFilterSeq += 1
+                    widgetReportFilter = reportFilterSeq to true
+                    viewModel.selectTab(MainTab.INSIGHTS)
+                }
+                WidgetRoute.REPORTS_EXPENSE -> {
+                    reportFilterSeq += 1
+                    widgetReportFilter = reportFilterSeq to false
+                    viewModel.selectTab(MainTab.INSIGHTS)
+                }
+                WidgetRoute.COMMITMENTS -> {
+                    viewModel.selectTab(MainTab.SPEND)
+                    openCommitmentsTrigger += 1
+                }
+                WidgetRoute.TODAY_TRANSACTIONS -> {
+                    viewModel.selectTab(MainTab.TRANSACTIONS)
+                    todayFilterTrigger += 1
+                }
+                WidgetRoute.ADD_EXPENSE -> {
+                    clearOcrPrefills()
+                    editingTx = null
+                    smsPrefill = ""
+                    addSheetInitialMode = AddSheetMode.EXPENSE
+                    addSheetInitialPm = null
+                    viewModel.selectTab(MainTab.SPEND)
+                    showAddTxSheet = true
+                }
+                WidgetRoute.ADD_INCOME -> {
+                    clearOcrPrefills()
+                    editingTx = null
+                    smsPrefill = ""
+                    addSheetInitialMode = AddSheetMode.INCOME
+                    addSheetInitialPm = null
+                    viewModel.selectTab(MainTab.SPEND)
+                    showAddTxSheet = true
+                }
+                WidgetRoute.ADD_CARD -> {
+                    focusedAccountGroup = null
+                    viewModel.selectTab(MainTab.DEBTS)
+                    debtSheet = DebtSheetState.EditCard(null)
+                }
+                WidgetRoute.BUDGET -> {
+                    viewModel.selectTab(MainTab.SPEND)
+                    showBudgetSheet = true
+                }
+            }
+            onConsumeWidgetRoute()
         }
     }
 
@@ -777,7 +863,8 @@ private fun ExpenseManagerApp(
                                         },
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
-                                        onScanReceipt = { launchReceiptScanner() }
+                                        onScanReceipt = { launchReceiptScanner() },
+                                        openCommitmentsTrigger = openCommitmentsTrigger
                                     )
                                     MainTab.TRANSACTIONS -> TransactionsScreen(
                                         uiState = uiState,
@@ -795,7 +882,8 @@ private fun ExpenseManagerApp(
                                         onDuplicateTransaction = viewModel::duplicateTransaction,
                                         onDeleteTransactionsBatch = viewModel::deleteTransactionsBatch,
                                         onDuplicateTransactionsBatch = viewModel::duplicateTransactionsBatch,
-                                        onDeleteTransfer = viewModel::deleteTransfer
+                                        onDeleteTransfer = viewModel::deleteTransfer,
+                                        todayFilterTrigger = todayFilterTrigger
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
                                         uiState = uiState,
@@ -831,7 +919,9 @@ private fun ExpenseManagerApp(
                                         onAddIou = viewModel::addIou,
                                         onSettleIou = viewModel::settleIou,
                                         onDeleteIou = viewModel::deleteIou,
-                                        onAdjustBalances = { showAdjustBalancesSheet = true }
+                                        onAdjustBalances = { showAdjustBalancesSheet = true },
+                                        focusedAccountGroup = focusedAccountGroup,
+                                        onClearAccountGroupFocus = { focusedAccountGroup = null }
                                     )
                                     MainTab.INSIGHTS -> InsightsScreen(
                                         uiState = uiState,
@@ -862,7 +952,8 @@ private fun ExpenseManagerApp(
                                         onCreateGoal = viewModel::createGoal,
                                         onAddFundsToGoal = viewModel::addFundsToGoal,
                                         onDeleteGoal = viewModel::deleteGoal,
-                                        onShowToast = viewModel::showToast
+                                        onShowToast = viewModel::showToast,
+                                        widgetReportFilter = widgetReportFilter
                                     )
                                     MainTab.MORE -> MoreScreen(
                                         uiState = uiState,

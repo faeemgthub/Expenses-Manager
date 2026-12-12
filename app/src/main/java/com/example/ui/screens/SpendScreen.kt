@@ -86,12 +86,19 @@ fun SpendScreen(
     onAdjustBalances: () -> Unit,
     onGoToTransactions: () -> Unit = {},
     onScanReceipt: () -> Unit = {},
+    openCommitmentsTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
     var cashflowSheetDirection by remember { mutableStateOf<CashflowSheetKind?>(null) }
     var showAlertsSheet by remember { mutableStateOf(false) }
     var showAllCommitmentsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openCommitmentsTrigger) {
+        if (openCommitmentsTrigger > 0) {
+            showAllCommitmentsSheet = true
+        }
+    }
 
     val monthItems = remember(uiState.transactions, uiState.viewYear, uiState.viewMonth) {
         uiState.transactionsForMonth()

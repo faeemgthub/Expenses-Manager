@@ -50,6 +50,7 @@ private enum class LedgerTab(val label: String) {
 }
 
 private enum class LedgerScope(val label: String) {
+    TODAY("Today"),
     MONTH("Month"),
     ALL_TIME("All Time")
 }
@@ -97,6 +98,7 @@ fun TransactionsScreen(
     onDeleteTransactionsBatch: (List<TransactionEntity>) -> Unit,
     onDuplicateTransactionsBatch: (List<TransactionEntity>) -> Unit,
     onDeleteTransfer: (TransferEntity) -> Unit,
+    todayFilterTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -110,19 +112,30 @@ fun TransactionsScreen(
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     val isMultiSelect = selectedIds.isNotEmpty()
 
+    LaunchedEffect(todayFilterTrigger) {
+        if (todayFilterTrigger > 0) {
+            scope = LedgerScope.TODAY
+            activeTab = LedgerTab.ALL
+            query = ""
+            selectedCategory = null
+            selectedAccountKey = null
+        }
+    }
+
     BackHandler(enabled = isMultiSelect) {
         selectedIds = emptySet()
     }
 
+    val todayKey = MoneyUtils.todayYmd()
     val monthKey = MoneyUtils.yearMonthKey(uiState.viewYear, uiState.viewMonth)
     val monthLabel = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
 
-    val scopedTransactions = remember(uiState.transactions, scope, monthKey) {
+    val scopedTransactions = remember(uiState.transactions, scope, monthKey, todayKey) {
         val unique = uiState.transactions.distinctBy { it.id }
-        val base = if (scope == LedgerScope.MONTH) {
-            unique.filter { it.date.trim().startsWith(monthKey) }
-        } else {
-            unique
+        val base = when (scope) {
+            LedgerScope.TODAY -> unique.filter { it.date.trim().take(10) == todayKey }
+            LedgerScope.MONTH -> unique.filter { it.date.trim().startsWith(monthKey) }
+            LedgerScope.ALL_TIME -> unique
         }
         base.sortedWith(compareByDescending<TransactionEntity> { it.date.trim().take(10) }.thenByDescending { it.id })
     }
@@ -164,7 +177,11 @@ fun TransactionsScreen(
         uiState.transfers
             .distinctBy { it.id }
             .filter { tr ->
-                val scopeOk = scope == LedgerScope.ALL_TIME || tr.date.trim().startsWith(monthKey)
+                val scopeOk = when (scope) {
+                    LedgerScope.TODAY -> tr.date.trim().take(10) == todayKey
+                    LedgerScope.MONTH -> tr.date.trim().startsWith(monthKey)
+                    LedgerScope.ALL_TIME -> true
+                }
                 val accOk = selectedAccountKey == null ||
                     tr.fromAccount == selectedAccountKey ||
                     tr.toAccount == selectedAccountKey
@@ -355,11 +372,46 @@ fun TransactionsScreen(
                             }
                         }
 
+                        if (scope == LedgerScope.TODAY) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { scope = LedgerScope.MONTH }
+                                    .testTag("ledger_today_chip"),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Today",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear today filter",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         Surface(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable {
-                                    scope = if (scope == LedgerScope.MONTH) LedgerScope.ALL_TIME else LedgerScope.MONTH
+                                    scope = when (scope) {
+                                        LedgerScope.TODAY -> LedgerScope.MONTH
+                                        LedgerScope.MONTH -> LedgerScope.ALL_TIME
+                                        LedgerScope.ALL_TIME -> LedgerScope.MONTH
+                                    }
                                 }
                                 .testTag("ledger_scope_toggle"),
                             shape = CircleShape,
@@ -370,7 +422,11 @@ fun TransactionsScreen(
                             )
                         ) {
                             Text(
-                                text = if (scope == LedgerScope.ALL_TIME) "All Time" else "All",
+                                text = when (scope) {
+                                    LedgerScope.TODAY -> "Month"
+                                    LedgerScope.ALL_TIME -> "All Time"
+                                    LedgerScope.MONTH -> "All"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (scope == LedgerScope.ALL_TIME) MaterialTheme.colorScheme.onPrimary else mc.mutedText,

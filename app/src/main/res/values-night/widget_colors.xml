@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark theme widget palette (Premium Copper & Charcoal) -->
+    <color name="widget_bg_start">#FF15120F</color>
+    <color name="widget_bg_center">#FF1B1511</color>
+    <color name="widget_bg_end">#FF211A15</color>
+    <color name="widget_bg_stroke">#FF352A22</color>
+
+    <color name="widget_surface">#FF241D18</color>
+    <color name="widget_surface_secondary">#FF30251E</color>
+    <color name="widget_surface_stroke">#FF3A2E26</color>
+    <color name="widget_divider">#FF352A22</color>
+
+    <color name="widget_accent">#FFE99A70</color>
+    <color name="widget_on_accent">#FF15120F</color>
+
+    <color name="widget_text_primary">#FFF5F0EA</color>
+    <color name="widget_text_secondary">#FFB8ADA3</color>
+
+    <color name="widget_income">#FF36C98B</color>
+    <color name="widget_expense">#FFF07878</color>
+    <color name="widget_warning">#FFE9B44C</color>
+    <color name="widget_progress_track">#FF352A22</color>
+</resources>

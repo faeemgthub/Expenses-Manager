@@ -5,9 +5,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg_espresso"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="16dp">
 
-    <!-- Top Header: Available Balance Overline + Live Sync Pill -->
+    <!-- A. Header: AVAILABLE BALANCE + Real Last-Updated Refresh + Eye Privacy Toggle -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -20,322 +20,539 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
-            android:letterSpacing="0.08"
+            android:letterSpacing="0.09"
             android:maxLines="1"
             android:text="AVAILABLE BALANCE"
-            android:textColor="#B8ADA3"
-            android:textSize="10sp"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
-        <TextView
+        <LinearLayout
             android:id="@+id/widget_refresh_btn"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="30dp"
             android:background="@drawable/widget_pill_surface"
+            android:contentDescription="@string/widget_cd_refresh"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingStart="9dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="9dp"
-            android:paddingBottom="3dp"
-            android:text="↻ Sync"
-            android:textColor="#E99A70"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_widget_refresh" />
+
+            <TextView
+                android:id="@+id/widget_updated_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:maxLines="1"
+                android:text="Updated --:--"
+                android:textColor="@color/widget_accent"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ImageView
+            android:id="@+id/widget_hide_btn"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_pill_surface"
+            android:contentDescription="@string/widget_cd_toggle_visibility"
+            android:padding="6dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_eye" />
     </LinearLayout>
 
-    <!-- Hero Balance + Today's Spend Badge -->
+    <!-- Dominant Hero Available Balance -->
     <LinearLayout
+        android:id="@+id/widget_balance_section"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_marginTop="4dp"
+        android:contentDescription="@string/widget_cd_available_balance"
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/widget_balance_amount"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
             android:maxLines="1"
-            android:text="₹0"
-            android:textColor="#F5F0EA"
-            android:textSize="26sp"
+            android:text="₹0.00"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="30sp"
             android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/widget_pill_surface"
-            android:gravity="center_vertical"
-            android:orientation="vertical"
-            android:paddingStart="10dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="4dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="TODAY SPENT"
-                android:textColor="#B8ADA3"
-                android:textSize="8sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/widget_today_amount"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="₹0"
-                android:textColor="#F07878"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
     </LinearLayout>
 
-    <!-- Bank & Cash Balance Breakdown Row -->
+    <!-- B. Bank & Cash Accounts Side-by-Side -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
         <LinearLayout
+            android:id="@+id/widget_bank_card"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
+            android:background="@drawable/widget_card_surface"
+            android:contentDescription="@string/widget_cd_bank_accounts"
             android:orientation="vertical"
-            android:paddingStart="10dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="6dp">
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp">
 
-            <TextView
-                android:id="@+id/widget_bank_label"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Bank"
-                android:textColor="#B8ADA3"
-                android:textSize="10sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_widget_bank" />
+
+                <TextView
+                    android:id="@+id/widget_bank_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Bank"
+                    android:textColor="@color/widget_text_secondary"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_bank_amount"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
                 android:maxLines="1"
                 android:text="₹0"
-                android:textColor="#F5F0EA"
-                android:textSize="13sp"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/widget_cash_card"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
+            android:background="@drawable/widget_card_surface"
+            android:contentDescription="@string/widget_cd_cash_accounts"
             android:orientation="vertical"
-            android:paddingStart="10dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="6dp">
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp">
 
-            <TextView
-                android:id="@+id/widget_cash_label"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Cash"
-                android:textColor="#B8ADA3"
-                android:textSize="10sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_widget_cash" />
+
+                <TextView
+                    android:id="@+id/widget_cash_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Cash"
+                    android:textColor="@color/widget_text_secondary"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_cash_amount"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
                 android:maxLines="1"
                 android:text="₹0"
-                android:textColor="#36C98B"
-                android:textSize="13sp"
+                android:textColor="@color/widget_income"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 3-Column Monthly KPI Row: Income, Expenses, Budget Left / Dues -->
+    <!-- C. Financial Summary: Monthly Income, Monthly Expenses, Upcoming Dues -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="horizontal">
 
         <LinearLayout
+            android:id="@+id/widget_income_card"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
+            android:background="@drawable/widget_card_surface"
+            android:contentDescription="@string/widget_cd_monthly_income"
             android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="5dp">
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Month In"
-                android:textColor="#B8ADA3"
-                android:textSize="9sp" />
+                android:text="Income"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
 
             <TextView
                 android:id="@+id/widget_month_income"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
                 android:maxLines="1"
-                android:text="+₹0"
-                android:textColor="#36C98B"
-                android:textSize="12sp"
+                android:text="₹0"
+                android:textColor="@color/widget_income"
+                android:textSize="14.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/widget_expense_card"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="7dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
+            android:background="@drawable/widget_card_surface"
+            android:contentDescription="@string/widget_cd_monthly_expenses"
             android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="5dp">
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Month Out"
-                android:textColor="#B8ADA3"
-                android:textSize="9sp" />
+                android:text="Expenses"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
 
             <TextView
                 android:id="@+id/widget_month_expense"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="₹0"
+                android:textColor="@color/widget_expense"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_dues_card"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="7dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_card_surface"
+            android:contentDescription="@string/widget_cd_upcoming_dues"
+            android:orientation="vertical"
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="-₹0"
-                android:textColor="#F07878"
+                android:text="Dues"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/widget_upcoming_dues"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="₹0"
+                android:textColor="@color/widget_warning"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- D. Separate Today's Spending Section -->
+    <LinearLayout
+        android:id="@+id/widget_today_section"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:contentDescription="@string/widget_cd_today_spending"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:maxLines="1"
+                android:text="TODAY'S SPENDING"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/widget_today_amount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:text="₹0"
+                    android:textColor="@color/widget_expense"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_today_delta"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text=""
+                    android:textColor="@color/widget_text_secondary"
+                    android:textSize="10.5sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_today_count_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_pill_surface"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:text="0 transactions"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Optional Single-Priority Financial Insight (Budget / Next EMI / Next Bill / Goal) -->
+    <LinearLayout
+        android:id="@+id/widget_insight_section"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/widget_card_surface"
+        android:orientation="vertical"
+        android:paddingStart="11dp"
+        android:paddingTop="7dp"
+        android:paddingEnd="11dp"
+        android:paddingBottom="7dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widget_insight_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Monthly Budget"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_insight_value"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="₹0 left"
+                android:textColor="@color/widget_accent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/widget_insight_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="5dp"
+            android:layout_marginTop="5dp"
+            android:max="100"
+            android:progress="0"
+            android:progressDrawable="@drawable/widget_progress_copper"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Flexible Spacer -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <!-- Subtle Hairline Divider -->
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="10dp"
+        android:background="@color/widget_divider"
+        android:contentDescription="@null" />
+
+    <!-- E. Quick Actions Row: Expense, Income, Add Card -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/widget_add_expense"
+            android:layout_width="0dp"
+            android:layout_height="54dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_btn_copper"
+            android:contentDescription="@string/widget_cd_add_expense"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_widget_add" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:maxLines="1"
+                android:text="Expense"
+                android:textColor="@color/widget_on_accent"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/widget_add_income"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_height="54dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
-            android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="5dp">
+            android:background="@drawable/widget_btn_surface"
+            android:contentDescription="@string/widget_cd_add_income"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_widget_trending_up" />
 
             <TextView
-                android:id="@+id/widget_third_kpi_label"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
-                android:text="Dues Left"
-                android:textColor="#B8ADA3"
-                android:textSize="9sp" />
-
-            <TextView
-                android:id="@+id/widget_third_kpi_value"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="₹0"
-                android:textColor="#E9B44C"
+                android:text="Income"
+                android:textColor="@color/widget_text_primary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
-    </LinearLayout>
 
-    <!-- Status Summary Footer: Upcoming Dues / Card Balance / Today Count -->
-    <TextView
-        android:id="@+id/widget_subtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="All dues cleared · 0 entries today"
-        android:textColor="#B8ADA3"
-        android:textSize="10.5sp" />
-
-    <!-- Quick Add Action Buttons -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/widget_add_expense"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_weight="1.25"
-            android:background="@drawable/widget_btn_copper"
-            android:gravity="center"
-            android:maxLines="1"
-            android:text="+ Expense"
-            android:textColor="#15120F"
-            android:textSize="11.5sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_add_income"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:background="@drawable/widget_pill_surface"
-            android:gravity="center"
-            android:maxLines="1"
-            android:text="+ Income"
-            android:textColor="#36C98B"
-            android:textSize="11.5sp"
-            android:textStyle="bold" />
-
-        <TextView
+        <LinearLayout
             android:id="@+id/widget_add_card"
             android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="6dp"
-            android:layout_weight="0.9"
-            android:background="@drawable/widget_pill_surface"
+            android:layout_height="54dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_btn_surface"
+            android:contentDescription="@string/widget_cd_add_card"
             android:gravity="center"
-            android:maxLines="1"
-            android:text="+ Card"
-            android:textColor="#F5F0EA"
-            android:textSize="11.5sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_widget_credit_card" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:maxLines="1"
+                android:text="Add Card"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
 </LinearLayout>

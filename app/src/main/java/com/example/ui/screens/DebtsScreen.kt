@@ -93,6 +93,8 @@ fun DebtsScreen(
     onSettleIou: (IouEntity, String) -> Unit,
     onDeleteIou: (IouEntity) -> Unit,
     onAdjustBalances: () -> Unit,
+    focusedAccountGroup: String? = null,
+    onClearAccountGroupFocus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -334,18 +336,43 @@ fun DebtsScreen(
         // SECTION 2: ASSETS (Bank, Cash, Savings Goals)
         // ============================================================
         item(key = "accounts_assets") {
+            val isCashAccount: (com.example.data.AccountEntity) -> Boolean = { acc ->
+                val lower = acc.name.lowercase(Locale.getDefault())
+                lower.contains("cash") || lower.contains("wallet")
+            }
+            val displayedAccounts = when (focusedAccountGroup) {
+                "BANK" -> uiState.accounts.filter { !isCashAccount(it) }.ifEmpty { uiState.accounts }
+                "CASH" -> uiState.accounts.filter { isCashAccount(it) }.ifEmpty { uiState.accounts }
+                else -> uiState.accounts
+            }
+            val sectionTitle = when (focusedAccountGroup) {
+                "BANK" -> "Bank Accounts"
+                "CASH" -> "Cash Accounts"
+                else -> "Assets"
+            }
+            val sectionTotal = when (focusedAccountGroup) {
+                "BANK", "CASH" -> MoneyUtils.round2(displayedAccounts.sumOf { it.balance })
+                else -> totalAssets
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
-                    title = "Assets",
-                    subtitle = MoneyUtils.displayMoney(totalAssets, uiState.currency, uiState.hideBalances),
-                    actionLabel = "+ Add",
-                    onAction = { onOpenSheet(DebtSheetState.EditAccount(null)) }
+                    title = sectionTitle,
+                    subtitle = MoneyUtils.displayMoney(sectionTotal, uiState.currency, uiState.hideBalances),
+                    actionLabel = if (focusedAccountGroup != null) "Show all" else "+ Add",
+                    onAction = {
+                        if (focusedAccountGroup != null) {
+                            onClearAccountGroupFocus()
+                        } else {
+                            onOpenSheet(DebtSheetState.EditAccount(null))
+                        }
+                    }
                 )
 
                 FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
-                    uiState.accounts.forEachIndexed { idx, acc ->
+                    displayedAccounts.forEachIndexed { idx, acc ->
                         if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
-                        val isCash = acc.name.contains("cash", ignoreCase = true)
+                        val isCash = isCashAccount(acc)
                         FintechSettingsRow(
                             icon = if (isCash) Icons.Rounded.Payments else Icons.Rounded.AccountBalance,
                             iconTint = if (isCash) mc.income else MaterialTheme.colorScheme.primary,

@@ -91,6 +91,7 @@ fun InsightsScreen(
     onAddFundsToGoal: (SavingsGoalEntity, Double, String) -> Unit,
     onDeleteGoal: (SavingsGoalEntity, String) -> Unit,
     onShowToast: (String) -> Unit,
+    widgetReportFilter: Pair<Int, Boolean>? = null,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -98,6 +99,12 @@ fun InsightsScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var showIncomeBreakdown by remember { mutableStateOf(false) }
     var selectedTrendIdx by remember { mutableIntStateOf(5) }
+
+    LaunchedEffect(widgetReportFilter) {
+        if (widgetReportFilter != null) {
+            showIncomeBreakdown = widgetReportFilter.second
+        }
+    }
 
     val curKey = MoneyUtils.yearMonthKey(uiState.viewYear, uiState.viewMonth)
     val monthShort = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
