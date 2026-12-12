@@ -746,11 +746,16 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     @OptIn(FlowPreview::class)
     private fun startWidgetRefreshObserver() {
         viewModelScope.launch {
-            combine(repo.transactions, repo.preferences.map { it.hideBalances to it.currency }) { txs, p ->
-                txs to p
+            combine(
+                dbBundleFlow,
+                repo.preferences.map {
+                    listOf(it.hideBalances, it.currency, it.monthlyBudget, it.skippedRecurringKeys)
+                }
+            ) { db, p ->
+                db to p
             }
                 .drop(1)
-                .debounce(400L)
+                .debounce(150L)
                 .collect {
                     TodaySpendWidgetProvider.updateAllWidgets(getApplication())
                 }

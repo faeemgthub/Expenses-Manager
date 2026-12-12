@@ -148,11 +148,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeCounter.intValue += 1
+        TodaySpendWidgetProvider.updateAllWidgets(this)
     }
 
     override fun onStop() {
         super.onStop()
         viewModel.onAppBackgrounded()
+        TodaySpendWidgetProvider.updateAllWidgets(this)
     }
 
     override fun onStart() {

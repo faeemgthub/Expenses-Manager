@@ -100,7 +100,8 @@ fun SpendScreen(
         uiState.transactionsForPrevMonth()
     }
 
-    val totalLiquid = remember(uiState.accounts) { uiState.accounts.sumOf { it.balance } }
+    val bankCashSplit = remember(uiState.accounts) { MoneyUtils.splitBankAndCash(uiState.accounts) }
+    val totalLiquid = bankCashSplit.total
     val monthIncome = remember(monthItems) { monthItems.filter { it.isIncome }.sumOf { it.amount } }
     val monthExpense = remember(monthItems) { monthItems.filter { !it.isIncome }.sumOf { it.amount } }
     val monthIncomeCount = remember(monthItems) { monthItems.count { it.isIncome } }
@@ -463,6 +464,120 @@ fun SpendScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("home_available_balance")
                         )
+
+                        // Bank & Cash Breakdown Strip
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_bank_balance"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.surfacePill.copy(alpha = if (mc.isDark) 0.72f else 0.85f),
+                                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.75f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountBalance,
+                                            contentDescription = "Bank balance",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (bankCashSplit.bankCount > 1) "Bank (${bankCashSplit.bankCount})" else "Bank",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = MoneyUtils.displayMoney(
+                                                bankCashSplit.bankTotal,
+                                                uiState.currency,
+                                                uiState.hideBalances,
+                                                compact = abs(bankCashSplit.bankTotal) >= 1_000_000.0
+                                            ),
+                                            style = MoneyTextStyles.rowAmount.copy(
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (bankCashSplit.bankTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_cash_balance"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.surfacePill.copy(alpha = if (mc.isDark) 0.72f else 0.85f),
+                                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.75f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(mc.income.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Payments,
+                                            contentDescription = "Cash balance",
+                                            tint = mc.income,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (bankCashSplit.cashCount > 1) "Cash (${bankCashSplit.cashCount})" else "Cash",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = MoneyUtils.displayMoney(
+                                                bankCashSplit.cashTotal,
+                                                uiState.currency,
+                                                uiState.hideBalances,
+                                                compact = abs(bankCashSplit.cashTotal) >= 1_000_000.0
+                                            ),
+                                            style = MoneyTextStyles.rowAmount.copy(
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (bankCashSplit.cashTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

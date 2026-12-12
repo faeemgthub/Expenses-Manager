@@ -903,4 +903,36 @@ object MoneyUtils {
             category = category
         )
     }
+
+    data class BankCashSplit(
+        val bankTotal: Double,
+        val cashTotal: Double,
+        val bankCount: Int,
+        val cashCount: Int
+    ) {
+        val total: Double get() = addMoney(bankTotal, cashTotal)
+    }
+
+    fun splitBankAndCash(accounts: List<AccountEntity>): BankCashSplit {
+        var bank = 0.0
+        var cash = 0.0
+        var bankCnt = 0
+        var cashCnt = 0
+        accounts.forEach { acc ->
+            val name = acc.name.trim().lowercase(Locale.US)
+            if (name.contains("cash") || name.contains("wallet")) {
+                cash = addMoney(cash, acc.balance)
+                cashCnt++
+            } else {
+                bank = addMoney(bank, acc.balance)
+                bankCnt++
+            }
+        }
+        return BankCashSplit(
+            bankTotal = round2(bank),
+            cashTotal = round2(cash),
+            bankCount = bankCnt,
+            cashCount = cashCnt
+        )
+    }
 }

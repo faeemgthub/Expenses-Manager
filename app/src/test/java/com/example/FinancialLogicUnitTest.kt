@@ -142,4 +142,58 @@ class FinancialLogicUnitTest {
         assertEquals(-25, com.example.ui.screens.computeCategoryMoMChangePct(750.0, 1000.0))
         assertNull(com.example.ui.screens.computeCategoryMoMChangePct(500.0, 0.0))
     }
+
+    @Test
+    fun `bank and cash split accurately separates bank accounts from cash wallets`() {
+        val accounts = listOf(
+            AccountEntity(1L, "HDFC Bank", 45000.50),
+            AccountEntity(2L, "SBI Savings", 15000.25),
+            AccountEntity(3L, "Cash", 3200.00),
+            AccountEntity(4L, "Pocket Wallet", 800.25)
+        )
+        val split = MoneyUtils.splitBankAndCash(accounts)
+        assertEquals(60000.75, split.bankTotal, 0.001)
+        assertEquals(4000.25, split.cashTotal, 0.001)
+        assertEquals(64001.00, split.total, 0.001)
+        assertEquals(2, split.bankCount)
+        assertEquals(2, split.cashCount)
+    }
+
+    @Test
+    fun `widget financial snapshot matches bank cash today monthly cashflow budget and dues`() {
+        val accounts = listOf(
+            AccountEntity(1L, "Bank", 50000.0),
+            AccountEntity(2L, "Cash", 5000.0)
+        )
+        val txs = listOf(
+            TransactionEntity(1L, 80000.0, "Income", true, "Salary", "", "2026-12-01", "a:1", null),
+            TransactionEntity(2L, 1200.0, "Food", false, "Dinner", "", "2026-12-12", "a:1", null),
+            TransactionEntity(3L, 300.0, "Food", false, "Coffee", "", "2026-12-12", "a:2", null),
+            TransactionEntity(4L, 8500.0, "Bills", false, "Electricity", "", "2026-12-05", "a:1", null)
+        )
+        val cards = listOf(CreditCardEntity(1L, "Visa", "1234", 100000.0, 4500.0, 20))
+        val recurring = listOf(RecurringEntity(1L, "Internet", 1000.0, "Bills", 18, null))
+        val prefs = AppPreferences(monthlyBudget = 25000.0, currency = "₹")
+
+        val snap = com.example.widget.computeWidgetFinancialSnapshot(
+            accounts = accounts,
+            transactions = txs,
+            cards = cards,
+            loans = emptyList(),
+            recurring = recurring,
+            prefs = prefs,
+            todayYmd = "2026-12-12",
+            yearMonth = 2026 to 11
+        )
+        assertEquals(55000.0, snap.availableBalance, 0.001)
+        assertEquals(50000.0, snap.bankBalance, 0.001)
+        assertEquals(5000.0, snap.cashBalance, 0.001)
+        assertEquals(1500.0, snap.todaySpent, 0.001)
+        assertEquals(2, snap.todayCount)
+        assertEquals(80000.0, snap.monthIncome, 0.001)
+        assertEquals(10000.0, snap.monthExpense, 0.001)
+        assertEquals(15000.0, snap.budgetRemaining ?: 0.0, 0.001)
+        assertEquals(4500.0, snap.cardOutstanding, 0.001)
+        assertEquals(5500.0, snap.upcomingDues, 0.001)
+    }
 }
