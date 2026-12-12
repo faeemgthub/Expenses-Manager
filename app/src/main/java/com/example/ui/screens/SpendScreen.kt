@@ -36,6 +36,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -58,6 +61,8 @@ import com.example.ui.ExpenseUiState
 import com.example.ui.TxTypeFilter
 import com.example.ui.components.*
 import com.example.ui.sheets.AddSheetMode
+import com.example.ui.sheets.CashflowSheetKind
+import com.example.ui.sheets.CashflowTransactionsSheetContent
 import com.example.ui.theme.IncomeGreenDeep
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
@@ -67,10 +72,12 @@ import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpendScreen(
     uiState: ExpenseUiState,
@@ -108,6 +115,7 @@ fun SpendScreen(
     var armedDeleteId by remember { mutableStateOf<Long?>(null) }
     var txTypeFilter by remember { mutableStateOf(TxTypeFilter.ALL) }
     var showMonthMenu by remember { mutableStateOf(false) }
+    var cashflowSheetKind by remember { mutableStateOf<CashflowSheetKind?>(null) }
 
     LaunchedEffect(armedDeleteId) {
         if (armedDeleteId != null) {
@@ -384,7 +392,7 @@ fun SpendScreen(
                     onEditBudget = onEditBudget
                 )
 
-                // Connected 3-Tile Row: In | Out | Kept (Material 3 Expressive segmented corners + animated liquid fill)
+                // Connected 3-Tile Row: In | Out | Kept (Material 3 Expressive segmented corners + directional animations)
                 val maxFlow = max(totalIncome, max(totalSpent, abs(netKept))).coerceAtLeast(1.0)
                 val inFill = if (totalIncome > 0) (totalIncome / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
                 val outFill = if (totalSpent > 0) (totalSpent / maxFlow).toFloat().coerceIn(0.18f, 0.92f) else 0.12f
@@ -402,16 +410,17 @@ fun SpendScreen(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         deltaPct = incDeltaPct,
-                        fallbackDetail = if (incomeCount > 0) "$incomeCount ${if (incomeCount == 1) "entry" else "entries"}" else "No income",
+                        fallbackDetail = if (incomeCount > 0) "$incomeCount ${if (incomeCount == 1) "entry" else "entries"}" else "Tap to view",
                         icon = Icons.Rounded.SouthWest,
                         iconBg = IncomeGreenDeep,
                         iconTint = Color(0xFF86EFAC),
                         amountColor = MaterialTheme.colorScheme.onSurface,
                         fillRatio = inFill,
-                        waveAccent = mc.income,
-                        phaseOffset = 0f,
+                        accentColor = mc.income,
+                        animKind = CashflowTileAnimKind.INCOMING,
+                        showInteractiveChevron = true,
                         tileShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 28.dp, bottomEnd = 8.dp),
-                        onClick = { txTypeFilter = if (txTypeFilter == TxTypeFilter.INCOME) TxTypeFilter.ALL else TxTypeFilter.INCOME },
+                        onClick = { cashflowSheetKind = CashflowSheetKind.INCOMING },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -423,16 +432,17 @@ fun SpendScreen(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         deltaPct = expDeltaPct,
-                        fallbackDetail = if (expenseCount > 0) "$expenseCount ${if (expenseCount == 1) "spend" else "spends"}" else "No spends",
+                        fallbackDetail = if (expenseCount > 0) "$expenseCount ${if (expenseCount == 1) "spend" else "spends"}" else "Tap to view",
                         icon = Icons.Rounded.NorthEast,
                         iconBg = OutRedBadge,
                         iconTint = Color(0xFFFCA5A5),
                         amountColor = MaterialTheme.colorScheme.onSurface,
                         fillRatio = outFill,
-                        waveAccent = mc.danger,
-                        phaseOffset = 2.1f,
+                        accentColor = mc.danger,
+                        animKind = CashflowTileAnimKind.OUTGOING,
+                        showInteractiveChevron = true,
                         tileShape = RoundedCornerShape(8.dp),
-                        onClick = { txTypeFilter = if (txTypeFilter == TxTypeFilter.EXPENSES) TxTypeFilter.ALL else TxTypeFilter.EXPENSES },
+                        onClick = { cashflowSheetKind = CashflowSheetKind.OUTGOING },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -454,8 +464,9 @@ fun SpendScreen(
                         iconTint = Color(0xFFE5D270),
                         amountColor = if (netKept >= 0) mc.income else mc.danger,
                         fillRatio = keptFill,
-                        waveAccent = if (netKept >= 0) mc.keptGold else mc.danger,
-                        phaseOffset = 4.2f,
+                        accentColor = if (netKept >= 0) mc.keptGold else mc.danger,
+                        animKind = CashflowTileAnimKind.KEPT,
+                        showInteractiveChevron = false,
                         tileShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 28.dp),
                         onClick = onGoToReports,
                         modifier = Modifier
@@ -834,6 +845,27 @@ fun SpendScreen(
             }
         }
     }
+
+    // Interactive Sheet for All Incoming / All Outgoing Transactions
+    val activeCashflowSheet = cashflowSheetKind
+    if (activeCashflowSheet != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { cashflowSheetKind = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            CashflowTransactionsSheetContent(
+                kind = activeCashflowSheet,
+                uiState = uiState,
+                onEditTransaction = onEditTransaction,
+                onDeleteTransaction = onDeleteTransaction,
+                onQuickAdd = { mode -> onQuickAdd(mode, null) },
+                onClose = { cashflowSheetKind = null }
+            )
+        }
+    }
 }
 
 @Composable
@@ -983,62 +1015,64 @@ private fun TerracottaBalanceHeroCard(
     val keptPct = if (totalIncome > 0) ((netKept / totalIncome) * 100.0).roundToInt().coerceIn(-999, 100) else null
     val monthName = MoneyUtils.monthNameOnly(uiState.viewYear, uiState.viewMonth)
 
-    // Battery-charging level represents live financial energy (budget remaining or income kept %)
-    val rawChargeLevel = when {
+    // Financial health ratio subtly modulates the aurora's warmth and intensity
+    val healthRatio = when {
         uiState.prefs.monthlyBudget > 0 -> {
             ((uiState.prefs.monthlyBudget - totalSpent) / uiState.prefs.monthlyBudget).toFloat()
         }
         totalIncome > 0 -> (netKept / totalIncome).toFloat()
-        totalBalance > 0 -> 0.68f
+        totalBalance > 0 -> 0.72f
         else -> 0.36f
-    }.coerceIn(0.14f, 0.94f)
+    }.coerceIn(0.14f, 0.95f)
 
-    val chargePct = (rawChargeLevel * 100f).roundToInt()
-    val animatedCharge by animateFloatAsState(
-        targetValue = rawChargeLevel,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
-        label = "hero_battery_charge_level"
-    )
+    val healthPct = (healthRatio * 100f).roundToInt()
+    val lowHealthTint = healthRatio < 0.25f
 
-    val infiniteTransition = rememberInfiniteTransition(label = "hero_liquid_charge")
-    val wavePhase1 by infiniteTransition.animateFloat(
+    // Aurora Silk Mesh + Luminous Orbit Ribbons + Twinkling Stardust Motes
+    val auroraTransition = rememberInfiniteTransition(label = "hero_aurora_mesh")
+    val orbitAngle by auroraTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "wave_phase_1"
+        label = "aurora_orbit"
     )
-    val wavePhase2 by infiniteTransition.animateFloat(
-        initialValue = (2.0 * PI).toFloat(),
-        targetValue = 0f,
+    val ribbonAngle by auroraTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4100, easing = LinearEasing),
+            animation = tween(durationMillis = 6800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "wave_phase_2"
+        label = "aurora_ribbon"
     )
-    val bubbleProgress by infiniteTransition.animateFloat(
+    val shimmerSweep by auroraTransition.animateFloat(
+        initialValue = -0.4f,
+        targetValue = 1.4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "aurora_sheen"
+    )
+    val moteDrift by auroraTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            animation = tween(durationMillis = 7400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "bubble_rise"
-    )
-    val shimmerPos by infiniteTransition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "charge_shimmer"
+        label = "aurora_motes"
     )
 
-    val lowChargeTint = rawChargeLevel < 0.28f
+    // Hoist colors outside drawBehind (DrawScope is non-composable)
+    val baseDeep = mc.heroDeep
+    val basePrimary = mc.heroPrimary
+    val auroraGlowA = if (lowHealthTint) Color(0xFFF87171) else mc.heroSecondary
+    val auroraGlowB = if (lowHealthTint) Color(0xFFFCA5A5) else Color(0xFF93C5FD)
+    val auroraGlowC = if (lowHealthTint) Color(0xFFFBBF24) else Color(0xFF6EE7B7)
 
     val heroShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
     Surface(
@@ -1046,110 +1080,167 @@ private fun TerracottaBalanceHeroCard(
             .fillMaxWidth()
             .clip(heroShape),
         shape = heroShape,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
         shadowElevation = 8.dp,
-        color = mc.heroDeep
+        color = baseDeep
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    // Unfilled battery tank base
+                    val w = size.width
+                    val h = size.height
+
+                    // 1. Rich diagonal deep canvas base
                     drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(mc.heroDeep, mc.heroPrimary.copy(alpha = 0.72f))
+                        brush = Brush.linearGradient(
+                            colors = listOf(baseDeep, basePrimary, baseDeep),
+                            start = Offset(0f, 0f),
+                            end = Offset(w, h)
                         )
                     )
 
-                    val w = size.width
-                    val h = size.height
-                    // Liquid surface Y rises smoothly from bottom up to top as charge increases
-                    val liquidTopY = h * (1f - animatedCharge)
-                    val amp1 = 8.dp.toPx()
-                    val amp2 = 5.5.dp.toPx()
-                    val step = (w / 32f).coerceAtLeast(8f)
+                    // 2. Three drifting volumetric aurora orbs following smooth Lissajous orbits
+                    val orb1Center = Offset(
+                        x = w * (0.76f + 0.14f * cos(orbitAngle)),
+                        y = h * (0.24f + 0.16f * sin(orbitAngle * 2f))
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                auroraGlowA.copy(alpha = 0.62f),
+                                auroraGlowA.copy(alpha = 0.18f),
+                                Color.Transparent
+                            ),
+                            center = orb1Center,
+                            radius = w * 0.62f
+                        ),
+                        radius = w * 0.62f,
+                        center = orb1Center
+                    )
 
-                    // Back counter-flowing translucent liquid wave (3D battery fluid depth)
-                    val backWave = Path().apply {
-                        moveTo(0f, h)
-                        lineTo(0f, liquidTopY)
-                        var x = 0f
-                        while (x <= w + step) {
-                            val clampedX = x.coerceAtMost(w)
-                            val angle = (clampedX / w) * (2f * PI.toFloat()) * 1.35f + wavePhase2
-                            val y = (liquidTopY + sin(angle) * amp2 - 2.dp.toPx()).coerceIn(0f, h)
-                            lineTo(clampedX, y)
-                            x += step
-                        }
-                        lineTo(w, h)
-                        close()
-                    }
-                    val backColor = if (lowChargeTint) {
-                        Color(0xFFB91C1C).copy(alpha = 0.42f)
-                    } else {
-                        mc.heroSecondary.copy(alpha = 0.48f)
-                    }
-                    drawPath(path = backWave, color = backColor)
+                    val orb2Center = Offset(
+                        x = w * (0.20f + 0.16f * sin(orbitAngle + 1.2f)),
+                        y = h * (0.78f + 0.14f * cos(orbitAngle))
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                auroraGlowB.copy(alpha = 0.34f),
+                                auroraGlowB.copy(alpha = 0.09f),
+                                Color.Transparent
+                            ),
+                            center = orb2Center,
+                            radius = w * 0.56f
+                        ),
+                        radius = w * 0.56f,
+                        center = orb2Center
+                    )
 
-                    // Front primary battery-charging liquid wave with smooth gradient
-                    val frontWave = Path().apply {
-                        moveTo(0f, h)
-                        lineTo(0f, liquidTopY)
-                        var x = 0f
-                        while (x <= w + step) {
-                            val clampedX = x.coerceAtMost(w)
-                            val angle = (clampedX / w) * (2f * PI.toFloat()) * 1.15f + wavePhase1
-                            val y = (liquidTopY + sin(angle) * amp1).coerceIn(0f, h)
-                            lineTo(clampedX, y)
-                            x += step
-                        }
-                        lineTo(w, h)
-                        close()
-                    }
-                    val frontBrush = if (lowChargeTint) {
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xFFD9483B).copy(alpha = 0.85f), mc.heroPrimary),
-                            startY = liquidTopY,
-                            endY = h
+                    val breathe = 0.5f + 0.5f * sin(ribbonAngle)
+                    val orb3Center = Offset(
+                        x = w * (0.50f + 0.18f * cos(orbitAngle + 3.1f)),
+                        y = h * (0.48f + 0.12f * sin(orbitAngle + 1.8f))
+                    )
+                    val orb3Radius = w * (0.34f + 0.08f * breathe)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                auroraGlowC.copy(alpha = 0.22f + 0.08f * breathe),
+                                Color.Transparent
+                            ),
+                            center = orb3Center,
+                            radius = orb3Radius
+                        ),
+                        radius = orb3Radius,
+                        center = orb3Center
+                    )
+
+                    // 3. Two translucent flowing Bezier silk light ribbons
+                    val ribbon1 = Path().apply {
+                        val yStart = h * (0.72f + 0.08f * sin(ribbonAngle))
+                        val yEnd = h * (0.26f + 0.09f * cos(ribbonAngle + 0.8f))
+                        moveTo(-w * 0.06f, yStart)
+                        cubicTo(
+                            w * 0.28f, h * (0.42f + 0.14f * cos(ribbonAngle)),
+                            w * 0.66f, h * (0.74f + 0.12f * sin(ribbonAngle + 1.6f)),
+                            w * 1.06f, yEnd
                         )
-                    } else {
-                        Brush.verticalGradient(
-                            colors = listOf(mc.heroSecondary.copy(alpha = 0.92f), mc.heroPrimary),
-                            startY = liquidTopY,
-                            endY = h
-                        )
                     }
-                    drawPath(path = frontWave, brush = frontBrush)
-
-                    // Rising glowing charging bubbles inside the liquid body
-                    val bubbleSeeds = listOf(0.14f, 0.31f, 0.49f, 0.67f, 0.84f)
-                    val liquidHeight = (h - liquidTopY).coerceAtLeast(18f)
-                    bubbleSeeds.forEachIndexed { idx, xFrac ->
-                        val localT = (bubbleProgress + idx * 0.21f) % 1f
-                        val bx = w * xFrac + sin(wavePhase1 + idx * 1.4f) * 6.dp.toPx()
-                        val by = h - (localT * liquidHeight)
-                        if (by > liquidTopY + 6.dp.toPx()) {
-                            val alpha = (1f - localT).coerceIn(0f, 1f) * 0.26f
-                            val radius = (2.5f + (idx % 3) * 1.4f).dp.toPx()
-                            drawCircle(
-                                color = Color.White.copy(alpha = alpha),
-                                radius = radius,
-                                center = Offset(bx, by)
+                    drawPath(
+                        path = ribbon1,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.24f),
+                                auroraGlowC.copy(alpha = 0.36f),
+                                Color.Transparent
                             )
-                        }
+                        ),
+                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    val ribbon2 = Path().apply {
+                        val yStart = h * (0.86f + 0.06f * cos(ribbonAngle + 2.1f))
+                        val yEnd = h * (0.44f + 0.08f * sin(ribbonAngle + 1.3f))
+                        moveTo(-w * 0.06f, yStart)
+                        cubicTo(
+                            w * 0.34f, h * (0.88f + 0.10f * sin(ribbonAngle + 0.9f)),
+                            w * 0.68f, h * (0.36f + 0.12f * cos(ribbonAngle + 2.0f)),
+                            w * 1.06f, yEnd
+                        )
+                    }
+                    drawPath(
+                        path = ribbon2,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                auroraGlowB.copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.20f),
+                                Color.Transparent
+                            )
+                        ),
+                        style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    // 4. Gently twinkling stardust bokeh motes
+                    val motes = listOf(
+                        Triple(0.16f, 0.28f, 0.00f),
+                        Triple(0.42f, 0.18f, 0.24f),
+                        Triple(0.68f, 0.34f, 0.51f),
+                        Triple(0.84f, 0.62f, 0.72f),
+                        Triple(0.28f, 0.74f, 0.38f),
+                        Triple(0.58f, 0.78f, 0.87f)
+                    )
+                    motes.forEachIndexed { idx, (xFrac, yFrac, offset) ->
+                        val t = (moteDrift + offset) % 1f
+                        val twinkle = sin(t * PI.toFloat()).coerceIn(0f, 1f)
+                        val mx = w * xFrac + cos(orbitAngle + idx * 1.3f) * 8.dp.toPx()
+                        val my = h * yFrac - (t - 0.5f) * 14.dp.toPx()
+                        val coreR = (1.4f + (idx % 2) * 0.8f).dp.toPx()
+                        drawCircle(
+                            color = Color.White.copy(alpha = twinkle * 0.14f),
+                            radius = coreR * 3.2f,
+                            center = Offset(mx, my)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = twinkle * 0.45f),
+                            radius = coreR,
+                            center = Offset(mx, my)
+                        )
                     }
 
-                    // Diagonal charging energy shimmer sweep
-                    val sx = w * shimmerPos
+                    // 5. Subtle diagonal glass specular sheen
+                    val sx = w * shimmerSweep
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.09f),
                                 Color.Transparent
                             ),
-                            start = Offset(sx - w * 0.22f, 0f),
-                            end = Offset(sx + w * 0.22f, h)
+                            start = Offset(sx - w * 0.18f, 0f),
+                            end = Offset(sx + w * 0.18f, h)
                         )
                     )
                 }
@@ -1306,7 +1397,7 @@ private fun TerracottaBalanceHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val isNegativeKept = (keptPct != null && keptPct < 0) || lowChargeTint
+                val isNegativeKept = (keptPct != null && keptPct < 0) || lowHealthTint
                 val pillTint = if (isNegativeKept) Color(0xFFFCA5A5) else Color(0xFF4ADE80)
                 Surface(
                     shape = CircleShape,
@@ -1318,7 +1409,7 @@ private fun TerracottaBalanceHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = if (isNegativeKept) Icons.Rounded.BatteryAlert else Icons.Rounded.Savings,
+                            imageVector = if (isNegativeKept) Icons.AutoMirrored.Rounded.TrendingDown else Icons.Rounded.Savings,
                             contentDescription = null,
                             tint = pillTint,
                             modifier = Modifier.size(16.dp)
@@ -1326,9 +1417,9 @@ private fun TerracottaBalanceHeroCard(
                         Text(
                             text = when {
                                 keptPct != null -> "Kept $keptPct%"
-                                uiState.prefs.monthlyBudget > 0 -> "Left $chargePct%"
+                                uiState.prefs.monthlyBudget > 0 -> "Left $healthPct%"
                                 totalSpent > 0 -> "Spent ${MoneyUtils.displayMoney(totalSpent, uiState.currency, uiState.hideBalances, compact = true)}"
-                                else -> "Charged $chargePct%"
+                                else -> "On Track"
                             },
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
@@ -1451,6 +1542,8 @@ private fun HeroBalanceSubItem(
     }
 }
 
+private enum class CashflowTileAnimKind { INCOMING, OUTGOING, KEPT }
+
 @Composable
 private fun CashflowMetricTile(
     title: String,
@@ -1464,32 +1557,50 @@ private fun CashflowMetricTile(
     iconTint: Color,
     amountColor: Color,
     fillRatio: Float,
-    waveAccent: Color,
-    phaseOffset: Float,
+    accentColor: Color,
+    animKind: CashflowTileAnimKind,
+    showInteractiveChevron: Boolean,
     tileShape: RoundedCornerShape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
+    val isDark = mc.isDark
     val animatedVal by animateFloatAsState(
         targetValue = amountValue.toFloat(),
         animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
         label = "tile_val_$title"
     )
-    val animatedFill by animateFloatAsState(
-        targetValue = fillRatio.coerceIn(0.08f, 0.92f),
+    val animatedIntensity by animateFloatAsState(
+        targetValue = fillRatio.coerceIn(0.18f, 0.95f),
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-        label = "tile_fill_$title"
+        label = "tile_intensity_$title"
     )
-    val waveTransition = rememberInfiniteTransition(label = "tile_wave_$title")
-    val wavePhase by waveTransition.animateFloat(
+    val flowTransition = rememberInfiniteTransition(label = "tile_flow_$title")
+    val pulseProgress by flowTransition.animateFloat(
         initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(
+                durationMillis = when (animKind) {
+                    CashflowTileAnimKind.INCOMING -> 3400
+                    CashflowTileAnimKind.OUTGOING -> 3100
+                    CashflowTileAnimKind.KEPT -> 4200
+                },
+                easing = LinearEasing
+            ),
             repeatMode = RepeatMode.Restart
         ),
-        label = "tile_phase_$title"
+        label = "tile_pulse_$title"
+    )
+    val iconFloat by flowTransition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "tile_icon_float_$title"
     )
     val displayText = MoneyUtils.displayMoney(animatedVal.toDouble(), currency, hideBalances, compact = true)
 
@@ -1499,8 +1610,8 @@ private fun CashflowMetricTile(
             .clickable(onClick = onClick),
         shape = tileShape,
         color = mc.cardBackground,
-        tonalElevation = if (mc.isDark) 2.dp else 0.dp,
-        shadowElevation = if (mc.isDark) 3.dp else 1.5.dp
+        tonalElevation = if (isDark) 2.dp else 0.dp,
+        shadowElevation = if (isDark) 3.dp else 1.5.dp
     ) {
         Column(
             modifier = Modifier
@@ -1508,66 +1619,248 @@ private fun CashflowMetricTile(
                 .drawBehind {
                     val w = size.width
                     val h = size.height
-                    // Subtle animated liquid fill rising from the bottom of the tile
-                    val fillHeight = h * (animatedFill * 0.34f)
-                    val topY = h - fillHeight
-                    val amp = 2.4.dp.toPx()
-                    val step = (w / 14f).coerceAtLeast(6f)
-                    val wavePath = Path().apply {
-                        moveTo(0f, h)
-                        lineTo(0f, topY)
-                        var x = 0f
-                        while (x <= w + step) {
-                            val cx = x.coerceAtMost(w)
-                            val y = topY + sin((cx / w) * (2f * PI.toFloat()) + wavePhase + phaseOffset) * amp
-                            lineTo(cx, y.coerceIn(0f, h))
-                            x += step
+                    val strength = if (isDark) 1.0f else 0.78f
+
+                    when (animKind) {
+                        CashflowTileAnimKind.INCOMING -> {
+                            // 1. Soft breathing emerald aurora halo in top-left corner
+                            val haloCenter = Offset(w * 0.22f, h * 0.22f)
+                            val breathe = 0.5f + 0.5f * sin(pulseProgress * 2f * PI.toFloat())
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = (0.16f + 0.06f * breathe) * strength),
+                                        Color.Transparent
+                                    ),
+                                    center = haloCenter,
+                                    radius = w * 0.78f
+                                ),
+                                radius = w * 0.78f,
+                                center = haloCenter
+                            )
+
+                            // 2. Three concentric inward-flowing energy rings converging toward top-left
+                            for (i in 0 until 3) {
+                                val t = (pulseProgress + i / 3f) % 1f
+                                // Radius shrinks inward (1 -> 0) to convey incoming flow
+                                val radius = (1f - t) * w * 0.85f + 10.dp.toPx()
+                                val ringAlpha = sin(t * PI.toFloat()).coerceIn(0f, 1f) * 0.17f * strength
+                                drawCircle(
+                                    color = accentColor.copy(alpha = ringAlpha),
+                                    radius = radius,
+                                    center = haloCenter,
+                                    style = Stroke(width = 1.2.dp.toPx())
+                                )
+                            }
+
+                            // 3. Ascending luminous Bezier sparkline ribbon + travelling glowing bead
+                            val startPt = Offset(w * 0.08f, h * 0.90f)
+                            val ctrlPt = Offset(w * 0.48f, h * (0.94f - 0.14f * animatedIntensity))
+                            val endPt = Offset(w * 0.92f, h * (0.82f - 0.10f * animatedIntensity))
+                            val ribbon = Path().apply {
+                                moveTo(startPt.x, startPt.y)
+                                quadraticTo(ctrlPt.x, ctrlPt.y, endPt.x, endPt.y)
+                            }
+                            drawPath(
+                                path = ribbon,
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.08f * strength),
+                                        accentColor.copy(alpha = 0.44f * strength),
+                                        accentColor.copy(alpha = 0.16f * strength)
+                                    )
+                                ),
+                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            val bt = pulseProgress
+                            val inv = 1f - bt
+                            val dotX = inv * inv * startPt.x + 2f * inv * bt * ctrlPt.x + bt * bt * endPt.x
+                            val dotY = inv * inv * startPt.y + 2f * inv * bt * ctrlPt.y + bt * bt * endPt.y
+                            val dotAlpha = sin(bt * PI.toFloat()).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = accentColor.copy(alpha = dotAlpha * 0.34f),
+                                radius = 6.dp.toPx(),
+                                center = Offset(dotX, dotY)
+                            )
+                            drawCircle(
+                                color = accentColor.copy(alpha = dotAlpha * 0.90f),
+                                radius = 2.4.dp.toPx(),
+                                center = Offset(dotX, dotY)
+                            )
                         }
-                        lineTo(w, h)
-                        close()
+
+                        CashflowTileAnimKind.OUTGOING -> {
+                            // 1. Soft breathing coral-rose halo radiating from top-right corner
+                            val origin = Offset(w * 0.84f, h * 0.18f)
+                            val breathe = 0.5f + 0.5f * cos(pulseProgress * 2f * PI.toFloat())
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = (0.16f + 0.06f * breathe) * strength),
+                                        Color.Transparent
+                                    ),
+                                    center = origin,
+                                    radius = w * 0.78f
+                                ),
+                                radius = w * 0.78f,
+                                center = origin
+                            )
+
+                            // 2. Three concentric outward-radiating ripple rings expanding from top-right
+                            for (i in 0 until 3) {
+                                val t = (pulseProgress + i / 3f) % 1f
+                                // Radius expands outward (0 -> 1) to convey outgoing flow
+                                val radius = t * w * 0.85f + 8.dp.toPx()
+                                val ringAlpha = (1f - t) * sin(t * PI.toFloat()).coerceIn(0f, 1f) * 0.22f * strength
+                                drawCircle(
+                                    color = accentColor.copy(alpha = ringAlpha),
+                                    radius = radius,
+                                    center = origin,
+                                    style = Stroke(width = 1.2.dp.toPx())
+                                )
+                            }
+
+                            // 3. Outflow pulse Bezier arc along bottom + travelling glowing coral ember
+                            val startPt = Offset(w * 0.08f, h * (0.83f - 0.08f * animatedIntensity))
+                            val ctrlPt = Offset(w * 0.52f, h * 0.94f)
+                            val endPt = Offset(w * 0.92f, h * 0.86f)
+                            val ribbon = Path().apply {
+                                moveTo(startPt.x, startPt.y)
+                                quadraticTo(ctrlPt.x, ctrlPt.y, endPt.x, endPt.y)
+                            }
+                            drawPath(
+                                path = ribbon,
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.14f * strength),
+                                        accentColor.copy(alpha = 0.44f * strength),
+                                        accentColor.copy(alpha = 0.08f * strength)
+                                    )
+                                ),
+                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            val bt = pulseProgress
+                            val inv = 1f - bt
+                            val dotX = inv * inv * startPt.x + 2f * inv * bt * ctrlPt.x + bt * bt * endPt.x
+                            val dotY = inv * inv * startPt.y + 2f * inv * bt * ctrlPt.y + bt * bt * endPt.y
+                            val dotAlpha = sin(bt * PI.toFloat()).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = accentColor.copy(alpha = dotAlpha * 0.34f),
+                                radius = 6.dp.toPx(),
+                                center = Offset(dotX, dotY)
+                            )
+                            drawCircle(
+                                color = accentColor.copy(alpha = dotAlpha * 0.90f),
+                                radius = 2.4.dp.toPx(),
+                                center = Offset(dotX, dotY)
+                            )
+                        }
+
+                        CashflowTileAnimKind.KEPT -> {
+                            // Warm golden orbiting ambient aurora halo + sleek shimmering arc
+                            val angle = pulseProgress * 2f * PI.toFloat()
+                            val orbCenter = Offset(
+                                x = w * (0.72f + 0.14f * cos(angle)),
+                                y = h * (0.78f + 0.10f * sin(angle))
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.20f * strength),
+                                        Color.Transparent
+                                    ),
+                                    center = orbCenter,
+                                    radius = w * 0.72f
+                                ),
+                                radius = w * 0.72f,
+                                center = orbCenter
+                            )
+                            val arcY = h * 0.90f
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        accentColor.copy(alpha = 0.42f * strength),
+                                        Color.Transparent
+                                    ),
+                                    startX = w * (pulseProgress - 0.35f),
+                                    endX = w * (pulseProgress + 0.35f)
+                                ),
+                                start = Offset(w * 0.10f, arcY),
+                                end = Offset(w * 0.90f, arcY),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
-                    drawPath(
-                        path = wavePath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                waveAccent.copy(alpha = if (mc.isDark) 0.14f else 0.10f),
-                                waveAccent.copy(alpha = if (mc.isDark) 0.04f else 0.03f)
-                            ),
-                            startY = topY,
-                            endY = h
-                        )
-                    )
                 }
                 .padding(horizontal = 13.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(iconBg),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(iconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val driftPx = when (animKind) {
+                            CashflowTileAnimKind.INCOMING -> iconFloat * 1.4f
+                            CashflowTileAnimKind.OUTGOING -> iconFloat * 1.4f
+                            CashflowTileAnimKind.KEPT -> 0f
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer {
+                                    when (animKind) {
+                                        CashflowTileAnimKind.INCOMING -> {
+                                            translationX = -driftPx
+                                            translationY = driftPx
+                                        }
+                                        CashflowTileAnimKind.OUTGOING -> {
+                                            translationX = driftPx
+                                            translationY = -driftPx
+                                        }
+                                        CashflowTileAnimKind.KEPT -> {
+                                            val s = 1f + iconFloat * 0.05f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    }
+                                }
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        ),
+                        color = mc.mutedText,
+                        maxLines = 1
+                    )
+                }
+                if (showInteractiveChevron) {
                     Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "View all $title transactions",
+                        tint = accentColor.copy(alpha = 0.72f),
                         modifier = Modifier.size(16.dp)
                     )
                 }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    ),
-                    color = mc.mutedText,
-                    maxLines = 1
-                )
             }
 
             Text(
