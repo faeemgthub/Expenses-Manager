@@ -63,10 +63,11 @@ fun MoneyCard(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(22.dp),
         color = mc.cardBackground,
-        tonalElevation = if (mc.isDark) 2.dp else 0.dp,
-        shadowElevation = if (mc.isDark) 4.dp else 2.dp
+        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.72f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),

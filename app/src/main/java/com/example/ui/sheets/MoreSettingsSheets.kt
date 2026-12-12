@@ -1,0 +1,1090 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
+import com.example.data.AccountEntity
+import com.example.data.CategoryEntity
+import com.example.data.TransferEntity
+import com.example.domain.MoneyUtils
+import com.example.ui.ExpenseUiState
+import com.example.ui.components.*
+import com.example.ui.theme.AppPalettes
+import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.MoneyTextStyles
+import com.example.ui.theme.OutfitDisplay
+import com.example.ui.theme.parseHexColor
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed class MoreSheetState {
+    data object Categories : MoreSheetState()
+    data class EditCategory(val category: CategoryEntity?) : MoreSheetState()
+    data class CategoryLimit(val category: CategoryEntity) : MoreSheetState()
+    data object AccountsAndTransfers : MoreSheetState()
+    data class EditAccount(val account: AccountEntity?) : MoreSheetState()
+    data object Transfer : MoreSheetState()
+    data object RecurringAndReminders : MoreSheetState()
+    data object AddRecurring : MoreSheetState()
+    data object SmsAutomation : MoreSheetState()
+    data object NotificationDetection : MoreSheetState()
+    data object CategorizationRules : MoreSheetState()
+    data object DriveSync : MoreSheetState()
+    data object ConfirmDriveRestore : MoreSheetState()
+    data object BackupAndRestore : MoreSheetState()
+    data object CreateBackup : MoreSheetState()
+    data object RestoreBackup : MoreSheetState()
+    data object ImportExport : MoreSheetState()
+    data object SetPin : MoreSheetState()
+    data object Permissions : MoreSheetState()
+    data object Appearance : MoreSheetState()
+    data object AppUpdates : MoreSheetState()
+    data object EditGitHubRepo : MoreSheetState()
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun MoreSettingsSheetHost(
+    sheet: MoreSheetState?,
+    uiState: ExpenseUiState,
+    notificationsGranted: Boolean,
+    smsReceiveGranted: Boolean,
+    smsReadGranted: Boolean,
+    notifListenerEnabled: Boolean,
+    batteryUnrestricted: Boolean,
+    onNavigate: (MoreSheetState?) -> Unit,
+    onSelectPalette: (String) -> Unit,
+    onSelectThemeMode: (String) -> Unit,
+    onSaveAccount: (Long?, String, Double) -> Unit,
+    onRecordTransfer: (String, String, Double, String) -> Unit,
+    onDeleteTransfer: (TransferEntity) -> Unit,
+    onSaveCategory: (String?, String, String, String) -> Unit,
+    onDeleteCategory: (String) -> Unit,
+    onSetCategoryBudget: (String, Double) -> Unit,
+    onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
+    onDeleteRecurring: (Long) -> Unit,
+    onOpenSmsImport: () -> Unit,
+    onPickCsvFile: () -> Unit,
+    onExportAllCsv: () -> Unit,
+    onExportExcel: () -> Unit,
+    onOpenPdfReport: (Int, Int) -> Unit,
+    onUpdatePin: (String) -> Unit,
+    onCreateBackup: (String, (String) -> Unit) -> Unit,
+    onShowExportText: (String, String, String, String) -> Unit,
+    onRestoreBackup: (String, String, () -> Unit) -> Unit,
+    onConnectDriveSync: () -> Unit,
+    onSyncDriveNow: () -> Unit,
+    onSetAutoDriveSync: (Boolean) -> Unit,
+    onRestoreLinkedDrive: () -> Unit,
+    onPickDriveRestoreFile: () -> Unit,
+    onDisconnectDriveSync: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onSaveGitHubRepo: (String, (String) -> Unit, () -> Unit) -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onSetAutoSmsDetect: (Boolean) -> Unit,
+    onRequestSmsPermission: () -> Unit,
+    onScanRecentSms: () -> Unit,
+    onSetAutoNotifDetect: (Boolean) -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
+    onOpenAppBatteryDetails: () -> Unit,
+    onSetRecurringRemindersEnabled: (Boolean) -> Unit,
+    onSetRecurringReminderHour: (Int) -> Unit,
+    onTestRecurringReminder: () -> Unit
+) {
+    if (sheet == null) return
+    val mc = LocalMoneyColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = { onNavigate(null) },
+        sheetState = sheetState,
+        containerColor = mc.cardBackground
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            when (sheet) {
+                is MoreSheetState.Categories -> {
+                    SheetTitleRow(
+                        title = "Categories & Budgets",
+                        actionLabel = "+ Add",
+                        onAction = { onNavigate(MoreSheetState.EditCategory(null)) }
+                    )
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        uiState.categories.forEachIndexed { idx, cat ->
+                            val catColor = parseHexColor(cat.colorHex)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onNavigate(MoreSheetState.EditCategory(cat)) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CategoryIconTile(
+                                    categoryName = cat.name,
+                                    emoji = cat.emoji,
+                                    color = catColor,
+                                    size = 38.dp,
+                                    cornerRadius = 12.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cat.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (cat.budgetLimit > 0) "Limit: ${MoneyUtils.formatMoney(cat.budgetLimit, uiState.currency)}/mo" else "No monthly limit",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = mc.mutedText
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onNavigate(MoreSheetState.CategoryLimit(cat)) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Limit", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (idx < uiState.categories.lastIndex) {
+                                FintechHairlineDivider(horizontalInset = 14.dp)
+                            }
+                        }
+                    }
+                }
+
+                is MoreSheetState.EditCategory -> {
+                    val c = sheet.category
+                    val initialColorIdx = remember(c) {
+                        val idx = MoneyUtils.CATEGORY_COLORS.indexOfFirst { it.second.equals(c?.colorHex, ignoreCase = true) }
+                        if (idx >= 0) idx else uiState.categories.size % MoneyUtils.CATEGORY_COLORS.size
+                    }
+                    var name by remember { mutableStateOf(c?.name ?: "") }
+                    var emoji by remember { mutableStateOf(c?.emoji ?: "🏷️") }
+                    var colorIdx by remember { mutableIntStateOf(initialColorIdx) }
+                    var confirmDelete by remember { mutableStateOf(false) }
+                    var err by remember { mutableStateOf("") }
+
+                    Text(
+                        text = if (c != null) "Edit category" else "New category",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    MoneyTextField(name, { name = it }, "Name", placeholder = "Groceries")
+                    MoneyTextField(emoji, { emoji = it }, "Emoji (fallback)", placeholder = "🏷️")
+                    MoneyDropdown(
+                        label = "Color",
+                        selectedLabel = MoneyUtils.CATEGORY_COLORS[colorIdx].first,
+                        options = MoneyUtils.CATEGORY_COLORS.map { it.first },
+                        onSelect = { colorIdx = it }
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Save category", onClick = {
+                        val nm = name.replace(Regex("""["<>]"""), "").trim()
+                        when {
+                            nm.isEmpty() -> err = "Enter a name."
+                            nm.equals("Income", ignoreCase = true) -> err = "That name is reserved."
+                            c != null && c.name == "Other" && nm != "Other" -> err = "The Other category keeps its name."
+                            uiState.categories.any { it.name != c?.name && it.name.equals(nm, ignoreCase = true) } -> err = "That category already exists."
+                            else -> {
+                                onSaveCategory(c?.name, nm, emoji.ifBlank { c?.emoji ?: "🏷️" }, MoneyUtils.CATEGORY_COLORS[colorIdx].second)
+                                onNavigate(MoreSheetState.Categories)
+                            }
+                        }
+                    })
+                    if (c != null && c.name != "Other") {
+                        if (!confirmDelete) {
+                            TextButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Delete category", color = mc.danger, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            Text("Delete \"${c.name}\"? Its entries move to Other.", color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                            Button(
+                                onClick = {
+                                    onDeleteCategory(c.name)
+                                    onNavigate(MoreSheetState.Categories)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = mc.danger),
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) { Text("Confirm delete") }
+                        }
+                    }
+                }
+
+                is MoreSheetState.CategoryLimit -> {
+                    var lim by remember { mutableStateOf(if (sheet.category.budgetLimit > 0) sheet.category.budgetLimit.toString() else "") }
+                    Text("Monthly limit · ${sheet.category.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    MoneyTextField(lim, { lim = it }, "Monthly limit (0 clears it)", keyboardType = KeyboardType.Decimal)
+                    PrimaryActionButton("Save limit", onClick = {
+                        onSetCategoryBudget(sheet.category.name, lim.toDoubleOrNull() ?: 0.0)
+                        onNavigate(MoreSheetState.Categories)
+                    })
+                }
+
+                is MoreSheetState.AccountsAndTransfers -> {
+                    SheetTitleRow(
+                        title = "Accounts & Transfers",
+                        actionLabel = "+ Account",
+                        onAction = { onNavigate(MoreSheetState.EditAccount(null)) }
+                    )
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        uiState.accounts.forEachIndexed { idx, acc ->
+                            val isCash = acc.name.contains("cash", ignoreCase = true)
+                            FintechSettingsRow(
+                                icon = if (isCash) Icons.Rounded.Payments else Icons.Rounded.AccountBalance,
+                                title = acc.name,
+                                subtitle = "Tap to edit balance",
+                                iconTint = if (isCash) mc.income else MaterialTheme.colorScheme.primary,
+                                trailingText = MoneyUtils.displayMoney(acc.balance, uiState.currency, uiState.hideBalances),
+                                trailingTextColor = if (acc.balance < 0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                                onClick = { onNavigate(MoreSheetState.EditAccount(acc)) }
+                            )
+                            if (idx < uiState.accounts.lastIndex) FintechHairlineDivider(horizontalInset = 14.dp)
+                        }
+                    }
+
+                    PrimaryActionButton(
+                        text = "New Transfer Between Accounts",
+                        onClick = { onNavigate(MoreSheetState.Transfer) }
+                    )
+
+                    if (uiState.transfers.isNotEmpty()) {
+                        Text(
+                            text = "RECENT TRANSFERS",
+                            style = MoneyTextStyles.sectionOverline,
+                            color = mc.mutedText
+                        )
+                        FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            uiState.transfers.take(8).forEachIndexed { idx, tr ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${uiState.paymentModeName(tr.fromAccount)} → ${uiState.paymentModeName(tr.toAccount)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = MoneyUtils.friendlyDateHeader(tr.date),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                    Text(
+                                        text = MoneyUtils.displayMoney(tr.amount, uiState.currency, uiState.hideBalances),
+                                        style = MoneyTextStyles.rowAmount,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteTransfer(tr) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete transfer", tint = mc.danger, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (idx < minOf(uiState.transfers.size, 8) - 1) FintechHairlineDivider(horizontalInset = 14.dp)
+                            }
+                        }
+                    }
+                }
+
+                is MoreSheetState.EditAccount -> {
+                    var name by remember { mutableStateOf(sheet.account?.name ?: "") }
+                    var bal by remember { mutableStateOf(sheet.account?.balance?.toString() ?: "0") }
+                    var err by remember { mutableStateOf("") }
+                    Text(if (sheet.account != null) "Edit account" else "New account", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    MoneyTextField(name, { name = it }, "Name", placeholder = "Savings Bank")
+                    MoneyTextField(bal, { bal = it }, "Current balance", keyboardType = KeyboardType.Decimal)
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Save account", onClick = {
+                        if (name.isBlank()) err = "Enter a name."
+                        else {
+                            onSaveAccount(sheet.account?.id, name.trim(), bal.toDoubleOrNull() ?: 0.0)
+                            onNavigate(MoreSheetState.AccountsAndTransfers)
+                        }
+                    })
+                }
+
+                is MoreSheetState.Transfer -> {
+                    Text("Transfer Funds", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    TransferForm(
+                        uiState = uiState,
+                        onSave = { f, t, a, d ->
+                            onRecordTransfer(f, t, a, d)
+                            onNavigate(MoreSheetState.AccountsAndTransfers)
+                        },
+                        onDismiss = { onNavigate(MoreSheetState.AccountsAndTransfers) }
+                    )
+                }
+
+                is MoreSheetState.RecurringAndReminders -> {
+                    val recSummary = remember(
+                        uiState.recurring, uiState.loans, uiState.cards,
+                        uiState.transactions, uiState.accounts, uiState.prefs.skippedRecurringKeys,
+                        uiState.viewYear, uiState.viewMonth
+                    ) { uiState.recurringMonthSummary() }
+
+                    SheetTitleRow(
+                        title = "Recurring & Reminders",
+                        actionLabel = "+ Bill",
+                        onAction = { onNavigate(MoreSheetState.AddRecurring) }
+                    )
+
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Monthly commitments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Bills, active EMIs & credit card dues", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                            }
+                            Text(
+                                text = MoneyUtils.displayMoney(recSummary.totalRecurring, uiState.currency, uiState.hideBalances),
+                                style = MoneyTextStyles.metricTileAmount,
+                                color = mc.warning
+                            )
+                        }
+                    }
+
+                    // Daily Reminders Controls
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Daily bill reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("Notifies when a bill or EMI is due", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                            }
+                            Switch(
+                                checked = uiState.prefs.recurringRemindersEnabled,
+                                onCheckedChange = onSetRecurringRemindersEnabled,
+                                modifier = Modifier.testTag("toggle_recurring_reminders")
+                            )
+                        }
+                        if (uiState.prefs.recurringRemindersEnabled) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(8 to "8 AM", 9 to "9 AM", 10 to "10 AM", 18 to "6 PM", 20 to "8 PM").forEach { (hour, label) ->
+                                    PillChip(
+                                        label = label,
+                                        selected = uiState.prefs.recurringReminderHour == hour,
+                                        onClick = { onSetRecurringReminderHour(hour) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onTestRecurringReminder,
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send test reminder")
+                            }
+                        }
+                    }
+
+                    if (uiState.recurring.isNotEmpty()) {
+                        FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            uiState.recurring.forEachIndexed { idx, rec ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(rec.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text("${rec.category} · Day ${rec.dayOfMonth}", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                    }
+                                    Text(
+                                        text = MoneyUtils.displayMoney(rec.amount, uiState.currency, uiState.hideBalances),
+                                        style = MoneyTextStyles.rowAmount,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    IconButton(onClick = { onDeleteRecurring(rec.id) }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bill", tint = mc.danger, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (idx < uiState.recurring.lastIndex) FintechHairlineDivider(horizontalInset = 14.dp)
+                            }
+                        }
+                    } else {
+                        Text("No recurring bills added yet.", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                    }
+                }
+
+                is MoreSheetState.AddRecurring -> {
+                    AddEditRecurringSheetContent(
+                        categories = uiState.categories,
+                        editing = null,
+                        onSave = { _, name, amt, cat, day, alreadyPaid, logHistory ->
+                            onAddRecurring(name, amt, cat, day, alreadyPaid, logHistory)
+                        },
+                        scrollable = false,
+                        onDismiss = { onNavigate(MoreSheetState.RecurringAndReminders) }
+                    )
+                }
+
+                is MoreSheetState.SmsAutomation -> {
+                    Text("SMS Auto-Detection", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Detects UPI, card & bank SMS alerts locally on your device. Reading past SMS always asks you to confirm each transaction before adjusting balances.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-detect incoming SMS", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (smsReceiveGranted && smsReadGranted) "SMS permissions granted" else "SMS permission required",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (smsReceiveGranted && smsReadGranted) mc.income else mc.warning
+                                )
+                            }
+                            Switch(
+                                checked = uiState.prefs.autoSmsDetect,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && (!smsReceiveGranted || !smsReadGranted)) onRequestSmsPermission()
+                                    onSetAutoSmsDetect(enabled)
+                                },
+                                modifier = Modifier.testTag("toggle_auto_sms")
+                            )
+                        }
+                    }
+                    if (!smsReceiveGranted || !smsReadGranted) {
+                        PrimaryActionButton(
+                            text = "Grant SMS Permission",
+                            onClick = onRequestSmsPermission,
+                            modifier = Modifier.testTag("grant_sms_permission_btn")
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (!smsReadGranted) onRequestSmsPermission()
+                            else {
+                                onNavigate(null)
+                                onScanRecentSms()
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan_recent_sms_btn")
+                    ) {
+                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Review Last 7 Days SMS", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onNavigate(null)
+                            onOpenSmsImport()
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text("Paste Bank SMS Manually", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                is MoreSheetState.NotificationDetection -> {
+                    Text("Notification Detection", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Listens to GPay, PhonePe, Paytm, and banking app notifications to auto-log payments in the background.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-log payment alerts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (notifListenerEnabled) "Notification access active" else "Notification access not enabled",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (notifListenerEnabled) mc.income else mc.warning
+                                )
+                            }
+                            Switch(
+                                checked = uiState.prefs.autoNotifDetect,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && !notifListenerEnabled) onOpenNotificationListenerSettings()
+                                    onSetAutoNotifDetect(enabled)
+                                },
+                                modifier = Modifier.testTag("toggle_auto_notif")
+                            )
+                        }
+                    }
+                    if (!notifListenerEnabled) {
+                        PrimaryActionButton("Enable Notification Access", onClick = onOpenNotificationListenerSettings)
+                    }
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Background battery mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (batteryUnrestricted) "Unrestricted (recommended)" else "Optimized — may pause background detection",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (batteryUnrestricted) mc.income else mc.warning
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = onOpenBatteryOptimizationSettings,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Allow Unrestricted", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            OutlinedButton(
+                                onClick = onOpenAppBatteryDetails,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("App Settings", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
+
+                is MoreSheetState.CategorizationRules -> {
+                    Text("Auto-Categorization Rules", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Automatically learned from your past edits so recurring merchants get categorized on the first tap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    if (uiState.rules.isEmpty()) {
+                        FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            Text("No merchant rules learned yet. Save transactions with notes to teach the app automatically.", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                        }
+                    } else {
+                        FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            uiState.rules.take(25).forEachIndexed { idx, rule ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(rule.keyword, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
+                                        Text(
+                                            text = rule.categoryName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                if (idx < minOf(uiState.rules.size, 25) - 1) FintechHairlineDivider(horizontalInset = 14.dp)
+                            }
+                        }
+                    }
+                }
+
+                is MoreSheetState.DriveSync -> {
+                    val isLinked = uiState.prefs.driveSyncUri.isNotBlank()
+                    Text("Google Drive Sync", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Text(
+                            text = if (isLinked) uiState.prefs.driveSyncFileName.ifBlank { "Google Drive Backup" } else "Not connected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isLinked) formatSyncTimestamp(uiState.prefs.lastDriveSyncAt) else "Connect a Drive file for automatic cloud backup.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    if (!isLinked) {
+                        PrimaryActionButton("Connect Google Drive", onClick = onConnectDriveSync, modifier = Modifier.testTag("connect_drive_btn"))
+                        OutlinedButton(
+                            onClick = onPickDriveRestoreFile,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) { Text("Restore from Existing Drive File") }
+                    } else {
+                        FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Auto-sync changes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = uiState.prefs.autoDriveSync,
+                                    onCheckedChange = onSetAutoDriveSync
+                                )
+                            }
+                        }
+                        PrimaryActionButton(
+                            text = if (uiState.isSyncingDrive) "Syncing..." else "Sync Now",
+                            onClick = onSyncDriveNow,
+                            enabled = !uiState.isSyncingDrive
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { onNavigate(MoreSheetState.ConfirmDriveRestore) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                            ) { Text("Restore") }
+                            OutlinedButton(
+                                onClick = onPickDriveRestoreFile,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                            ) { Text("Pick File") }
+                        }
+                        TextButton(
+                            onClick = onDisconnectDriveSync,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Disconnect Drive", color = mc.danger, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+
+                is MoreSheetState.ConfirmDriveRestore -> {
+                    val fileLabel = uiState.prefs.driveSyncFileName.ifBlank { "your Google Drive backup" }
+                    Text("Restore from Google Drive?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "This will replace your current device data with the snapshot stored in \"$fileLabel\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = mc.mutedText
+                    )
+                    PrimaryActionButton("Restore now", onClick = {
+                        onNavigate(null)
+                        onRestoreLinkedDrive()
+                    })
+                    TextButton(onClick = { onNavigate(MoreSheetState.DriveSync) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
+                }
+
+                is MoreSheetState.BackupAndRestore -> {
+                    Text("Encrypted Backup & Restore", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Protect your financial records with a passphrase-encrypted AES-256 archive that you can store anywhere.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    PrimaryActionButton("Create Encrypted Backup", onClick = { onNavigate(MoreSheetState.CreateBackup) })
+                    OutlinedButton(
+                        onClick = { onNavigate(MoreSheetState.RestoreBackup) },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text("Restore from Encrypted Backup", fontWeight = FontWeight.SemiBold) }
+                }
+
+                is MoreSheetState.CreateBackup -> {
+                    var pass by remember { mutableStateOf("") }
+                    var err by remember { mutableStateOf("") }
+                    Text("Backup passphrase", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    MoneyTextField(
+                        value = pass,
+                        onValueChange = { pass = it; err = "" },
+                        label = "Passphrase (minimum 6 characters)",
+                        isPassword = true
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Create backup", onClick = {
+                        if (pass.length < 6) err = "Use at least 6 characters."
+                        else {
+                            onCreateBackup(pass) { encrypted ->
+                                onNavigate(null)
+                                onShowExportText(
+                                    "Encrypted backup. Keep the file somewhere safe.",
+                                    encrypted,
+                                    "expense-backup-${MoneyUtils.todayYmd()}.txt",
+                                    "text/plain"
+                                )
+                            }
+                        }
+                    })
+                }
+
+                is MoreSheetState.RestoreBackup -> {
+                    var payload by remember { mutableStateOf("") }
+                    var pass by remember { mutableStateOf("") }
+                    var err by remember { mutableStateOf("") }
+                    Text("Restore backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    MoneyTextField(
+                        value = payload,
+                        onValueChange = { payload = it; err = "" },
+                        label = "Backup text (XPM1....)",
+                        singleLine = false,
+                        minLines = 4
+                    )
+                    MoneyTextField(
+                        value = pass,
+                        onValueChange = { pass = it; err = "" },
+                        label = "Passphrase",
+                        isPassword = true
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Restore", onClick = {
+                        if (payload.isBlank() || pass.isBlank()) err = "Paste backup text and enter passphrase."
+                        else onRestoreBackup(payload.trim(), pass) { onNavigate(null) }
+                    })
+                }
+
+                is MoreSheetState.ImportExport -> {
+                    var reportYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
+                    var reportMonth by remember(uiState.viewMonth) { mutableIntStateOf(uiState.viewMonth) }
+
+                    Text("Import & Export", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.UploadFile,
+                            title = "Import CSV Transactions",
+                            subtitle = "Load entries from bank CSV files",
+                            onClick = { onNavigate(null); onPickCsvFile() }
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.Sms,
+                            title = "Paste Bank SMS",
+                            subtitle = "Parse a single SMS alert",
+                            onClick = { onNavigate(null); onOpenSmsImport() }
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.TableView,
+                            title = "Export All as Excel (.xls)",
+                            subtitle = "Spreadsheet with summary & categories",
+                            iconTint = mc.income,
+                            onClick = { onNavigate(null); onExportExcel() }
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.Download,
+                            title = "Export All as CSV",
+                            subtitle = "${uiState.transactions.size} transactions",
+                            iconTint = mc.income,
+                            onClick = { onNavigate(null); onExportAllCsv() }
+                        )
+                    }
+
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Text("Monthly PDF Statement", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = {
+                                if (reportMonth == 0) { reportMonth = 11; reportYear -= 1 } else reportMonth -= 1
+                            }) { Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month") }
+                            Text(
+                                text = MoneyUtils.monthLongLabel(reportYear, reportMonth),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(onClick = {
+                                if (reportMonth == 11) { reportMonth = 0; reportYear += 1 } else reportMonth += 1
+                            }) { Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month") }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        PrimaryActionButton("Generate PDF Statement", onClick = {
+                            onNavigate(null)
+                            onOpenPdfReport(reportYear, reportMonth)
+                        })
+                    }
+                }
+
+                is MoreSheetState.SetPin -> {
+                    var pin by remember { mutableStateOf("") }
+                    var err by remember { mutableStateOf("") }
+                    Text("App PIN Lock", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    MoneyTextField(
+                        value = pin,
+                        onValueChange = { pin = it.filter(Char::isDigit).take(8); err = "" },
+                        label = "New PIN, 4 to 8 digits (empty removes lock)",
+                        keyboardType = KeyboardType.NumberPassword,
+                        isPassword = true
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Save PIN", onClick = {
+                        if (pin.isEmpty()) {
+                            onUpdatePin("")
+                            onNavigate(null)
+                        } else if (pin.length !in 4..8) {
+                            err = "Use 4 to 8 digits."
+                        } else {
+                            onUpdatePin(pin)
+                            onNavigate(null)
+                        }
+                    })
+                }
+
+                is MoreSheetState.Permissions -> {
+                    Text("Permissions & Background Access", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.Notifications,
+                            title = "Notifications",
+                            subtitle = "Bill reminders & app updates",
+                            badgeText = if (notificationsGranted) "Allowed" else "Off",
+                            badgeColor = if (notificationsGranted) mc.income else mc.warning,
+                            onClick = if (!notificationsGranted) onRequestNotificationPermission else null
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.Sms,
+                            title = "SMS Access",
+                            subtitle = "Detect & review bank alerts",
+                            badgeText = if (smsReceiveGranted && smsReadGranted) "Allowed" else "Off",
+                            badgeColor = if (smsReceiveGranted && smsReadGranted) mc.income else mc.warning,
+                            onClick = onRequestSmsPermission
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.MarkChatRead,
+                            title = "Notification Listener",
+                            subtitle = "UPI & bank push alerts",
+                            badgeText = if (notifListenerEnabled) "Active" else "Off",
+                            badgeColor = if (notifListenerEnabled) mc.income else mc.warning,
+                            onClick = onOpenNotificationListenerSettings
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            title = "Battery Unrestricted",
+                            subtitle = "Prevents background pause",
+                            badgeText = if (batteryUnrestricted) "Unrestricted" else "Optimized",
+                            badgeColor = if (batteryUnrestricted) mc.income else mc.warning,
+                            onClick = onOpenBatteryOptimizationSettings
+                        )
+                    }
+                }
+
+                is MoreSheetState.Appearance -> {
+                    Text("Appearance", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Theme Mode", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("auto" to "System", "dark" to "Dark", "light" to "Light").forEach { (key, label) ->
+                            PillChip(
+                                label = label,
+                                selected = uiState.prefs.themeMode == key,
+                                onClick = { onSelectThemeMode(key) },
+                                modifier = Modifier.testTag("theme_mode_$key")
+                            )
+                        }
+                    }
+
+                    Text("Color Palette", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        AppPalettes.forEachIndexed { idx, palette ->
+                            val selected = uiState.prefs.paletteKey == palette.key
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPalette(palette.key) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("palette_${palette.key}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (mc.isDark) palette.darkAccent else palette.lightAccent)
+                                )
+                                Text(
+                                    text = palette.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            if (idx < AppPalettes.lastIndex) FintechHairlineDivider(horizontalInset = 14.dp)
+                        }
+                    }
+                }
+
+                is MoreSheetState.AppUpdates -> {
+                    val updateInfo = uiState.updateInfo
+                    val hasUpdate = updateInfo?.hasUpdate == true
+                    val shaLabel = if (BuildConfig.APP_COMMIT_SHA.isNotBlank() && BuildConfig.APP_COMMIT_SHA != "local") {
+                        " · ${BuildConfig.APP_COMMIT_SHA}"
+                    } else ""
+
+                    Text("App Version & Updates", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Text(
+                            text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})$shaLabel",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (uiState.prefs.githubRepo.isNotBlank()) "GitHub: ${uiState.prefs.githubRepo}" else "No GitHub repository configured",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                        if (uiState.updateStatusMsg.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = uiState.updateStatusMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasUpdate) MaterialTheme.colorScheme.primary else mc.mutedText
+                            )
+                        }
+                    }
+                    if (hasUpdate && updateInfo != null) {
+                        PrimaryActionButton(
+                            text = "Install Update v${updateInfo.versionName}",
+                            onClick = {
+                                onNavigate(null)
+                                onOpenUpdateSheet()
+                            }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (uiState.prefs.githubRepo.isBlank()) onNavigate(MoreSheetState.EditGitHubRepo)
+                                else onCheckUpdates()
+                            },
+                            enabled = !uiState.isCheckingUpdate,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("check_updates_btn")
+                        ) {
+                            Text(if (uiState.isCheckingUpdate) "Checking..." else "Check Updates", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onNavigate(MoreSheetState.EditGitHubRepo) },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edit_github_repo_btn")
+                        ) { Text("Configure Repo", fontWeight = FontWeight.SemiBold) }
+                    }
+                    Text(
+                        text = "Updates install in-place over your current app so all transactions, cards, loans, and settings stay intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                }
+
+                is MoreSheetState.EditGitHubRepo -> {
+                    var repoInput by remember { mutableStateOf(uiState.prefs.githubRepo) }
+                    var err by remember { mutableStateOf("") }
+                    Text("GitHub Repository", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "When you push changes to this repository, GitHub Actions builds a new APK and the app notifies you to update.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    MoneyTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it; err = "" },
+                        label = "Repository (username/repo-name)",
+                        placeholder = "yourname/expense-manager"
+                    )
+                    if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                    PrimaryActionButton("Save & Check Updates", onClick = {
+                        onSaveGitHubRepo(repoInput, { err = it }, { onNavigate(MoreSheetState.AppUpdates) })
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetTitleRow(
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = OutfitDisplay,
+                fontWeight = FontWeight.Bold
+            )
+        )
+        if (actionLabel != null && onAction != null) {
+            FilledTonalButton(
+                onClick = onAction,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private fun formatSyncTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return "Not synced yet"
+    val diffSec = ((System.currentTimeMillis() - epochMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Synced just now"
+        diffSec < 3600L -> "Synced ${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "Synced ${diffSec / 3600L}h ago"
+        else -> {
+            val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+            "Synced ${fmt.format(Date(epochMs))}"
+        }
+    }
+}

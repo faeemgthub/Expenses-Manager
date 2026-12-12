@@ -35,24 +35,53 @@ import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
-import com.example.ui.components.EmptyStateBox
-import com.example.ui.components.MoneyCard
-import com.example.ui.components.PillChip
+import com.example.ui.components.*
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
+import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
 import kotlin.math.abs
 
 private enum class LedgerTab(val label: String) {
     ALL("All"),
-    EXPENSES("Expense"),
+    EXPENSES("Expenses"),
     INCOME("Income"),
     TRANSFERS("Transfers")
 }
 
 private enum class LedgerScope(val label: String) {
-    MONTH("This Month"),
+    MONTH("Month"),
     ALL_TIME("All Time")
+}
+
+/**
+ * Pure, testable grouping helper that prevents duplicate date sections or duplicate item rendering
+ * by normalizing dates to YYYY-MM-DD, deduplicating by transaction id, and ordering deterministically.
+ */
+fun groupTransactionsByDate(
+    transactions: List<TransactionEntity>
+): List<Pair<String, List<TransactionEntity>>> {
+    return transactions
+        .distinctBy { it.id }
+        .groupBy { it.date.trim().take(10) }
+        .entries
+        .sortedByDescending { it.key }
+        .map { (dateKey, list) ->
+            dateKey to list.sortedByDescending { it.id }
+        }
+}
+
+fun groupTransfersByDate(
+    transfers: List<TransferEntity>
+): List<Pair<String, List<TransferEntity>>> {
+    return transfers
+        .distinctBy { it.id }
+        .groupBy { it.date.trim().take(10) }
+        .entries
+        .sortedByDescending { it.key }
+        .map { (dateKey, list) ->
+            dateKey to list.sortedByDescending { it.id }
+        }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -81,7 +110,6 @@ fun TransactionsScreen(
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     val isMultiSelect = selectedIds.isNotEmpty()
 
-    // Predictive Back / BackHandler exits multi-select mode cleanly first
     BackHandler(enabled = isMultiSelect) {
         selectedIds = emptySet()
     }
@@ -90,15 +118,24 @@ fun TransactionsScreen(
     val monthLabel = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
 
     val scopedTransactions = remember(uiState.transactions, scope, monthKey) {
+        val unique = uiState.transactions.distinctBy { it.id }
         val base = if (scope == LedgerScope.MONTH) {
-            uiState.transactions.filter { it.date.startsWith(monthKey) }
+            unique.filter { it.date.trim().startsWith(monthKey) }
         } else {
-            uiState.transactions
+            unique
         }
-        base.sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
+        base.sortedWith(compareByDescending<TransactionEntity> { it.date.trim().take(10) }.thenByDescending { it.id })
     }
 
-    val filteredTransactions = remember(scopedTransactions, activeTab, query, selectedCategory, selectedAccountKey, uiState.accounts, uiState.cards) {
+    val filteredTransactions = remember(
+        scopedTransactions,
+        activeTab,
+        query,
+        selectedCategory,
+        selectedAccountKey,
+        uiState.accounts,
+        uiState.cards
+    ) {
         if (activeTab == LedgerTab.TRANSFERS) emptyList()
         else scopedTransactions.filter { tx ->
             val tabOk = when (activeTab) {
@@ -114,45 +151,64 @@ fun TransactionsScreen(
         }
     }
 
-    val filteredTransfers = remember(uiState.transfers, scope, monthKey, query, selectedAccountKey, uiState.accounts, uiState.cards) {
+    val filteredTransfers = remember(
+        uiState.transfers,
+        scope,
+        monthKey,
+        query,
+        selectedAccountKey,
+        uiState.accounts,
+        uiState.cards
+    ) {
         val q = query.trim().lowercase()
-        uiState.transfers.filter { tr ->
-            val scopeOk = scope == LedgerScope.ALL_TIME || tr.date.startsWith(monthKey)
-            val accOk = selectedAccountKey == null || tr.fromAccount == selectedAccountKey || tr.toAccount == selectedAccountKey
-            val qOk = if (q.isEmpty()) true else {
-                val fromName = uiState.paymentModeName(tr.fromAccount).lowercase()
-                val toName = uiState.paymentModeName(tr.toAccount).lowercase()
-                fromName.contains(q) || toName.contains(q) || "transfer".contains(q)
+        uiState.transfers
+            .distinctBy { it.id }
+            .filter { tr ->
+                val scopeOk = scope == LedgerScope.ALL_TIME || tr.date.trim().startsWith(monthKey)
+                val accOk = selectedAccountKey == null ||
+                    tr.fromAccount == selectedAccountKey ||
+                    tr.toAccount == selectedAccountKey
+                val qOk = if (q.isEmpty()) true else {
+                    val fromName = uiState.paymentModeName(tr.fromAccount).lowercase()
+                    val toName = uiState.paymentModeName(tr.toAccount).lowercase()
+                    fromName.contains(q) || toName.contains(q) || "transfer".contains(q)
+                }
+                scopeOk && accOk && qOk
             }
-            scopeOk && accOk && qOk
-        }.sortedWith(compareByDescending<TransferEntity> { it.date }.thenByDescending { it.id })
     }
 
     val groupedTransactions = remember(filteredTransactions) {
-        filteredTransactions.groupBy { it.date }.entries.sortedByDescending { it.key }
+        groupTransactionsByDate(filteredTransactions)
     }
     val groupedTransfers = remember(filteredTransfers) {
-        filteredTransfers.groupBy { it.date }.entries.sortedByDescending { it.key }
+        groupTransfersByDate(filteredTransfers)
     }
 
-    val summaryIncome = remember(filteredTransactions) { filteredTransactions.filter { it.isIncome }.sumOf { it.amount } }
-    val summaryExpense = remember(filteredTransactions) { filteredTransactions.filter { !it.isIncome }.sumOf { it.amount } }
-    val summaryTransfer = remember(filteredTransfers) { filteredTransfers.sumOf { it.amount } }
+    val summaryIncome = remember(filteredTransactions) {
+        filteredTransactions.filter { it.isIncome }.sumOf { it.amount }
+    }
+    val summaryExpense = remember(filteredTransactions) {
+        filteredTransactions.filter { !it.isIncome }.sumOf { it.amount }
+    }
+    val summaryNet = MoneyUtils.subMoney(summaryIncome, summaryExpense)
+    val summaryTransfer = remember(filteredTransfers) {
+        filteredTransfers.sumOf { it.amount }
+    }
 
     val selectedTxObjects = remember(selectedIds, filteredTransactions) {
         filteredTransactions.filter { it.id in selectedIds }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Multi-Select Contextual Action Bar
+        // Contextual Multi-Select Bar
         AnimatedVisibility(visible = isMultiSelect) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
             ) {
                 Row(
                     modifier = Modifier
@@ -175,18 +231,18 @@ fun TransactionsScreen(
                             Text(
                                 text = "${selectedIds.size} selected",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.Bold
                             )
                             val sum = selectedTxObjects.sumOf { if (it.isIncome) it.amount else -it.amount }
                             Text(
                                 text = "Net ${MoneyUtils.displayMoney(sum, uiState.currency, uiState.hideBalances)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = mc.mutedText
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         IconButton(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -227,152 +283,209 @@ fun TransactionsScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("activity_list"),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Scope + Month Selector Row
-            item(key = "ledger_scope_bar") {
+            // ============================================================
+            // A. CLEAN HEADER (Activity + Month Selector + All Time toggle)
+            // ============================================================
+            item(key = "activity_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Activity",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = OutfitDisplay,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (scope == LedgerScope.MONTH) {
+                            Surface(
+                                shape = CircleShape,
+                                color = mc.cardBackground,
+                                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = onPrevMonth,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ChevronLeft,
+                                            contentDescription = "Previous month",
+                                            tint = mc.mutedText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = monthLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    IconButton(
+                                        onClick = onNextMonth,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ChevronRight,
+                                            contentDescription = "Next month",
+                                            tint = mc.mutedText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    scope = if (scope == LedgerScope.MONTH) LedgerScope.ALL_TIME else LedgerScope.MONTH
+                                }
+                                .testTag("ledger_scope_toggle"),
+                            shape = CircleShape,
+                            color = if (scope == LedgerScope.ALL_TIME) MaterialTheme.colorScheme.primary else mc.cardBackground,
+                            border = BorderStroke(
+                                1.dp,
+                                if (scope == LedgerScope.ALL_TIME) MaterialTheme.colorScheme.primary else mc.dividerLine.copy(alpha = 0.8f)
+                            )
+                        ) {
+                            Text(
+                                text = if (scope == LedgerScope.ALL_TIME) "All Time" else "All",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (scope == LedgerScope.ALL_TIME) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ============================================================
+            // B. FULL-WIDTH SEARCH BAR
+            // ============================================================
+            item(key = "activity_search") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = mc.cardBackground,
+                    border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = {
+                            Text(
+                                text = "Search merchant, category, account, notes",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = "Search",
+                                tint = mc.mutedText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = mc.mutedText)
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ledger_search_input")
+                    )
+                }
+            }
+
+            // ============================================================
+            // C. TRANSACTION TYPE SEGMENTED SELECTOR
+            // ============================================================
+            item(key = "activity_tabs") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = mc.cardBackground,
+                    border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.72f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(mc.surfacePill)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        LedgerScope.entries.forEach { s ->
-                            val isSel = scope == s
+                        LedgerTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
                             Surface(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { scope = s }
-                                    .testTag("ledger_scope_${s.name.lowercase()}"),
-                                shape = CircleShape,
-                                color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent
-                            ) {
-                                Text(
-                                    text = if (s == LedgerScope.MONTH) monthLabel else s.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (scope == LedgerScope.MONTH) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IconButton(
-                                onClick = onPrevMonth,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(mc.surfacePill)
-                            ) {
-                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(
-                                onClick = onNextMonth,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(mc.surfacePill)
-                            ) {
-                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Search Input
-            item(key = "ledger_search") {
-                TextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = {
-                        Text(
-                            "Search merchant, category, account, or #tag",
-                            color = mc.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search", tint = mc.mutedText) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                            }
-                        }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = mc.cardBackground,
-                        unfocusedContainerColor = mc.cardBackground,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ledger_search_input")
-                )
-            }
-
-            // Segmented Tabs: All | Expense | Income | Transfers
-            item(key = "ledger_tabs") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(mc.surfacePill)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    LedgerTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    activeTab = tab
-                                    selectedIds = emptySet()
-                                    if (tab == LedgerTab.TRANSFERS || tab == LedgerTab.INCOME) {
-                                        selectedCategory = null
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        activeTab = tab
+                                        selectedIds = emptySet()
+                                        if (tab == LedgerTab.TRANSFERS || tab == LedgerTab.INCOME) {
+                                            selectedCategory = null
+                                        }
                                     }
+                                    .testTag("ledger_tab_${tab.name.lowercase()}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                .testTag("ledger_tab_${tab.name.lowercase()}"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
-                                    maxLines = 1
-                                )
                             }
                         }
                     }
                 }
             }
 
-            // Account & Category Filter Chips
-            item(key = "ledger_filter_chips") {
+            // ============================================================
+            // D. COMPACT FILTER CHIPS
+            // ============================================================
+            item(key = "activity_filter_chips") {
                 val accOptions = uiState.accountOptions()
                 Row(
                     modifier = Modifier
@@ -381,8 +494,8 @@ fun TransactionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (selectedCategory != null || selectedAccountKey != null) {
-                        PillChip(
-                            label = "✕ Reset",
+                        FilterPillChip(
+                            label = "Clear filters",
                             selected = true,
                             onClick = {
                                 selectedCategory = null
@@ -391,7 +504,7 @@ fun TransactionsScreen(
                         )
                     }
                     accOptions.forEach { acc ->
-                        PillChip(
+                        FilterPillChip(
                             label = acc.label,
                             selected = selectedAccountKey == acc.key,
                             onClick = {
@@ -401,8 +514,8 @@ fun TransactionsScreen(
                     }
                     if (activeTab == LedgerTab.ALL || activeTab == LedgerTab.EXPENSES) {
                         uiState.categories.forEach { cat ->
-                            PillChip(
-                                label = "${cat.emoji} ${cat.name}",
+                            FilterPillChip(
+                                label = cat.name,
                                 selected = selectedCategory == cat.name,
                                 onClick = {
                                     selectedCategory = if (selectedCategory == cat.name) null else cat.name
@@ -413,9 +526,11 @@ fun TransactionsScreen(
                 }
             }
 
-            // Summary KPI Strip (Transfers explicitly separated so never double-counted)
-            item(key = "ledger_summary") {
-                MoneyCard(contentPadding = 14.dp) {
+            // ============================================================
+            // E. CLEAN FINANCIAL SUMMARY STRIP
+            // ============================================================
+            item(key = "activity_summary_strip") {
+                FintechCard(contentPadding = 16.dp) {
                     if (activeTab == LedgerTab.TRANSFERS) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -423,16 +538,24 @@ fun TransactionsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text("Internal transfers", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+                                Text(
+                                    text = "INTERNAL TRANSFERS",
+                                    style = MoneyTextStyles.sectionOverline,
+                                    color = mc.mutedText
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = MoneyUtils.displayMoney(summaryTransfer, uiState.currency, uiState.hideBalances),
                                     style = MoneyTextStyles.metricTileAmount,
                                     color = mc.transfer
                                 )
                             }
-                            Surface(shape = CircleShape, color = mc.transfer.copy(alpha = 0.14f)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = mc.transfer.copy(alpha = 0.14f)
+                            ) {
                                 Text(
-                                    text = "${filteredTransfers.size} moves · Excluded from P&L",
+                                    text = "${filteredTransfers.size} moves · Neutral P&L",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = mc.transfer,
@@ -443,95 +566,88 @@ fun TransactionsScreen(
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("In", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                                Text(
-                                    text = MoneyUtils.displayMoney(summaryIncome, uiState.currency, uiState.hideBalances, compact = true),
-                                    style = MoneyTextStyles.rowAmount,
-                                    color = mc.income
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Out", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                                Text(
-                                    text = MoneyUtils.displayMoney(summaryExpense, uiState.currency, uiState.hideBalances, compact = true),
-                                    style = MoneyTextStyles.rowAmount,
-                                    color = mc.danger
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.End
-                            ) {
-                                Text("${filteredTransactions.size} items", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                                val net = MoneyUtils.subMoney(summaryIncome, summaryExpense)
-                                Text(
-                                    text = (if (net >= 0) "+" else "−") + MoneyUtils.displayMoney(abs(net), uiState.currency, uiState.hideBalances, compact = true),
-                                    style = MoneyTextStyles.rowAmount,
-                                    color = if (net >= 0) mc.income else mc.danger
-                                )
-                            }
+                            ActivitySummaryCol(
+                                label = "Income",
+                                value = MoneyUtils.displayMoney(summaryIncome, uiState.currency, uiState.hideBalances, compact = abs(summaryIncome) >= 100000),
+                                color = mc.income,
+                                align = Alignment.Start,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ActivitySummaryCol(
+                                label = "Expenses",
+                                value = MoneyUtils.displayMoney(summaryExpense, uiState.currency, uiState.hideBalances, compact = abs(summaryExpense) >= 100000),
+                                color = mc.danger,
+                                align = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ActivitySummaryCol(
+                                label = "Net (${filteredTransactions.size})",
+                                value = (if (summaryNet >= 0.0) "+" else "−") +
+                                    MoneyUtils.displayMoney(abs(summaryNet), uiState.currency, uiState.hideBalances, compact = abs(summaryNet) >= 100000),
+                                color = if (summaryNet >= 0.0) mc.income else mc.danger,
+                                align = Alignment.End,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
 
-            // Gesture Tip Strip (only when entries exist and not in multi-select)
-            if (activeTab != LedgerTab.TRANSFERS && filteredTransactions.isNotEmpty() && !isMultiSelect) {
-                item(key = "swipe_hint") {
-                    Text(
-                        text = "Tip: Swipe right to edit · Swipe left to delete · Long-press to multi-select",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = mc.mutedText,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-            }
-
-            // Content List: Transfers vs Transactions
+            // ============================================================
+            // F. CLEAN DATE-GROUPED TIMELINE (HAIRLINE-SEPARATED ROWS)
+            // ============================================================
             if (activeTab == LedgerTab.TRANSFERS) {
                 if (groupedTransfers.isEmpty()) {
                     item(key = "empty_transfers") {
-                        EmptyStateBox(
-                            icon = Icons.Rounded.SwapHoriz,
-                            title = "No transfers found.",
-                            subtitle = "Transfers move money between accounts without affecting your income or expense totals."
-                        )
+                        FintechCard {
+                            EmptyStateBox(
+                                icon = Icons.Rounded.SwapHoriz,
+                                title = "No transfers found",
+                                subtitle = "Transfers move money between accounts without changing income or expenses."
+                            )
+                        }
                     }
                 } else {
-                    items(groupedTransfers, key = { "tr_day_${it.key}" }) { (dateStr, dayTransfers) ->
-                        MoneyCard(contentPadding = 0.dp) {
+                    items(groupedTransfers, key = { "tr_day_${it.first}" }) { (dateStr, dayTransfers) ->
+                        Column(
+                            modifier = Modifier.animateItem(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = MoneyUtils.friendlyDateHeader(dateStr),
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
+                                    style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.0.sp),
                                     color = mc.mutedText
                                 )
                                 Text(
                                     text = MoneyUtils.displayMoney(dayTransfers.sumOf { it.amount }, uiState.currency, uiState.hideBalances),
-                                    style = MoneyTextStyles.rowAmount,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
                                     color = mc.transfer
                                 )
                             }
-                            dayTransfers.forEachIndexed { idx, tr ->
-                                if (idx > 0) HorizontalDivider(color = mc.dividerLine, modifier = Modifier.padding(horizontal = 16.dp))
-                                TransferLedgerRow(
-                                    tr = tr,
-                                    uiState = uiState,
-                                    onDelete = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDeleteTransfer(tr)
-                                    }
-                                )
+
+                            FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                                dayTransfers.forEachIndexed { idx, tr ->
+                                    if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
+                                    TransferTimelineRow(
+                                        tr = tr,
+                                        uiState = uiState,
+                                        onDelete = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onDeleteTransfer(tr)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -539,82 +655,85 @@ fun TransactionsScreen(
             } else {
                 if (groupedTransactions.isEmpty()) {
                     item(key = "empty_txs") {
-                        EmptyStateBox(
-                            icon = Icons.Rounded.ReceiptLong,
-                            title = "No transactions match.",
-                            subtitle = "Try switching to All Time, clearing filters, or tap + to add an entry."
-                        )
+                        FintechCard {
+                            EmptyStateBox(
+                                icon = Icons.Rounded.ReceiptLong,
+                                title = "No transactions found",
+                                subtitle = "Try switching to All Time, clearing filters, or tap + to add an entry."
+                            )
+                        }
                     }
                 } else {
-                    items(groupedTransactions, key = { "tx_day_${it.key}" }) { (dateStr, dayItems) ->
+                    items(groupedTransactions, key = { "tx_day_${it.first}" }) { (dateStr, dayItems) ->
                         val dayNet = dayItems.sumOf { if (it.isIncome) it.amount else -it.amount }
-                        val dayNetStr = if (uiState.hideBalances) "${uiState.currency}••••"
-                        else (if (dayNet >= 0) "+" else "−") + MoneyUtils.formatMoney(abs(dayNet), uiState.currency)
+                        val dayNetStr = if (uiState.hideBalances) {
+                            "${uiState.currency}••••"
+                        } else {
+                            (if (dayNet >= 0.0) "+" else "−") + MoneyUtils.formatMoney(abs(dayNet), uiState.currency)
+                        }
 
-                        MoneyCard(
-                            contentPadding = 0.dp,
-                            modifier = Modifier.animateItem()
+                        Column(
+                            modifier = Modifier.animateItem(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // Crisp Date & Daily Total Header directly on dark background
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = MoneyUtils.friendlyDateHeader(dateStr),
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
+                                    style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.0.sp),
                                     color = mc.mutedText
                                 )
                                 Text(
                                     text = dayNetStr,
-                                    style = MoneyTextStyles.rowAmount,
-                                    color = mc.mutedText
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (dayNet >= 0.0) mc.income else mc.mutedText
                                 )
                             }
 
-                            dayItems.forEachIndexed { idx, tx ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        color = mc.dividerLine,
-                                        thickness = 0.8.dp,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
+                            // Unified day container with clean hairline dividers between rows
+                            FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                                dayItems.forEachIndexed { idx, tx ->
+                                    if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
+                                    val isSelected = tx.id in selectedIds
+                                    SwipeableTimelineRow(
+                                        tx = tx,
+                                        uiState = uiState,
+                                        isMultiSelect = isMultiSelect,
+                                        isSelected = isSelected,
+                                        onClick = {
+                                            if (isMultiSelect) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
+                                            } else {
+                                                onEditTransaction(tx)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
+                                        },
+                                        onEdit = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onEditTransaction(tx)
+                                        },
+                                        onDuplicate = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDuplicateTransaction(tx)
+                                        },
+                                        onDelete = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onDeleteTransaction(tx)
+                                        }
                                     )
                                 }
-                                val isSelected = tx.id in selectedIds
-                                SwipeableTransactionRow(
-                                    tx = tx,
-                                    uiState = uiState,
-                                    isMultiSelect = isMultiSelect,
-                                    isSelected = isSelected,
-                                    onClick = {
-                                        if (isMultiSelect) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
-                                        } else {
-                                            onEditTransaction(tx)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
-                                    },
-                                    onEdit = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onEditTransaction(tx)
-                                    },
-                                    onDuplicate = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onDuplicateTransaction(tx)
-                                    },
-                                    onDelete = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDeleteTransaction(tx)
-                                    }
-                                )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
                         }
                     }
                 }
@@ -623,9 +742,73 @@ fun TransactionsScreen(
     }
 }
 
+@Composable
+private fun FilterPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    Surface(
+        modifier = Modifier
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else mc.cardBackground,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else mc.dividerLine.copy(alpha = 0.72f)
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else mc.mutedText,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivitySummaryCol(
+    label: String,
+    value: String,
+    color: Color,
+    align: Alignment.Horizontal,
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = align,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = mc.mutedText,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun SwipeableTransactionRow(
+private fun SwipeableTimelineRow(
     tx: TransactionEntity,
     uiState: ExpenseUiState,
     isMultiSelect: Boolean,
@@ -642,7 +825,7 @@ private fun SwipeableTransactionRow(
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
                     onEdit()
-                    false // Keep item in place after opening edit sheet
+                    false
                 }
                 SwipeToDismissBoxValue.EndToStart -> {
                     onDelete()
@@ -697,20 +880,27 @@ private fun SwipeableTransactionRow(
     ) {
         val cat = uiState.categoryInfo(tx.category)
         val catColor = parseHexColor(cat.colorHex)
-        val isCardTx = tx.paymentMode.startsWith("c:")
         val subtitle = buildString {
             append(tx.category)
             val pm = uiState.paymentModeName(tx.paymentMode)
-            if (pm.isNotBlank()) append(if (isCardTx) " · 💳 $pm" else " · $pm")
+            if (pm.isNotBlank()) append(" · $pm")
             if (tx.tags.isNotBlank()) {
                 val tagText = tx.tags.split(Regex("""\s*,\s*"""))
                     .filter { it.isNotBlank() && !it.startsWith("card:") }
+                    .take(2)
                     .joinToString(" ") { "#$it" }
                 if (tagText.isNotEmpty()) append(" · $tagText")
             }
         }
 
         val rowBg = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else mc.cardBackground
+        val amountColor = if (tx.isIncome) mc.income else MaterialTheme.colorScheme.onSurface
+        val amountText = if (uiState.hideBalances) {
+            "${uiState.currency}••••"
+        } else {
+            (if (tx.isIncome) "+" else "−") + MoneyUtils.formatMoney(tx.amount, uiState.currency)
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -719,10 +909,10 @@ private fun SwipeableTransactionRow(
                     onClick = onClick,
                     onLongClick = onLongClick
                 )
-                .padding(horizontal = 14.dp, vertical = 11.dp)
+                .padding(horizontal = 16.dp, vertical = 13.dp)
                 .testTag("ledger_tx_${tx.id}"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (isMultiSelect) {
                 Checkbox(
@@ -731,15 +921,13 @@ private fun SwipeableTransactionRow(
                     modifier = Modifier.size(24.dp)
                 )
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(catColor.copy(alpha = if (mc.isDark) 0.28f else 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = cat.emoji, fontSize = 20.sp)
-                }
+                CategoryIconTile(
+                    categoryName = tx.category,
+                    emoji = cat.emoji,
+                    color = if (tx.isIncome) mc.income else catColor,
+                    size = 42.dp,
+                    cornerRadius = 13.dp
+                )
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -747,9 +935,11 @@ private fun SwipeableTransactionRow(
                     text = tx.note.ifBlank { tx.category },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -759,32 +949,25 @@ private fun SwipeableTransactionRow(
                 )
             }
 
-            val pillBg = if (tx.isIncome) mc.income.copy(alpha = 0.14f) else mc.danger.copy(alpha = 0.12f)
-            val pillFg = if (tx.isIncome) mc.income else mc.danger
-            val amountText = if (uiState.hideBalances) "${uiState.currency}••••"
-            else (if (tx.isIncome) "+" else "−") + MoneyUtils.formatMoney(tx.amount, uiState.currency)
-
-            Surface(shape = CircleShape, color = pillBg) {
-                Text(
-                    text = amountText,
-                    style = MoneyTextStyles.rowAmount,
-                    color = pillFg,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+            Text(
+                text = amountText,
+                style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
+                color = amountColor,
+                maxLines = 1
+            )
 
             if (!isMultiSelect) {
                 IconButton(
                     onClick = onDuplicate,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(30.dp)
                         .testTag("duplicate_tx_${tx.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
                         contentDescription = "Duplicate transaction",
-                        tint = mc.mutedText,
-                        modifier = Modifier.size(16.dp)
+                        tint = mc.mutedText.copy(alpha = 0.7f),
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -793,7 +976,7 @@ private fun SwipeableTransactionRow(
 }
 
 @Composable
-private fun TransferLedgerRow(
+private fun TransferTimelineRow(
     tr: TransferEntity,
     uiState: ExpenseUiState,
     onDelete: () -> Unit
@@ -805,7 +988,7 @@ private fun TransferLedgerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .padding(horizontal = 16.dp, vertical = 13.dp)
             .testTag("ledger_transfer_${tr.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -833,28 +1016,25 @@ private fun TransferLedgerRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Internal transfer · No P&L impact",
+                text = "Internal transfer",
                 style = MaterialTheme.typography.bodySmall,
                 color = mc.mutedText
             )
         }
-        Surface(shape = CircleShape, color = mc.transfer.copy(alpha = 0.14f)) {
-            Text(
-                text = MoneyUtils.displayMoney(tr.amount, uiState.currency, uiState.hideBalances),
-                style = MoneyTextStyles.rowAmount,
-                color = mc.transfer,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
+        Text(
+            text = MoneyUtils.displayMoney(tr.amount, uiState.currency, uiState.hideBalances),
+            style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
+            color = mc.transfer
+        )
         IconButton(
             onClick = onDelete,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(32.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,
                 contentDescription = "Delete transfer",
                 tint = mc.mutedText,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
     }

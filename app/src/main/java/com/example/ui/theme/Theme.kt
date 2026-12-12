@@ -39,22 +39,22 @@ data class MoneyExtendedColors(
 
 val LocalMoneyColors = staticCompositionLocalOf {
     MoneyExtendedColors(
-        heroPrimary = Color(0xFF9C4E27),
-        heroSecondary = Color(0xFFD97D4A),
-        heroDeep = Color(0xFF2D1911),
-        cardBackground = Color(0xFF1A1C20),
-        surfacePill = Color(0xFF25282E),
-        dividerLine = Color(0xFF333740),
-        mutedText = Color(0xFFA6A19B),
+        heroPrimary = Color(0xFF9E522B),
+        heroSecondary = Color(0xFFE99A70),
+        heroDeep = Color(0xFF231812),
+        cardBackground = Color(0xFF241D18),
+        surfacePill = Color(0xFF30251E),
+        dividerLine = Color(0xFF3C2F27),
+        mutedText = Color(0xFFB8ADA3),
         income = IncomeGreen,
         warning = WarningAmber,
         keptGold = KeptGold,
         transfer = TransferBlue,
         danger = DangerRedDark,
-        navBarBackground = Color(0xFF15171A),
-        navIndicator = Color(0xFF4A2B1B),
-        fabContainer = Color(0xFFE5986B),
-        fabContent = Color(0xFF1B0F09),
+        navBarBackground = Color(0xFF1B1612),
+        navIndicator = Color(0x33E99A70),
+        fabContainer = Color(0xFFE99A70),
+        fabContent = Color(0xFF1B100A),
         isDark = true
     )
 }
@@ -168,15 +168,15 @@ fun ExpenseManagerTheme(
             surfacePill = if (useDark) spec.darkSurfaceVariant else spec.lightSurfaceVariant,
             dividerLine = if (useDark) spec.darkLine else spec.lightLine,
             mutedText = if (useDark) spec.darkMuted else spec.lightMuted,
-            income = IncomeGreen,
+            income = if (useDark) IncomeGreen else IncomeGreenDeep,
             warning = WarningAmber,
             keptGold = KeptGold,
             transfer = TransferBlue,
             danger = if (useDark) DangerRedDark else DangerRedLight,
-            navBarBackground = if (useDark) Color(0xFF15171A) else spec.lightCard,
-            navIndicator = if (useDark) spec.heroPrimary.copy(alpha = 0.55f) else spec.lightAccent.copy(alpha = 0.16f),
+            navBarBackground = if (useDark) lerp(spec.darkBg, spec.darkCard, 0.45f) else spec.lightCard,
+            navIndicator = if (useDark) spec.darkAccent.copy(alpha = 0.20f) else spec.lightAccent.copy(alpha = 0.14f),
             fabContainer = if (useDark) spec.darkAccent else spec.lightAccent,
-            fabContent = if (useDark) Color(0xFF1A100B) else Color.White,
+            fabContent = if (useDark) Color(0xFF1B100A) else Color.White,
             isDark = useDark
         )
     }

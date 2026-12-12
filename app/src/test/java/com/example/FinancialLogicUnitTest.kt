@@ -147,4 +147,29 @@ class FinancialLogicUnitTest {
         assertEquals(48800.0, state.accounts.sumOf { it.balance }, 0.001)
         assertEquals(1, state.transfers.size)
     }
+
+    @Test
+    fun `activity date grouping deduplicates ids and normalizes dates in descending order`() {
+        val txs = listOf(
+            TransactionEntity(101L, 350.0, "Food", false, "Lunch", "", "2026-12-10", "a:1", null),
+            TransactionEntity(101L, 350.0, "Food", false, "Lunch duplicate", "", "2026-12-10", "a:1", null),
+            TransactionEntity(102L, 800.0, "Groceries", false, "Market", "", " 2026-12-10T14:20 ", "a:1", null),
+            TransactionEntity(103L, 5000.0, "Income", true, "Bonus", "", "2026-12-12", "a:1", null)
+        )
+        val grouped = com.example.ui.screens.groupTransactionsByDate(txs)
+        assertEquals(2, grouped.size)
+        assertEquals("2026-12-12", grouped[0].first)
+        assertEquals(1, grouped[0].second.size)
+        assertEquals("2026-12-10", grouped[1].first)
+        // Duplicate ID 101L removed; whitespace/timestamp date normalized into same group
+        assertEquals(2, grouped[1].second.size)
+        assertEquals(listOf(102L, 101L), grouped[1].second.map { it.id })
+    }
+
+    @Test
+    fun `category MoM change calculation handles increases decreases and zero baseline`() {
+        assertEquals(50, com.example.ui.screens.computeCategoryMoMChangePct(1500.0, 1000.0))
+        assertEquals(-25, com.example.ui.screens.computeCategoryMoMChangePct(750.0, 1000.0))
+        assertNull(com.example.ui.screens.computeCategoryMoMChangePct(500.0, 0.0))
+    }
 }

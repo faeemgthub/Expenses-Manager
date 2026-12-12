@@ -84,71 +84,135 @@ fun AddEditTransactionSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        val mcSheet = LocalMoneyColors.current
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (editing != null) "Edit Entry" else "New Transaction",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold
+                text = if (editing != null) "Edit Transaction" else "Add Transaction",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = OutfitDisplay,
+                    fontWeight = FontWeight.Bold
+                )
             )
-            if (editing == null && onScanReceipt != null) {
-                FilledTonalButton(
-                    onClick = onScanReceipt,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("sheet_scan_receipt_btn")
+            if (editing == null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DocumentScanner,
-                        contentDescription = "Scan receipt",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Scan receipt", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    if (onScanReceipt != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = mcSheet.surfacePill,
+                            border = BorderStroke(1.dp, mcSheet.dividerLine.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onScanReceipt)
+                                .testTag("sheet_scan_receipt_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = "Scan receipt",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text("Scan", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (mode == AddSheetMode.SPLIT) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else mcSheet.surfacePill,
+                        border = BorderStroke(1.dp, if (mode == AddSheetMode.SPLIT) MaterialTheme.colorScheme.primary else mcSheet.dividerLine.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { mode = AddSheetMode.SPLIT }
+                            .testTag("mode_split")
+                    ) {
+                        Text(
+                            text = "Split",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (mode == AddSheetMode.SPLIT) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else mcSheet.surfacePill,
+                        border = BorderStroke(1.dp, if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary else mcSheet.dividerLine.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { mode = AddSheetMode.SMS }
+                            .testTag("mode_sms")
+                    ) {
+                        Text(
+                            text = "SMS",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Clean 3-way Fintech Segmented Selector (Expense | Income | Transfer)
+        val primaryModes = if (editing == null) {
+            listOf(
+                Triple(AddSheetMode.EXPENSE, "Expense", mcSheet.danger),
+                Triple(AddSheetMode.INCOME, "Income", mcSheet.income),
+                Triple(AddSheetMode.TRANSFER, "Transfer", MaterialTheme.colorScheme.primary)
+            )
+        } else {
+            listOf(
+                Triple(AddSheetMode.EXPENSE, "Expense", mcSheet.danger),
+                Triple(AddSheetMode.INCOME, "Income", mcSheet.income)
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = mcSheet.surfacePill,
+            border = BorderStroke(1.dp, mcSheet.dividerLine.copy(alpha = 0.7f))
         ) {
-            PillChip(
-                label = "Expense",
-                selected = mode == AddSheetMode.EXPENSE,
-                onClick = { mode = AddSheetMode.EXPENSE },
-                modifier = Modifier.testTag("mode_expense")
-            )
-            PillChip(
-                label = "Income",
-                selected = mode == AddSheetMode.INCOME,
-                onClick = { mode = AddSheetMode.INCOME },
-                modifier = Modifier.testTag("mode_income")
-            )
-            if (editing == null) {
-                PillChip(
-                    label = "Transfer",
-                    selected = mode == AddSheetMode.TRANSFER,
-                    onClick = { mode = AddSheetMode.TRANSFER },
-                    modifier = Modifier.testTag("mode_transfer")
-                )
-                PillChip(
-                    label = "Split",
-                    selected = mode == AddSheetMode.SPLIT,
-                    onClick = { mode = AddSheetMode.SPLIT },
-                    modifier = Modifier.testTag("mode_split")
-                )
-                PillChip(
-                    label = "SMS",
-                    selected = mode == AddSheetMode.SMS,
-                    onClick = { mode = AddSheetMode.SMS },
-                    modifier = Modifier.testTag("mode_sms")
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                primaryModes.forEach { (m, label, activeTint) ->
+                    val selected = mode == m
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { mode = m }
+                            .testTag("mode_${m.name.lowercase()}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) activeTint.copy(alpha = 0.20f) else Color.Transparent,
+                        border = if (selected) BorderStroke(1.dp, activeTint.copy(alpha = 0.45f)) else null
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) activeTint else mcSheet.mutedText
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -470,44 +534,70 @@ private fun ExpenseIncomeForm(
         onAddCardClick = if (!isIncome) onQuickAddCard else null
     )
 
-    // Vibrant Category Chips (Horizontal single-row or wrapped for rapid 1-tap)
+    // 4-Column Visual Category Icon Grid
     if (!isIncome) {
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "Category",
                 style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = mc.mutedText,
-                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                modifier = Modifier.padding(start = 4.dp)
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                uiState.categories.forEach { cat ->
-                    val isSel = selectedCategory == cat.name
-                    val catColor = parseHexColor(cat.colorHex)
-                    Surface(
-                        modifier = Modifier
-                            .heightIn(min = 38.dp)
-                            .clip(CircleShape)
-                            .clickable { selectedCategory = cat.name }
-                            .testTag("cat_chip_${cat.name}"),
-                        shape = CircleShape,
-                        color = if (isSel) catColor else mc.surfacePill,
-                        border = if (isSel) null else BorderStroke(1.dp, mc.dividerLine)
+            val rows = remember(uiState.categories) { uiState.categories.chunked(4) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { rowCats ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(cat.emoji, fontSize = 15.sp)
-                            Text(
-                                text = cat.name,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface
-                            )
+                        rowCats.forEach { cat ->
+                            val isSel = selectedCategory == cat.name
+                            val catColor = parseHexColor(cat.colorHex)
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedCategory = cat.name
+                                    }
+                                    .testTag("cat_chip_${cat.name}"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isSel) catColor.copy(alpha = 0.18f) else mc.surfacePill,
+                                border = BorderStroke(
+                                    width = if (isSel) 1.5.dp else 1.dp,
+                                    color = if (isSel) catColor else mc.dividerLine.copy(alpha = 0.65f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CategoryIconTile(
+                                        categoryName = cat.name,
+                                        emoji = cat.emoji,
+                                        color = catColor,
+                                        size = 36.dp,
+                                        cornerRadius = 11.dp,
+                                        selected = isSel
+                                    )
+                                    Text(
+                                        text = cat.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) MaterialTheme.colorScheme.onSurface else mc.mutedText,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        repeat(4 - rowCats.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

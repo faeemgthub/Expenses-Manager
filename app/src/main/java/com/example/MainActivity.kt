@@ -627,38 +627,44 @@ private fun ExpenseManagerApp(
                     },
                     bottomBar = {
                         if (!isExpanded) {
-                            NavigationBar(
-                                containerColor = mc.navBarBackground,
-                                tonalElevation = 0.dp,
-                                windowInsets = NavigationBarDefaults.windowInsets
-                            ) {
-                                MainTab.entries.forEach { tab ->
-                                    val selected = uiState.selectedTab == tab
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = tabIcon(tab),
-                                                contentDescription = tab.title,
-                                                modifier = Modifier.size(23.dp)
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.title,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            indicatorColor = mc.navIndicator,
-                                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                            unselectedIconColor = mc.mutedText,
-                                            unselectedTextColor = mc.mutedText
-                                        ),
-                                        modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
-                                    )
+                            Column {
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = mc.dividerLine.copy(alpha = 0.65f)
+                                )
+                                NavigationBar(
+                                    containerColor = mc.navBarBackground,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = NavigationBarDefaults.windowInsets
+                                ) {
+                                    MainTab.entries.forEach { tab ->
+                                        val selected = uiState.selectedTab == tab
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { viewModel.selectTab(tab) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = tabIcon(tab),
+                                                    contentDescription = tab.title,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.title,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                indicatorColor = mc.navIndicator,
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                unselectedIconColor = mc.mutedText,
+                                                unselectedTextColor = mc.mutedText
+                                            ),
+                                            modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -721,56 +727,7 @@ private fun ExpenseManagerApp(
                                 .widthIn(max = 600.dp)
                                 .fillMaxWidth()
                         ) {
-                            // Top Bar for secondary tabs (Home has its own personalized greeting + hero month dropdown)
-                            if (uiState.selectedTab != MainTab.SPEND) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = uiState.selectedTab.title,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    if (uiState.selectedTab == MainTab.INSIGHTS) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            IconButton(
-                                                onClick = { viewModel.prevMonth() },
-                                                modifier = Modifier
-                                                    .size(38.dp)
-                                                    .clip(CircleShape)
-                                                    .background(mc.surfacePill)
-                                                    .testTag("prev_month_btn")
-                                            ) {
-                                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month")
-                                            }
-                                            Text(
-                                                text = MoneyUtils.monthLongLabel(uiState.viewYear, uiState.viewMonth),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.widthIn(min = 114.dp)
-                                            )
-                                            IconButton(
-                                                onClick = { viewModel.nextMonth() },
-                                                modifier = Modifier
-                                                    .size(38.dp)
-                                                    .clip(CircleShape)
-                                                    .background(mc.surfacePill)
-                                                    .testTag("next_month_btn")
-                                            ) {
-                                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            // Each of the 5 fintech screens owns its own minimal top header & controls.
 
                             // Screen Content
                             AnimatedContent(
@@ -904,6 +861,8 @@ private fun ExpenseManagerApp(
                                         uiState = uiState,
                                         alerts = alerts,
                                         listState = insightsListState,
+                                        onPrevMonth = viewModel::prevMonth,
+                                        onNextMonth = viewModel::nextMonth,
                                         onOpenSpendingFlow = { showSpendingFlow = true },
                                         onOpenPdfReport = { y, m -> pdfReportTarget = y to m },
                                         onExportExcel = { triggerExportExcel() },

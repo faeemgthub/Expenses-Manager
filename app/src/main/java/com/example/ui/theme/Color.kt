@@ -28,24 +28,24 @@ data class AppPaletteSpec(
 val AppPalettes: List<AppPaletteSpec> = listOf(
     AppPaletteSpec(
         key = "espresso",
-        displayName = "Copper & Charcoal",
-        lightAccent = Color(0xFFA64B21),
-        darkAccent = Color(0xFFE5986B),
-        heroPrimary = Color(0xFF9C4E27),
-        heroSecondary = Color(0xFFD97D4A),
-        heroDeep = Color(0xFF2D1911),
-        lightBg = Color(0xFFFAF7F4),
+        displayName = "Copper & Espresso",
+        lightAccent = Color(0xFFB55628),
+        darkAccent = Color(0xFFE99A70),
+        heroPrimary = Color(0xFF9E522B),
+        heroSecondary = Color(0xFFE99A70),
+        heroDeep = Color(0xFF231812),
+        lightBg = Color(0xFFFAF6F2),
         lightCard = Color(0xFFFFFFFF),
-        lightSurfaceVariant = Color(0xFFF1EAE4),
-        lightLine = Color(0xFFE4D9D0),
-        lightText = Color(0xFF1C1917),
-        lightMuted = Color(0xFF6B625C),
-        darkBg = Color(0xFF101113),
-        darkCard = Color(0xFF1A1C20),
-        darkSurfaceVariant = Color(0xFF25282E),
-        darkLine = Color(0xFF333740),
-        darkText = Color(0xFFF5F2EE),
-        darkMuted = Color(0xFFA6A19B)
+        lightSurfaceVariant = Color(0xFFF3ECE6),
+        lightLine = Color(0xFFE6DDD5),
+        lightText = Color(0xFF1B1512),
+        lightMuted = Color(0xFF6E635B),
+        darkBg = Color(0xFF15120F),
+        darkCard = Color(0xFF241D18),
+        darkSurfaceVariant = Color(0xFF30251E),
+        darkLine = Color(0xFF3C2F27),
+        darkText = Color(0xFFF5F0EA),
+        darkMuted = Color(0xFFB8ADA3)
     ),
     AppPaletteSpec(
         key = "material_you",
@@ -172,11 +172,11 @@ fun parseHexColor(hex: String, fallback: Color = Color(0xFF64748B)): Color {
     }
 }
 
-val IncomeGreen = Color(0xFF22C55E)
-val IncomeGreenDeep = Color(0xFF15803D)
-val WarningAmber = Color(0xFFF59E0B)
-val KeptGold = Color(0xFFB59F3B)
-val TransferBlue = Color(0xFF3B82F6)
-val DangerRedLight = Color(0xFFDC2626)
-val DangerRedDark = Color(0xFFF87171)
-val OutRedBadge = Color(0xFFB91C1C)
+val IncomeGreen = Color(0xFF36C98B)
+val IncomeGreenDeep = Color(0xFF1B8A5A)
+val WarningAmber = Color(0xFFE9B44C)
+val KeptGold = Color(0xFFE9B44C)
+val TransferBlue = Color(0xFF60A5FA)
+val DangerRedLight = Color(0xFFD94444)
+val DangerRedDark = Color(0xFFF07878)
+val OutRedBadge = Color(0xFFC53B3B)
