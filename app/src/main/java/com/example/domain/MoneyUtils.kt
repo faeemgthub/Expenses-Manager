@@ -1,8 +1,13 @@
 package com.example.domain
 
+import com.example.data.AccountEntity
 import com.example.data.CategoryEntity
 import com.example.data.CategoryRuleEntity
+import com.example.data.CreditCardEntity
+import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Calendar
@@ -40,7 +45,24 @@ object MoneyUtils {
 
     val CURRENCIES = listOf("₹", "$", "€", "£")
 
-    fun round2(value: Double): Double = round(value * 100.0) / 100.0
+    fun round2(value: Double): Double {
+        if (value.isNaN() || value.isInfinite()) return 0.0
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    /** Exact decimal addition avoiding IEEE-754 floating point drift on balances. */
+    fun addMoney(a: Double, b: Double): Double {
+        val bdA = if (a.isNaN() || a.isInfinite()) BigDecimal.ZERO else BigDecimal.valueOf(a)
+        val bdB = if (b.isNaN() || b.isInfinite()) BigDecimal.ZERO else BigDecimal.valueOf(b)
+        return bdA.add(bdB).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    /** Exact decimal subtraction avoiding IEEE-754 floating point drift on balances. */
+    fun subMoney(a: Double, b: Double): Double {
+        val bdA = if (a.isNaN() || a.isInfinite()) BigDecimal.ZERO else BigDecimal.valueOf(a)
+        val bdB = if (b.isNaN() || b.isInfinite()) BigDecimal.ZERO else BigDecimal.valueOf(b)
+        return bdA.subtract(bdB).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
 
     fun formatMoney(amount: Double, currency: String): String {
         val df = DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.getDefault()))
@@ -515,12 +537,12 @@ object MoneyUtils {
         ruleCategory(text, rules)?.let { return it }
         val s = text.lowercase(Locale.getDefault())
         val patterns = listOf(
-            "Food" to Regex("swiggy|zomato|restaurant|cafe|food|pizza|dominos|mcdonald"),
-            "Transport" to Regex("uber|ola|rapido|irctc|metro|fuel|petrol|fastag|redbus"),
-            "Shopping" to Regex("amazon|flipkart|myntra|ajio|mart|store"),
-            "Bills" to Regex("electric|bescom|jio|airtel|recharge|bill|insurance|gas|broadband"),
-            "Health" to Regex("pharma|apollo|hospital|clinic|medic"),
-            "Fun" to Regex("netflix|prime|hotstar|spotify|bookmyshow|movie")
+            "Food" to Regex("swiggy|zomato|restaurant|cafe|coffee|starbucks|bakery|bistro|food|pizza|dominos|mcdonald|kfc|burger|blinkit|zepto|instamart|bigbasket|grocery"),
+            "Transport" to Regex("uber|ola|rapido|irctc|metro|fuel|petrol|diesel|fastag|redbus|parking|toll"),
+            "Shopping" to Regex("amazon|flipkart|myntra|ajio|mart|store|mall|decathlon|ikea"),
+            "Bills" to Regex("electric|bescom|jio|airtel|recharge|bill|insurance|gas|broadband|wifi|water"),
+            "Health" to Regex("pharma|apollo|hospital|clinic|medic|1mg|netmeds|doctor|lab"),
+            "Fun" to Regex("netflix|prime|hotstar|spotify|bookmyshow|movie|cinema|pvr|inox")
         )
         for ((cat, regex) in patterns) {
             if (regex.containsMatchIn(s)) return cat
@@ -701,5 +723,184 @@ object MoneyUtils {
             ).joinToString(",") { q(it) }
         }
         return (listOf(header) + rows).joinToString("\n")
+    }
+
+    /**
+     * Generates a multi-sheet Excel SpreadsheetML (.xls) workbook containing Summary,
+     * Transactions, Accounts & Cards, and Loans sheets. Opens natively in Microsoft Excel
+     * and Google Sheets without requiring third-party spreadsheet dependencies.
+     */
+    fun exportToExcelXml(
+        transactions: List<TransactionEntity>,
+        accounts: List<AccountEntity>,
+        cards: List<CreditCardEntity>,
+        loans: List<LoanEntity>,
+        currency: String
+    ): String {
+        fun esc(raw: Any?): String = (raw ?: "").toString()
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+        fun rowXml(cells: List<Pair<String, Boolean>>): String = buildString {
+            append("   <Row>")
+            cells.forEach { (value, isNum) ->
+                val type = if (isNum) "Number" else "String"
+                append("<Cell><Data ss:Type=\"$type\">${esc(value)}</Data></Cell>")
+            }
+            append("</Row>\n")
+        }
+
+        val totalIncome = transactions.filter { it.isIncome }.fold(BigDecimal.ZERO) { acc, tx ->
+            acc.add(BigDecimal.valueOf(tx.amount))
+        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalExpense = transactions.filter { !it.isIncome }.fold(BigDecimal.ZERO) { acc, tx ->
+            acc.add(BigDecimal.valueOf(tx.amount))
+        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalLiquid = accounts.fold(BigDecimal.ZERO) { acc, a ->
+            acc.add(BigDecimal.valueOf(a.balance))
+        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalCardDebt = cards.fold(BigDecimal.ZERO) { acc, c ->
+            acc.add(BigDecimal.valueOf(c.outstanding))
+        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalLoanDebt = loans.fold(BigDecimal.ZERO) { acc, l ->
+            acc.add(BigDecimal.valueOf(l.outstanding))
+        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<?mso-application progid=\"Excel.Sheet\"?>\n")
+            append("<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" ")
+            append("xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">\n")
+
+            // Sheet 1: Summary
+            append(" <Worksheet ss:Name=\"Summary\">\n  <Table>\n")
+            append(rowXml(listOf("Metric" to false, "Value (${currencyCode(currency)})" to false)))
+            append(rowXml(listOf("Total Income" to false, totalIncome.toString() to true)))
+            append(rowXml(listOf("Total Expenses" to false, totalExpense.toString() to true)))
+            append(rowXml(listOf("Net Cashflow" to false, subMoney(totalIncome, totalExpense).toString() to true)))
+            append(rowXml(listOf("Bank & Cash Balance" to false, totalLiquid.toString() to true)))
+            append(rowXml(listOf("Credit Card Outstanding" to false, totalCardDebt.toString() to true)))
+            append(rowXml(listOf("Loan Outstanding" to false, totalLoanDebt.toString() to true)))
+            append(rowXml(listOf("Net Worth (Liquid - Debts)" to false, subMoney(totalLiquid, addMoney(totalCardDebt, totalLoanDebt)).toString() to true)))
+            append("  </Table>\n </Worksheet>\n")
+
+            // Sheet 2: Transactions
+            append(" <Worksheet ss:Name=\"Transactions\">\n  <Table>\n")
+            append(rowXml(listOf("Date" to false, "Type" to false, "Category" to false, "Note" to false, "Tags" to false, "Amount" to false)))
+            transactions.sortedByDescending { it.date }.forEach { tx ->
+                append(
+                    rowXml(
+                        listOf(
+                            tx.date to false,
+                            (if (tx.isIncome) "Income" else "Expense") to false,
+                            tx.category to false,
+                            tx.note to false,
+                            tx.tags to false,
+                            round2(tx.amount).toString() to true
+                        )
+                    )
+                )
+            }
+            append("  </Table>\n </Worksheet>\n")
+
+            // Sheet 3: Accounts & Cards
+            append(" <Worksheet ss:Name=\"Accounts\">\n  <Table>\n")
+            append(rowXml(listOf("Type" to false, "Name" to false, "Balance / Due" to false, "Credit Limit" to false)))
+            accounts.forEach { a ->
+                append(rowXml(listOf("Account" to false, a.name to false, round2(a.balance).toString() to true, "0" to true)))
+            }
+            cards.forEach { c ->
+                append(rowXml(listOf("Credit Card" to false, c.name to false, round2(c.outstanding).toString() to true, round2(c.creditLimit).toString() to true)))
+            }
+            append("  </Table>\n </Worksheet>\n")
+
+            // Sheet 4: Loans
+            append(" <Worksheet ss:Name=\"Loans\">\n  <Table>\n")
+            append(rowXml(listOf("Loan Name" to false, "Original Principal" to false, "Outstanding" to false, "EMI" to false, "APR %" to false, "Est. Interest Left" to false)))
+            loans.forEach { l ->
+                val bd = calculateLoanBreakdown(l.originalAmount, l.outstanding, l.emi, l.interestRate)
+                append(
+                    rowXml(
+                        listOf(
+                            l.name to false,
+                            round2(l.originalAmount).toString() to true,
+                            round2(l.outstanding).toString() to true,
+                            round2(l.emi).toString() to true,
+                            round2(l.interestRate).toString() to true,
+                            round2(bd.remainingInterest).toString() to true
+                        )
+                    )
+                )
+            }
+            append("  </Table>\n </Worksheet>\n")
+            append("</Workbook>\n")
+        }
+    }
+
+    data class ParsedReceipt(
+        val amount: Double?,
+        val merchant: String,
+        val dateYmd: String,
+        val category: String
+    )
+
+    /** Extracts total amount, merchant name, date, and category from OCR receipt text. */
+    fun parseReceiptText(rawText: String, rules: List<CategoryRuleEntity>): ParsedReceipt {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val totalLineRegex = Regex(
+            """(?i)(?:grand\s*total|net\s*total|total\s*(?:amount|payable|due)?|amount\s*paid|bill\s*total|balance\s*due|paid)\D{0,14}(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+(?:\.\d{1,2})?)"""
+        )
+        val currencyAmountRegex = Regex("""(?:rs\.?|inr|₹|\$|€|£)\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+        val plainDecimalRegex = Regex("""\b(\d{1,6}(?:,\d{2,3})*\.\d{2})\b""")
+
+        var detectedAmount: Double? = null
+        // 1. Prefer explicit "Total / Grand Total / Amount Paid" lines (bottom-up on receipt)
+        for (line in lines.asReversed()) {
+            val m = totalLineRegex.find(line)
+            val v = m?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+            if (v != null && v > 0.0 && v < 10_000_000.0) {
+                detectedAmount = round2(v)
+                break
+            }
+        }
+        // 2. Fallback to highest currency-prefixed amount
+        if (detectedAmount == null) {
+            val candidates = currencyAmountRegex.findAll(rawText)
+                .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
+                .filter { it > 0.0 && it < 10_000_000.0 }
+                .toList()
+            detectedAmount = candidates.maxOrNull()?.let { round2(it) }
+        }
+        // 3. Fallback to highest decimal currency-shaped figure (e.g., 425.00)
+        if (detectedAmount == null) {
+            val candidates = plainDecimalRegex.findAll(rawText)
+                .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
+                .filter { it > 0.0 && it < 1_000_000.0 }
+                .toList()
+            detectedAmount = candidates.maxOrNull()?.let { round2(it) }
+        }
+
+        // First meaningful non-numeric header line is typically the merchant / store name
+        val merchant = lines.firstOrNull { line ->
+            line.length in 3..40 &&
+                line.any { it.isLetter() } &&
+                !line.lowercase(Locale.US).contains("tax invoice") &&
+                !line.lowercase(Locale.US).contains("receipt") &&
+                !line.lowercase(Locale.US).startsWith("gst") &&
+                !line.lowercase(Locale.US).startsWith("tel") &&
+                !line.lowercase(Locale.US).startsWith("ph")
+        }?.take(36) ?: "Scanned Receipt"
+
+        val dateYmd = parseSmsDate(rawText).ifBlank { todayYmd() }
+        val category = guessCategory("$merchant $rawText", rules)
+        return ParsedReceipt(
+            amount = detectedAmount,
+            merchant = merchant,
+            dateYmd = dateYmd,
+            category = category
+        )
     }
 }

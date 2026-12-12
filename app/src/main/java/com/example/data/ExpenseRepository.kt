@@ -44,11 +44,11 @@ class ExpenseRepository(
         if (paymentKey.startsWith("a:")) {
             val id = paymentKey.removePrefix("a:").toLongOrNull() ?: return
             val acc = dao.getAccountById(id) ?: return
-            dao.upsertAccount(acc.copy(balance = MoneyUtils.round2(acc.balance + delta)))
+            dao.upsertAccount(acc.copy(balance = MoneyUtils.addMoney(acc.balance, delta)))
         } else if (paymentKey.startsWith("c:")) {
             val id = paymentKey.removePrefix("c:").toLongOrNull() ?: return
             val card = dao.getCardById(id) ?: return
-            dao.upsertCard(card.copy(outstanding = MoneyUtils.round2(max(0.0, card.outstanding - delta))))
+            dao.upsertCard(card.copy(outstanding = max(0.0, MoneyUtils.subMoney(card.outstanding, delta))))
         }
     }
 
@@ -90,6 +90,24 @@ class ExpenseRepository(
     suspend fun deleteTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
         applyTxBalanceEffect(tx, -1)
         dao.deleteTransaction(tx.id)
+    }
+
+    suspend fun deleteTransactionsBatch(txs: List<TransactionEntity>) = withContext(Dispatchers.IO) {
+        txs.forEach { tx ->
+            applyTxBalanceEffect(tx, -1)
+            dao.deleteTransaction(tx.id)
+        }
+    }
+
+    suspend fun restoreTransactionsBatch(txs: List<TransactionEntity>) = withContext(Dispatchers.IO) {
+        txs.forEach { tx ->
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+        }
+    }
+
+    suspend fun setBiometricEnabled(enabled: Boolean) {
+        prefs.setBiometricEnabled(enabled)
     }
 
     suspend fun addImportedTransactions(list: List<TransactionEntity>): Int = withContext(Dispatchers.IO) {
@@ -181,8 +199,9 @@ class ExpenseRepository(
     }
 
     suspend fun payLoanEmi(loan: LoanEntity, emiAmount: Double, extraPrepayment: Double, date: String) = withContext(Dispatchers.IO) {
-        val principalPaid = max(0.0, emiAmount - loan.outstanding * loan.interestRate / 1200.0) + extraPrepayment
-        val newOut = max(0.0, MoneyUtils.round2(loan.outstanding - principalPaid))
+        val monthlyInterest = MoneyUtils.round2(loan.outstanding * loan.interestRate / 1200.0)
+        val principalPaid = MoneyUtils.addMoney(max(0.0, MoneyUtils.subMoney(emiAmount, monthlyInterest)), extraPrepayment)
+        val newOut = max(0.0, MoneyUtils.subMoney(loan.outstanding, principalPaid))
         dao.upsertLoan(loan.copy(outstanding = newOut))
         val nowId = System.currentTimeMillis()
         dao.upsertTransaction(
@@ -227,7 +246,7 @@ class ExpenseRepository(
         logInLedger: Boolean,
         paidFromAccountKey: String = ""
     ) = withContext(Dispatchers.IO) {
-        val newOut = max(0.0, MoneyUtils.round2(card.outstanding - amount))
+        val newOut = max(0.0, MoneyUtils.subMoney(card.outstanding, amount))
         dao.upsertCard(card.copy(outstanding = newOut))
         if (paidFromAccountKey.isNotBlank() && paidFromAccountKey.startsWith("a:")) {
             adjustAccountOrCard(paidFromAccountKey, -amount)
@@ -270,7 +289,7 @@ class ExpenseRepository(
             dao.upsertTransaction(tx)
             applyTxBalanceEffect(tx, 1)
         } else {
-            val newOut = MoneyUtils.round2(max(0.0, card.outstanding + amount))
+            val newOut = max(0.0, MoneyUtils.addMoney(card.outstanding, amount))
             dao.upsertCard(card.copy(outstanding = newOut))
         }
     }

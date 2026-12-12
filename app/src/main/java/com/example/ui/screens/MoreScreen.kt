@@ -31,6 +31,7 @@ import com.example.data.AccountEntity
 import com.example.data.CategoryEntity
 import com.example.data.TransferEntity
 import com.example.domain.BatteryOptimizationHelper
+import com.example.domain.BiometricAuthHelper
 import com.example.domain.MoneyUtils
 import com.example.domain.TransactionNotificationListener
 import com.example.ui.AlertBannerItem
@@ -73,10 +74,13 @@ fun MoreScreen(
     onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     onOpenSmsImport: () -> Unit,
+    onScanReceipt: () -> Unit = {},
     onPickCsvFile: () -> Unit,
     onExportAllCsv: () -> Unit,
+    onExportExcel: () -> Unit = {},
     onOpenPdfReport: (Int, Int) -> Unit,
     onUpdatePin: (String) -> Unit,
+    onSetBiometricEnabled: (Boolean) -> Unit = {},
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
     onRestoreBackup: (String, String, () -> Unit) -> Unit,
@@ -106,6 +110,7 @@ fun MoreScreen(
 ) {
     val mc = LocalMoneyColors.current
     val context = LocalContext.current
+    val biometricAvailable = remember { BiometricAuthHelper.isBiometricAvailable(context) }
     var sheet by remember { mutableStateOf<MoreSheetState?>(null) }
     var reportYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var reportMonth by remember(uiState.viewMonth) { mutableIntStateOf(uiState.viewMonth) }
@@ -207,8 +212,9 @@ fun MoreScreen(
         }
 
         // ============================================================
-        // GROUP 1: MONEY SETUP (Recurring & Reminders, Accounts, Categories)
+        // 1. MANAGE (Recurring & Reminders, Accounts, Categories)
         // ============================================================
+        item(key = "group_manage") { MoreGroupBanner("MANAGE", Icons.Rounded.Tune) }
         item(key = "rec_hdr") { SectionHeading("Recurring bills, EMIs & reminders") }
         item(key = "rec_card") {
             val activeLoans = uiState.loans.filter { it.outstanding > 0.0 && it.emi > 0.0 }
@@ -554,8 +560,9 @@ fun MoreScreen(
         }
 
         // ============================================================
-        // GROUP 2: AUTOMATION & HOME WIDGET
+        // 2. AUTOMATION (SMS & UPI Auto-Detect, Receipt OCR, Widget)
         // ============================================================
+        item(key = "group_automation") { MoreGroupBanner("AUTOMATION", Icons.Rounded.AutoAwesome) }
         item(key = "auto_hdr") { SectionHeading("Auto-detect & background reliability") }
         item(key = "auto_card") {
             MoneyCard {
@@ -805,8 +812,9 @@ fun MoreScreen(
         }
 
         // ============================================================
-        // GROUP 3: CLOUD SYNC, REPORTS & UPDATES
+        // 3. DATA MANAGEMENT (Drive Sync, Import/Export, Backups)
         // ============================================================
+        item(key = "group_data") { MoreGroupBanner("DATA MANAGEMENT", Icons.Rounded.Storage) }
         item(key = "drive_hdr") { SectionHeading("Google Drive sync & backup") }
         item(key = "drive_card") {
             MoneyCard {
@@ -941,13 +949,23 @@ fun MoreScreen(
             }
         }
 
-        item(key = "io_hdr") { SectionHeading("Import, export & PDF reports") }
+        item(key = "io_hdr") { SectionHeading("Import, export, OCR & reports") }
         item(key = "io_card") {
             MoneyCard {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilledTonalButton(
+                        onClick = onScanReceipt,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("more_scan_receipt_btn")
+                    ) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Scan Receipt (OCR)", fontWeight = FontWeight.SemiBold)
+                    }
                     FilledTonalButton(
                         onClick = onOpenSmsImport,
                         shape = CircleShape,
@@ -977,6 +995,16 @@ fun MoreScreen(
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Export CSV", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onExportExcel,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("more_excel_export")
+                    ) {
+                        Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export Excel", fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1017,7 +1045,127 @@ fun MoreScreen(
             }
         }
 
-        item(key = "upd_hdr") { SectionHeading("App updates (GitHub)") }
+        // ============================================================
+        // 4. SECURITY & PRIVACY (PIN Lock, Biometric Auth, Encrypted Backups)
+        // ============================================================
+        item(key = "group_security") { MoreGroupBanner("SECURITY & PRIVACY", Icons.Rounded.Security) }
+        item(key = "priv_card") {
+            val hasPin = !uiState.prefs.pinHash.isNullOrEmpty()
+            MoneyCard {
+                if (biometricAvailable) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Biometric unlock", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (hasPin) "Unlock with fingerprint or face recognition" else "Set a PIN below first to enable biometric lock",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                        Switch(
+                            checked = uiState.prefs.biometricEnabled && hasPin,
+                            enabled = hasPin,
+                            onCheckedChange = onSetBiometricEnabled,
+                            modifier = Modifier.testTag("biometric_unlock_switch")
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { sheet = MoreSheetState.SetPin },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("privacy_pin_btn")
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (!hasPin) "Set PIN lock" else "Change / remove PIN",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { sheet = MoreSheetState.CreateBackup },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("privacy_backup_btn")
+                    ) {
+                        Icon(Icons.Rounded.EnhancedEncryption, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Encrypted backup", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { sheet = MoreSheetState.RestoreBackup },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("privacy_restore_btn")
+                    ) {
+                        Icon(Icons.Rounded.SettingsBackupRestore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restore backup", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "All data stays private on this device (and your chosen Google Drive file). No ads, no tracking.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+            }
+        }
+
+        // ============================================================
+        // 5. APPEARANCE (Copper & Charcoal, Material You, Theme Mode)
+        // ============================================================
+        item(key = "group_appearance") { MoreGroupBanner("APPEARANCE", Icons.Rounded.Palette) }
+        item(key = "app_card") {
+            MoneyCard {
+                Text("Color theme", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppPalettes.forEach { pal ->
+                        PillChip(
+                            label = pal.displayName,
+                            selected = uiState.prefs.paletteKey == pal.key,
+                            dotColor = pal.darkAccent,
+                            onClick = { onSelectPalette(pal.key) },
+                            modifier = Modifier.testTag("palette_${pal.key}")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text("Mode", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("auto" to "Auto", "light" to "Light", "dark" to "Dark").forEach { (key, label) ->
+                        PillChip(
+                            label = label,
+                            selected = uiState.prefs.themeMode == key,
+                            onClick = { onSelectThemeMode(key) },
+                            modifier = Modifier.testTag("theme_mode_$key")
+                        )
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // 6. APPLICATION SETTINGS (Updates & Build Info)
+        // ============================================================
+        item(key = "group_app_settings") { MoreGroupBanner("APPLICATION SETTINGS", Icons.Rounded.Settings) }
         item(key = "upd_card") {
             val updateInfo = uiState.updateInfo
             val hasUpdate = updateInfo?.hasUpdate == true
@@ -1158,94 +1306,6 @@ fun MoreScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Updates install in-place over your current app so all transactions, cards, loans and settings stay intact.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = mc.mutedText
-                )
-            }
-        }
-
-        // ============================================================
-        // GROUP 4: APPEARANCE & SECURITY
-        // ============================================================
-        item(key = "app_hdr") { SectionHeading("Appearance") }
-        item(key = "app_card") {
-            MoneyCard {
-                Text("Color theme", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppPalettes.forEach { pal ->
-                        PillChip(
-                            label = pal.displayName,
-                            selected = uiState.prefs.paletteKey == pal.key,
-                            dotColor = pal.darkAccent,
-                            onClick = { onSelectPalette(pal.key) },
-                            modifier = Modifier.testTag("palette_${pal.key}")
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                Text("Mode", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "Auto", "light" to "Light", "dark" to "Dark").forEach { (key, label) ->
-                        PillChip(
-                            label = label,
-                            selected = uiState.prefs.themeMode == key,
-                            onClick = { onSelectThemeMode(key) },
-                            modifier = Modifier.testTag("theme_mode_$key")
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "priv_hdr") { SectionHeading("Privacy & security") }
-        item(key = "priv_card") {
-            MoneyCard {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { sheet = MoreSheetState.SetPin },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("privacy_pin_btn")
-                    ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (uiState.prefs.pinHash.isNullOrEmpty()) "Set PIN lock" else "Change / remove PIN",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { sheet = MoreSheetState.CreateBackup },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("privacy_backup_btn")
-                    ) {
-                        Icon(Icons.Rounded.EnhancedEncryption, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Encrypted backup", fontWeight = FontWeight.SemiBold)
-                    }
-                    OutlinedButton(
-                        onClick = { sheet = MoreSheetState.RestoreBackup },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("privacy_restore_btn")
-                    ) {
-                        Icon(Icons.Rounded.SettingsBackupRestore, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restore backup", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    "All data stays private on this device (and your chosen Google Drive file). No ads, no tracking.",
                     style = MaterialTheme.typography.bodySmall,
                     color = mc.mutedText
                 )
@@ -1551,3 +1611,31 @@ private fun MoreQuickStatChip(
         }
     }
 }
+
+@Composable
+private fun MoreGroupBanner(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    val mc = LocalMoneyColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 2.dp, start = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = title,
+            style = com.example.ui.theme.MoneyTextStyles.sectionOverline,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+

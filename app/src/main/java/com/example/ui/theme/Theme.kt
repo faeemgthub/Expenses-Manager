@@ -39,22 +39,22 @@ data class MoneyExtendedColors(
 
 val LocalMoneyColors = staticCompositionLocalOf {
     MoneyExtendedColors(
-        heroPrimary = Color(0xFF1B5FD9),
-        heroSecondary = Color(0xFF4285F4),
-        heroDeep = Color(0xFF0E3377),
-        cardBackground = Color(0xFF1A1F2B),
-        surfacePill = Color(0xFF252C3B),
-        dividerLine = Color(0xFF333C4F),
-        mutedText = Color(0xFF9EAAC0),
+        heroPrimary = Color(0xFF9C4E27),
+        heroSecondary = Color(0xFFD97D4A),
+        heroDeep = Color(0xFF2D1911),
+        cardBackground = Color(0xFF1A1C20),
+        surfacePill = Color(0xFF25282E),
+        dividerLine = Color(0xFF333740),
+        mutedText = Color(0xFFA6A19B),
         income = IncomeGreen,
         warning = WarningAmber,
         keptGold = KeptGold,
         transfer = TransferBlue,
         danger = DangerRedDark,
-        navBarBackground = Color(0xFF171B26),
-        navIndicator = Color(0xFF284375),
-        fabContainer = Color(0xFFA8C7FA),
-        fabContent = Color(0xFF062E6F),
+        navBarBackground = Color(0xFF15171A),
+        navIndicator = Color(0xFF4A2B1B),
+        fabContainer = Color(0xFFE5986B),
+        fabContent = Color(0xFF1B0F09),
         isDark = true
     )
 }
@@ -68,7 +68,7 @@ private val AppShapes = Shapes(
 
 @Composable
 fun ExpenseManagerTheme(
-    paletteKey: String = "material_you",
+    paletteKey: String = "espresso",
     themeMode: String = "auto",
     content: @Composable () -> Unit
 ) {
@@ -83,9 +83,9 @@ fun ExpenseManagerTheme(
         useDynamic && !useDark -> dynamicLightColorScheme(context)
         useDark -> darkColorScheme(
             primary = spec.darkAccent,
-            onPrimary = Color(0xFF081F44),
+            onPrimary = Color(0xFF1A100B),
             primaryContainer = spec.heroPrimary,
-            onPrimaryContainer = Color(0xFFEAF2FF),
+            onPrimaryContainer = Color(0xFFFFF5EE),
             secondary = spec.heroSecondary,
             onSecondary = Color.White,
             secondaryContainer = spec.darkSurfaceVariant,
@@ -173,10 +173,10 @@ fun ExpenseManagerTheme(
             keptGold = KeptGold,
             transfer = TransferBlue,
             danger = if (useDark) DangerRedDark else DangerRedLight,
-            navBarBackground = if (useDark) spec.darkCard else spec.lightCard,
+            navBarBackground = if (useDark) Color(0xFF15171A) else spec.lightCard,
             navIndicator = if (useDark) spec.heroPrimary.copy(alpha = 0.55f) else spec.lightAccent.copy(alpha = 0.16f),
             fabContainer = if (useDark) spec.darkAccent else spec.lightAccent,
-            fabContent = if (useDark) Color(0xFF071E42) else Color.White,
+            fabContent = if (useDark) Color(0xFF1A100B) else Color.White,
             isDark = useDark
         )
     }

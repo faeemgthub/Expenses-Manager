@@ -37,7 +37,7 @@ object TransactionAutoProcessor {
     private val processMutex = Mutex()
 
     private val IGNORE_PATTERNS = Regex(
-        """\b(otp|one[\s-]*time[\s-]*password|verification\s*code|security\s*code|login\s*code|do\s*not\s*share|cvv|mpin|pre-?approved|apply\s*now|cashback\s*up\s*to|flat\s*\d+%\s*off|limited\s*period\s*offer|loan\s*offer|credit\s*limit\s*increase|win\s*rs)\b""",
+        """\b(otp|one[\s-]*time[\s-]*password|verification\s*code|security\s*code|login\s*code|do\s*not\s*share|cvv|mpin|pre-?approved|apply\s*now|cashback\s*up\s*to|flat\s*\d+%\s*off|limited\s*period\s*offer|loan\s*offer|credit\s*limit\s*increase|win\s*rs|self[\s-]*transfer|own\s*account|transferred\s+to\s+own|between\s+own\s+accounts|auto[\s-]*sweep)\b""",
         RegexOption.IGNORE_CASE
     )
 

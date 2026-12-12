@@ -20,11 +20,12 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppPreferences(
     val monthlyBudget: Double = 0.0,
     val currency: String = "₹",
-    val paletteKey: String = "material_you", // material_you, espresso, emerald, indigo, terra, oled
+    val paletteKey: String = "espresso", // espresso (Copper & Charcoal), material_you, emerald, indigo, terra, oled
     val themeMode: String = "auto",          // auto, dark, light
     val lastCategory: String = "Food",
     val lastPaymentMode: String = "a:1",
     val pinHash: String? = null,
+    val biometricEnabled: Boolean = false,
     val lastBackupAt: Long = 0L,
     val hideBalances: Boolean = false,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
@@ -51,6 +52,7 @@ class PreferencesRepository(private val context: Context) {
         val LAST_CATEGORY = stringPreferencesKey("last_category")
         val LAST_PAYMENT_MODE = stringPreferencesKey("last_payment_mode")
         val PIN_HASH = stringPreferencesKey("pin_hash")
+        val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
@@ -76,11 +78,12 @@ class PreferencesRepository(private val context: Context) {
         AppPreferences(
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
             currency = prefs[Keys.CURRENCY] ?: "₹",
-            paletteKey = prefs[Keys.PALETTE_KEY] ?: "material_you",
+            paletteKey = prefs[Keys.PALETTE_KEY] ?: "espresso",
             themeMode = prefs[Keys.THEME_MODE] ?: "auto",
             lastCategory = prefs[Keys.LAST_CATEGORY] ?: "Food",
             lastPaymentMode = prefs[Keys.LAST_PAYMENT_MODE] ?: "a:1",
             pinHash = prefs[Keys.PIN_HASH],
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             githubRepo = savedRepo.ifBlank { BuildConfig.GITHUB_REPO },
@@ -215,9 +218,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPinHash(hash: String?) {
         context.settingsDataStore.edit {
-            if (hash.isNullOrEmpty()) it.remove(Keys.PIN_HASH)
-            else it[Keys.PIN_HASH] = hash
+            if (hash.isNullOrEmpty()) {
+                it.remove(Keys.PIN_HASH)
+                it[Keys.BIOMETRIC_ENABLED] = false
+            } else {
+                it[Keys.PIN_HASH] = hash
+            }
         }
+    }
+
+    suspend fun setBiometricEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
     }
 
     suspend fun markBackupNow() {

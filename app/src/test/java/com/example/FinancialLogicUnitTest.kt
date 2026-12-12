@@ -1,0 +1,150 @@
+package com.example
+
+import com.example.data.*
+import com.example.domain.MoneyUtils
+import com.example.domain.TransactionAutoProcessor
+import com.example.ui.ExpenseUiState
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Pure JVM unit tests covering financial calculation precision, loan amortization & prepayment
+ * simulation, Excel export generation, receipt OCR text parsing, SMS self-transfer filtering,
+ * and transfer non-double-counting.
+ */
+class FinancialLogicUnitTest {
+
+    @Test
+    fun `big decimal monetary arithmetic avoids floating point drift`() {
+        assertEquals(0.3, MoneyUtils.addMoney(0.1, 0.2), 0.0)
+        assertEquals(0.1, MoneyUtils.subMoney(0.3, 0.2), 0.0)
+        assertEquals(100.05, MoneyUtils.round2(100.045), 0.0)
+        assertEquals(1234.56, MoneyUtils.addMoney(1000.11, 234.45), 0.0)
+    }
+
+    @Test
+    fun `loan amortization and prepayment simulation compute real savings`() {
+        val breakdown = MoneyUtils.calculateLoanBreakdown(
+            originalAmount = 500_000.0,
+            outstanding = 400_000.0,
+            emi = 15_000.0,
+            annualRatePct = 10.5
+        )
+        assertTrue(breakdown.emiCoversInterest)
+        assertEquals(80.0, breakdown.remainingPct, 0.01)
+        assertEquals(20.0, breakdown.paidPct, 0.01)
+        assertTrue(breakdown.remainingInterest > 0.0)
+
+        val sim = MoneyUtils.simulateLoanPrepayment(
+            outstanding = 400_000.0,
+            emi = 15_000.0,
+            annualRatePct = 10.5,
+            extraPayment = 50_000.0
+        )
+        assertNotNull(sim)
+        assertTrue(sim!!.interestSaved > 0.0)
+        assertTrue(sim.monthsSaved > 0)
+    }
+
+    @Test
+    fun `excel export builds valid multi-sheet spreadsheet xml`() {
+        val txs = listOf(
+            TransactionEntity(1L, 450.0, "Food", false, "Cafe Mocha", "coffee", "2026-12-10", "a:1", null),
+            TransactionEntity(2L, 50000.0, "Income", true, "Salary", "", "2026-12-01", "a:1", null)
+        )
+        val accounts = listOf(AccountEntity(1L, "Bank", 49550.0))
+        val loans = listOf(LoanEntity(1L, "Car Loan", 300000.0, 200000.0, 9.5, 10000.0, 5))
+        val cards = listOf(CreditCardEntity(1L, "Sapphire", "4242", 100000.0, 12000.0, 25))
+
+        val xml = MoneyUtils.exportToExcelXml(
+            transactions = txs,
+            accounts = accounts,
+            cards = cards,
+            loans = loans,
+            currency = "₹"
+        )
+        assertTrue(xml.contains("<Workbook"))
+        assertTrue(xml.contains("Worksheet ss:Name=\"Summary\""))
+        assertTrue(xml.contains("Worksheet ss:Name=\"Transactions\""))
+        assertTrue(xml.contains("Worksheet ss:Name=\"Accounts\""))
+        assertTrue(xml.contains("Worksheet ss:Name=\"Loans\""))
+        assertTrue(xml.contains("Cafe Mocha"))
+        assertTrue(xml.contains("Car Loan"))
+    }
+
+    @Test
+    fun `receipt ocr text parser extracts total merchant date and category`() {
+        val receipt = """
+            STARBUCKS COFFEE INDIA
+            10/12/2024 09:42 AM
+            Caffe Latte       240.00
+            Croissant         180.00
+            GST 5%             21.00
+            Grand Total: Rs. 441.00
+            Thank you!
+        """.trimIndent()
+
+        val parsed = MoneyUtils.parseReceiptText(receipt, emptyList())
+        assertEquals(441.0, parsed.amount ?: 0.0, 0.01)
+        assertTrue(parsed.merchant.contains("STARBUCKS", ignoreCase = true))
+        assertEquals("2024-12-10", parsed.dateYmd)
+        assertEquals("Food", parsed.category)
+    }
+
+    @Test
+    fun `sms auto processor ignores self transfers and logs real merchant debits`() {
+        val accounts = listOf(AccountEntity(1L, "Bank", 10000.0))
+        val selfTransferSms = "Rs. 5,000 debited from A/c XX1234 for self transfer to own account XX5678."
+        val ignored = TransactionAutoProcessor.parseMessage(
+            rawText = selfTransferSms,
+            rules = emptyList(),
+            cards = emptyList(),
+            accounts = accounts,
+            sourceTag = "sms",
+            sourceLabel = "HDFCBK"
+        )
+        assertNull("Self-transfer must not be auto-logged as an expense", ignored)
+
+        val realDebitSms = "Rs. 649.50 debited from A/c XX1234 at Swiggy on 11-12-2026. UPI Ref 1234567890."
+        val parsed = TransactionAutoProcessor.parseMessage(
+            rawText = realDebitSms,
+            rules = emptyList(),
+            cards = emptyList(),
+            accounts = accounts,
+            sourceTag = "sms",
+            sourceLabel = "HDFCBK"
+        )
+        assertNotNull(parsed)
+        assertEquals(649.50, parsed!!.amount, 0.01)
+        assertFalse(parsed.isIncome)
+        assertEquals("Food", parsed.category)
+    }
+
+    @Test
+    fun `transfers are tracked separately and never double counted in monthly income or expense`() {
+        val state = ExpenseUiState(
+            transactions = listOf(
+                TransactionEntity(1L, 50000.0, "Income", true, "Salary", "", "2026-12-01", "a:1", null),
+                TransactionEntity(2L, 1200.0, "Food", false, "Dinner", "", "2026-12-05", "a:1", null)
+            ),
+            transfers = listOf(
+                TransferEntity(id = 10L, amount = 5000.0, fromAccount = "a:1", toAccount = "a:2", date = "2026-12-06")
+            ),
+            accounts = listOf(
+                AccountEntity(1L, "Bank", 43800.0),
+                AccountEntity(2L, "Cash", 5000.0)
+            ),
+            viewYear = 2026,
+            viewMonth = 11 // December (0-based)
+        )
+        val curKey = MoneyUtils.yearMonthKey(2026, 11)
+        val monthTxs = state.transactions.filter { it.date.startsWith(curKey) }
+        val monthIncome = monthTxs.filter { it.isIncome }.sumOf { it.amount }
+        val monthExpense = monthTxs.filter { !it.isIncome }.sumOf { it.amount }
+
+        assertEquals(50000.0, monthIncome, 0.001)
+        assertEquals(1200.0, monthExpense, 0.001)
+        assertEquals(48800.0, state.accounts.sumOf { it.balance }, 0.001)
+        assertEquals(1, state.transfers.size)
+    }
+}

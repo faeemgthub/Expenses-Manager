@@ -86,6 +86,7 @@ class TodaySpendWidgetProvider : AppWidgetProvider() {
             val db = ExpenseDatabase.getInstance(context)
             val prefs = PreferencesRepository(context).getSnapshot()
             val allTx = db.expenseDao().getAllTransactions()
+            val allAccounts = db.expenseDao().getAllAccounts()
             val today = MoneyUtils.todayYmd()
             val (cy, cm) = MoneyUtils.currentYearMonth()
             val monthPrefix = MoneyUtils.yearMonthKey(cy, cm)
@@ -94,11 +95,12 @@ class TodaySpendWidgetProvider : AppWidgetProvider() {
             val todaySpent = todayExpenses.sumOf { it.amount }
             val todayCount = todayExpenses.size
             val monthSpent = allTx.filter { !it.isIncome && it.date.startsWith(monthPrefix) }.sumOf { it.amount }
+            val availBalance = allAccounts.sumOf { it.balance }
 
             val todayLabel = MoneyUtils.displayMoney(todaySpent, prefs.currency, prefs.hideBalances)
             val monthLabel = MoneyUtils.displayMoney(monthSpent, prefs.currency, prefs.hideBalances, compact = true)
-            val entryWord = if (todayCount == 1) "entry" else "entries"
-            val subtitle = "$todayCount $entryWord today · Month $monthLabel"
+            val balLabel = MoneyUtils.displayMoney(availBalance, prefs.currency, prefs.hideBalances, compact = true)
+            val subtitle = "Bal $balLabel · Month $monthLabel ($todayCount today)"
 
             for (widgetId in appWidgetIds) {
                 val views = RemoteViews(context.packageName, R.layout.widget_today_spend)

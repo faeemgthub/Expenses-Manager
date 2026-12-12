@@ -2,16 +2,19 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -20,16 +23,41 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.BiometricAuthHelper
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 
 @Composable
 fun PinLockOverlay(
     errorText: String,
-    onUnlock: (String) -> Unit
+    biometricEnabled: Boolean = false,
+    onUnlock: (String) -> Unit,
+    onBiometricSuccess: () -> Unit = {}
 ) {
     val mc = LocalMoneyColors.current
+    val context = LocalContext.current
     var pin by remember { mutableStateOf("") }
+    var bioMessage by remember { mutableStateOf("") }
+    val canUseBiometric = remember(biometricEnabled) {
+        biometricEnabled && BiometricAuthHelper.isBiometricAvailable(context)
+    }
+
+    fun triggerBiometric() {
+        bioMessage = ""
+        BiometricAuthHelper.authenticate(
+            context = context,
+            title = "Unlock Expense Manager",
+            subtitle = "Authenticate with your fingerprint or face",
+            onSuccess = onBiometricSuccess,
+            onError = { msg -> bioMessage = msg }
+        )
+    }
+
+    LaunchedEffect(canUseBiometric) {
+        if (canUseBiometric) {
+            triggerBiometric()
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -89,10 +117,11 @@ fun PinLockOverlay(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = errorText,
+                text = errorText.ifBlank { bioMessage },
                 color = mc.danger,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.height(20.dp)
+                textAlign = TextAlign.Center,
+                modifier = Modifier.heightIn(min = 20.dp)
             )
             Spacer(modifier = Modifier.height(8.dp))
             PrimaryActionButton(
@@ -105,6 +134,22 @@ fun PinLockOverlay(
                     .widthIn(max = 260.dp)
                     .testTag("pin_unlock_button")
             )
+            if (canUseBiometric) {
+                Spacer(modifier = Modifier.height(12.dp))
+                FilledTonalButton(
+                    onClick = { triggerBiometric() },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .widthIn(max = 260.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pin_biometric_button")
+                ) {
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Use Biometrics", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

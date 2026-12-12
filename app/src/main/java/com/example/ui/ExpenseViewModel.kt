@@ -46,6 +46,7 @@ sealed interface UpdateInstallState {
 
 enum class MainTab(val title: String) {
     SPEND("Home"),
+    TRANSACTIONS("Activity"),
     DEBTS("Accounts"),
     INSIGHTS("Reports"),
     MORE("More")
@@ -557,6 +558,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _deletedTxForUndo = MutableSharedFlow<TransactionEntity>(extraBufferCapacity = 4)
     val deletedTxForUndo: SharedFlow<TransactionEntity> = _deletedTxForUndo.asSharedFlow()
 
+    private val _deletedBatchForUndo = MutableSharedFlow<List<TransactionEntity>>(extraBufferCapacity = 4)
+    val deletedBatchForUndo: SharedFlow<List<TransactionEntity>> = _deletedBatchForUndo.asSharedFlow()
+
     private var initialPinChecked = false
     private var backgroundedAtMs: Long = 0L
     @Volatile
@@ -845,6 +849,18 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun unlockWithBiometric() {
+        _isLocked.value = false
+        _pinError.value = ""
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setBiometricEnabled(enabled)
+            showToast(if (enabled) "Biometric unlock enabled" else "Biometric unlock disabled")
+        }
+    }
+
     fun updatePin(newPin: String) {
         viewModelScope.launch {
             if (newPin.isBlank()) {
@@ -906,6 +922,35 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             )
             repo.saveTransaction(copy, null)
             showToast("Duplicated ${tx.note.ifBlank { tx.category }}")
+        }
+    }
+
+    fun deleteTransactionsBatch(txs: List<TransactionEntity>) {
+        if (txs.isEmpty()) return
+        viewModelScope.launch {
+            repo.deleteTransactionsBatch(txs)
+            _deletedBatchForUndo.tryEmit(txs)
+        }
+    }
+
+    fun undoDeleteTransactionsBatch(txs: List<TransactionEntity>) {
+        if (txs.isEmpty()) return
+        viewModelScope.launch {
+            repo.restoreTransactionsBatch(txs)
+            showToast("Restored ${txs.size} transactions")
+        }
+    }
+
+    fun duplicateTransactionsBatch(txs: List<TransactionEntity>) {
+        if (txs.isEmpty()) return
+        viewModelScope.launch {
+            val baseId = System.currentTimeMillis()
+            val today = MoneyUtils.todayYmd()
+            txs.forEachIndexed { idx, tx ->
+                val copy = tx.copy(id = baseId + idx, date = today)
+                repo.saveTransaction(copy, null)
+            }
+            showToast("Duplicated ${txs.size} ${if (txs.size == 1) "transaction" else "transactions"}")
         }
     }
 

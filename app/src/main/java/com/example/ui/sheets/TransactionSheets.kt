@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Tag
@@ -22,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,6 +36,7 @@ import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
 
 enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT, SMS }
@@ -45,6 +49,11 @@ fun AddEditTransactionSheetContent(
     initialMode: AddSheetMode = AddSheetMode.EXPENSE,
     initialPaymentMode: String? = null,
     initialSmsText: String = "",
+    initialAmount: String = "",
+    initialNote: String = "",
+    initialDate: String = "",
+    initialCategory: String? = null,
+    onScanReceipt: (() -> Unit)? = null,
     onSaveTransaction: (TransactionEntity, TransactionEntity?) -> Unit,
     onQuickRepeat: (TransactionEntity) -> Unit,
     onDuplicateTransaction: (TransactionEntity) -> Unit = {},
@@ -81,46 +90,65 @@ fun AddEditTransactionSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (editing != null) "Edit Entry" else "Quick Add",
+                text = if (editing != null) "Edit Entry" else "New Transaction",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold
             )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PillChip(
-                    label = "Expense",
-                    selected = mode == AddSheetMode.EXPENSE,
-                    onClick = { mode = AddSheetMode.EXPENSE },
-                    modifier = Modifier.testTag("mode_expense")
-                )
-                PillChip(
-                    label = "Income",
-                    selected = mode == AddSheetMode.INCOME,
-                    onClick = { mode = AddSheetMode.INCOME },
-                    modifier = Modifier.testTag("mode_income")
-                )
-                if (editing == null) {
-                    PillChip(
-                        label = "Transfer",
-                        selected = mode == AddSheetMode.TRANSFER,
-                        onClick = { mode = AddSheetMode.TRANSFER },
-                        modifier = Modifier.testTag("mode_transfer")
+            if (editing == null && onScanReceipt != null) {
+                FilledTonalButton(
+                    onClick = onScanReceipt,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("sheet_scan_receipt_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DocumentScanner,
+                        contentDescription = "Scan receipt",
+                        modifier = Modifier.size(16.dp)
                     )
-                    PillChip(
-                        label = "Split",
-                        selected = mode == AddSheetMode.SPLIT,
-                        onClick = { mode = AddSheetMode.SPLIT },
-                        modifier = Modifier.testTag("mode_split")
-                    )
-                    PillChip(
-                        label = "SMS",
-                        selected = mode == AddSheetMode.SMS,
-                        onClick = { mode = AddSheetMode.SMS },
-                        modifier = Modifier.testTag("mode_sms")
-                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Scan receipt", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PillChip(
+                label = "Expense",
+                selected = mode == AddSheetMode.EXPENSE,
+                onClick = { mode = AddSheetMode.EXPENSE },
+                modifier = Modifier.testTag("mode_expense")
+            )
+            PillChip(
+                label = "Income",
+                selected = mode == AddSheetMode.INCOME,
+                onClick = { mode = AddSheetMode.INCOME },
+                modifier = Modifier.testTag("mode_income")
+            )
+            if (editing == null) {
+                PillChip(
+                    label = "Transfer",
+                    selected = mode == AddSheetMode.TRANSFER,
+                    onClick = { mode = AddSheetMode.TRANSFER },
+                    modifier = Modifier.testTag("mode_transfer")
+                )
+                PillChip(
+                    label = "Split",
+                    selected = mode == AddSheetMode.SPLIT,
+                    onClick = { mode = AddSheetMode.SPLIT },
+                    modifier = Modifier.testTag("mode_split")
+                )
+                PillChip(
+                    label = "SMS",
+                    selected = mode == AddSheetMode.SMS,
+                    onClick = { mode = AddSheetMode.SMS },
+                    modifier = Modifier.testTag("mode_sms")
+                )
             }
         }
 
@@ -131,6 +159,10 @@ fun AddEditTransactionSheetContent(
                     editing = editing,
                     isIncome = mode == AddSheetMode.INCOME,
                     initialPaymentMode = initialPaymentMode,
+                    initialAmount = initialAmount,
+                    initialNote = initialNote,
+                    initialDate = initialDate,
+                    initialCategory = initialCategory,
                     onSave = { tx ->
                         onSaveTransaction(tx, editing)
                         onDismiss()
@@ -193,6 +225,10 @@ private fun ExpenseIncomeForm(
     editing: TransactionEntity?,
     isIncome: Boolean,
     initialPaymentMode: String?,
+    initialAmount: String = "",
+    initialNote: String = "",
+    initialDate: String = "",
+    initialCategory: String? = null,
     onSave: (TransactionEntity) -> Unit,
     onQuickRepeat: (TransactionEntity) -> Unit,
     onDuplicate: (TransactionEntity) -> Unit,
@@ -201,17 +237,25 @@ private fun ExpenseIncomeForm(
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    val defaultDate = remember(editing, uiState.viewYear, uiState.viewMonth) {
-        if (editing != null) editing.date
-        else {
-            val (cy, cm) = MoneyUtils.currentYearMonth()
-            if (uiState.viewYear == cy && uiState.viewMonth == cm) MoneyUtils.todayYmd()
-            else MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1)
+    val haptics = LocalHapticFeedback.current
+    val defaultDate = remember(editing, initialDate, uiState.viewYear, uiState.viewMonth) {
+        when {
+            editing != null -> editing.date
+            initialDate.isNotBlank() -> initialDate
+            else -> {
+                val (cy, cm) = MoneyUtils.currentYearMonth()
+                if (uiState.viewYear == cy && uiState.viewMonth == cm) MoneyUtils.todayYmd()
+                else MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1)
+            }
         }
     }
 
-    val initialCat = remember(editing, uiState.categories, uiState.prefs.lastCategory) {
-        val candidate = if (editing != null && !editing.isIncome) editing.category else uiState.prefs.lastCategory
+    val initialCat = remember(editing, initialCategory, uiState.categories, uiState.prefs.lastCategory) {
+        val candidate = when {
+            editing != null && !editing.isIncome -> editing.category
+            !initialCategory.isNullOrBlank() -> initialCategory
+            else -> uiState.prefs.lastCategory
+        }
         if (uiState.categories.any { it.name == candidate }) candidate
         else uiState.categories.firstOrNull()?.name ?: "Food"
     }
@@ -227,16 +271,17 @@ private fun ExpenseIncomeForm(
         else accOptions.firstOrNull()?.key ?: ""
     }
 
-    var amountExpr by remember {
+    var amountExpr by remember(editing, initialAmount) {
         mutableStateOf(
-            editing?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
+            editing?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() }
+                ?: initialAmount
         )
     }
-    var selectedCategory by remember { mutableStateOf(initialCat) }
-    var note by remember { mutableStateOf(editing?.note ?: "") }
-    var tags by remember { mutableStateOf(editing?.tags ?: "") }
+    var selectedCategory by remember(initialCat) { mutableStateOf(initialCat) }
+    var note by remember(editing, initialNote) { mutableStateOf(editing?.note ?: initialNote) }
+    var tags by remember(editing) { mutableStateOf(editing?.tags ?: "") }
     var paymentMode by remember(isIncome) { mutableStateOf(initialPm) }
-    var date by remember { mutableStateOf(defaultDate) }
+    var date by remember(defaultDate) { mutableStateOf(defaultDate) }
     var showTagsField by remember { mutableStateOf(!editing?.tags.isNullOrBlank()) }
     var errorMsg by remember { mutableStateOf("") }
 
@@ -290,15 +335,18 @@ private fun ExpenseIncomeForm(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = mc.surfacePill,
         border = BorderStroke(
             width = 1.5.dp,
-            color = if (isCardSelected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            color = when {
+                isIncome -> mc.income.copy(alpha = 0.55f)
+                isCardSelected -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+            }
         )
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -306,16 +354,23 @@ private fun ExpenseIncomeForm(
             ) {
                 Text(
                     text = uiState.currency,
-                    fontFamily = JetBrainsMono,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = OutfitDisplay,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 26.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = if (isIncome) mc.income else MaterialTheme.colorScheme.primary
                 )
                 Text(
                     text = amountExpr.ifEmpty { "0" },
-                    fontFamily = JetBrainsMono,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontFamily = OutfitDisplay,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 38.sp,
+                        letterSpacing = (-1.0).sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = if (amountExpr.isEmpty()) mc.mutedText else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.testTag("amount_display")
                 )
@@ -323,7 +378,8 @@ private fun ExpenseIncomeForm(
             if (evaluatedPreview != null && amountExpr.any { it in "+-*/×÷" }) {
                 Text(
                     text = "= ${MoneyUtils.formatMoney(evaluatedPreview, uiState.currency)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.align(Alignment.End)
                 )
@@ -343,9 +399,10 @@ private fun ExpenseIncomeForm(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         errorMsg = ""
                         val cur = MoneyUtils.evalMathExpression(amountExpr) ?: 0.0
-                        val next = cur + delta
+                        val next = MoneyUtils.addMoney(cur, delta.toDouble())
                         amountExpr = if (next % 1.0 == 0.0) next.toLong().toString() else next.toString()
                     }
                     .testTag("quick_amt_$delta"),
@@ -354,7 +411,7 @@ private fun ExpenseIncomeForm(
             ) {
                 Text(
                     text = "+$delta",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -365,7 +422,10 @@ private fun ExpenseIncomeForm(
             Surface(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { amountExpr = "" },
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        amountExpr = ""
+                    },
                 shape = CircleShape,
                 color = mc.danger.copy(alpha = 0.12f)
             ) {
@@ -380,9 +440,10 @@ private fun ExpenseIncomeForm(
         }
     }
 
-    // Tactile 4x4 Calculator Keypad
+    // Tactile 4x4 Calculator Keypad with Haptic Feedback
     CalculatorKeypad(
         onKeyPress = { key ->
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             errorMsg = ""
             when (key) {
                 "=" -> {

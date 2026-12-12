@@ -10,9 +10,11 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
@@ -53,6 +55,7 @@ import com.example.domain.AppUpdateManager
 import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
+import com.example.domain.ReceiptOcrHelper
 import com.example.domain.RecurringReminderManager
 import com.example.domain.TransactionAutoProcessor
 import com.example.domain.TransactionNotificationListener
@@ -241,6 +244,24 @@ private fun ExpenseManagerApp(
             }
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.deletedBatchForUndo.collect { batch ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = "Deleted ${batch.size} transactions",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoDeleteTransactionsBatch(batch)
+            }
+        }
+    }
+
+    // Predictive Back: return to Home tab when pressing back from a secondary tab
+    BackHandler(enabled = uiState.selectedTab != MainTab.SPEND) {
+        viewModel.selectTab(MainTab.SPEND)
+    }
 
     // Active sheets & overlays
     var showAddTxSheet by remember { mutableStateOf(false) }
@@ -248,6 +269,10 @@ private fun ExpenseManagerApp(
     var addSheetInitialMode by remember { mutableStateOf(AddSheetMode.EXPENSE) }
     var addSheetInitialPm by remember { mutableStateOf<String?>(null) }
     var smsPrefill by remember { mutableStateOf("") }
+    var ocrAmountPrefill by remember { mutableStateOf("") }
+    var ocrNotePrefill by remember { mutableStateOf("") }
+    var ocrDatePrefill by remember { mutableStateOf("") }
+    var ocrCategoryPrefill by remember { mutableStateOf<String?>(null) }
     var showBudgetSheet by remember { mutableStateOf(false) }
     var debtSheet by remember { mutableStateOf<DebtSheetState?>(null) }
     var exportPayload by remember { mutableStateOf<ExportPayload?>(null) }
@@ -258,6 +283,65 @@ private fun ExpenseManagerApp(
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
     var confirmingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
     var showAdjustBalancesSheet by remember { mutableStateOf(false) }
+
+    fun clearOcrPrefills() {
+        ocrAmountPrefill = ""
+        ocrNotePrefill = ""
+        ocrDatePrefill = ""
+        ocrCategoryPrefill = null
+    }
+
+    fun triggerExportExcel() {
+        val xml = MoneyUtils.exportToExcelXml(
+            transactions = uiState.transactions,
+            accounts = uiState.accounts,
+            loans = uiState.loans,
+            cards = uiState.cards,
+            currency = uiState.currency
+        )
+        exportPayload = ExportPayload(
+            title = "Excel Workbook (.xls)",
+            content = xml,
+            fileName = "ExpenseManager-${MoneyUtils.todayYmd()}.xls",
+            mimeType = "application/vnd.ms-excel"
+        )
+    }
+
+    // Zero-permission Android Photo Picker for On-Device ML Kit Receipt OCR
+    val receiptPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.showToast("Scanning receipt...")
+            scope.launch {
+                val ocrRes = ReceiptOcrHelper.scanReceiptFromUri(context, uri, uiState.rules)
+                val parsed = ocrRes.getOrNull()?.parsed
+                if (parsed == null || (parsed.amount == null && parsed.merchant.isBlank())) {
+                    viewModel.showToast("Could not read receipt text — enter manually")
+                } else {
+                    editingTx = null
+                    addSheetInitialMode = AddSheetMode.EXPENSE
+                    addSheetInitialPm = null
+                    smsPrefill = ""
+                    ocrAmountPrefill = parsed.amount?.let {
+                        if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
+                    } ?: ""
+                    ocrNotePrefill = parsed.merchant
+                    ocrDatePrefill = parsed.dateYmd
+                    ocrCategoryPrefill = parsed.category
+                    showAddTxSheet = true
+                    val amtText = parsed.amount?.let { MoneyUtils.formatMoney(it, uiState.currency) } ?: "amount not found"
+                    viewModel.showToast("Receipt scanned: $amtText")
+                }
+            }
+        }
+    }
+
+    fun launchReceiptScanner() {
+        receiptPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
 
     // Open SMS sheet automatically when text is shared into app
     LaunchedEffect(sharedSmsText) {
@@ -477,6 +561,7 @@ private fun ExpenseManagerApp(
 
     // List states for each tab
     val spendListState = rememberLazyListState()
+    val transactionsListState = rememberLazyListState()
     val debtsListState = rememberLazyListState()
     val insightsListState = rememberLazyListState()
     val moreListState = rememberLazyListState()
@@ -487,6 +572,7 @@ private fun ExpenseManagerApp(
 
     fun tabIcon(tab: MainTab) = when (tab) {
         MainTab.SPEND -> Icons.Rounded.Home
+        MainTab.TRANSACTIONS -> Icons.Rounded.ReceiptLong
         MainTab.DEBTS -> Icons.Rounded.CreditCard
         MainTab.INSIGHTS -> Icons.Rounded.DonutLarge
         MainTab.MORE -> Icons.Rounded.Tune
@@ -578,7 +664,7 @@ private fun ExpenseManagerApp(
                         }
                     },
                     floatingActionButton = {
-                        if (uiState.selectedTab == MainTab.SPEND || uiState.selectedTab == MainTab.DEBTS) {
+                        if (uiState.selectedTab == MainTab.SPEND || uiState.selectedTab == MainTab.TRANSACTIONS || uiState.selectedTab == MainTab.DEBTS) {
                             val fabPulse = rememberInfiniteTransition(label = "fab_pulse")
                             val pulseScale by fabPulse.animateFloat(
                                 initialValue = 1.0f,
@@ -594,6 +680,7 @@ private fun ExpenseManagerApp(
                                     if (uiState.selectedTab == MainTab.DEBTS) {
                                         debtSheet = DebtSheetState.ChooseType
                                     } else {
+                                        clearOcrPrefills()
                                         editingTx = null
                                         addSheetInitialMode = AddSheetMode.EXPENSE
                                         addSheetInitialPm = null
@@ -704,6 +791,7 @@ private fun ExpenseManagerApp(
                                         onToggleCategoryFilter = viewModel::toggleCategoryFilter,
                                         onClearCategoryFilter = viewModel::clearCategoryFilter,
                                         onQuickAdd = { mode, pmKey ->
+                                            clearOcrPrefills()
                                             editingTx = null
                                             addSheetInitialMode = mode
                                             addSheetInitialPm = pmKey
@@ -725,6 +813,7 @@ private fun ExpenseManagerApp(
                                         onOpenUpdateSheet = { showUpdateSheet = true },
                                         onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                                         onEditTransaction = { tx ->
+                                            clearOcrPrefills()
                                             editingTx = tx
                                             addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
                                             addSheetInitialPm = tx.paymentMode
@@ -753,7 +842,27 @@ private fun ExpenseManagerApp(
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.PayCard(card)
                                         },
-                                        onAdjustBalances = { showAdjustBalancesSheet = true }
+                                        onAdjustBalances = { showAdjustBalancesSheet = true },
+                                        onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
+                                        onScanReceipt = { launchReceiptScanner() }
+                                    )
+                                    MainTab.TRANSACTIONS -> TransactionsScreen(
+                                        uiState = uiState,
+                                        listState = transactionsListState,
+                                        onPrevMonth = viewModel::prevMonth,
+                                        onNextMonth = viewModel::nextMonth,
+                                        onEditTransaction = { tx ->
+                                            clearOcrPrefills()
+                                            editingTx = tx
+                                            addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                                            addSheetInitialPm = tx.paymentMode
+                                            showAddTxSheet = true
+                                        },
+                                        onDeleteTransaction = viewModel::deleteTransaction,
+                                        onDuplicateTransaction = viewModel::duplicateTransaction,
+                                        onDeleteTransactionsBatch = viewModel::deleteTransactionsBatch,
+                                        onDuplicateTransactionsBatch = viewModel::duplicateTransactionsBatch,
+                                        onDeleteTransfer = viewModel::deleteTransfer
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
                                         uiState = uiState,
@@ -763,6 +872,7 @@ private fun ExpenseManagerApp(
                                         onOpenSheet = { debtSheet = it },
                                         onDismissSheet = { debtSheet = null },
                                         onSpendOnCard = { card ->
+                                            clearOcrPrefills()
                                             editingTx = null
                                             addSheetInitialMode = AddSheetMode.EXPENSE
                                             addSheetInitialPm = "c:${card.id}"
@@ -770,6 +880,7 @@ private fun ExpenseManagerApp(
                                             showAddTxSheet = true
                                         },
                                         onEditTransaction = { tx ->
+                                            clearOcrPrefills()
                                             editingTx = tx
                                             addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
                                             addSheetInitialPm = tx.paymentMode
@@ -795,6 +906,15 @@ private fun ExpenseManagerApp(
                                         listState = insightsListState,
                                         onOpenSpendingFlow = { showSpendingFlow = true },
                                         onOpenPdfReport = { y, m -> pdfReportTarget = y to m },
+                                        onExportExcel = { triggerExportExcel() },
+                                        onExportAllCsv = {
+                                            exportPayload = ExportPayload(
+                                                title = "Export CSV",
+                                                content = MoneyUtils.exportToCsv(uiState.transactions),
+                                                fileName = "expenses-${MoneyUtils.todayYmd()}.csv",
+                                                mimeType = "text/csv"
+                                            )
+                                        },
                                         onTagFilterChange = viewModel::setTagFilter,
                                         onExportFilteredCsv = { title, items ->
                                             exportPayload = ExportPayload(
@@ -824,11 +944,13 @@ private fun ExpenseManagerApp(
                                         onAddRecurring = viewModel::addRecurring,
                                         onDeleteRecurring = viewModel::deleteRecurring,
                                         onOpenSmsImport = {
+                                            clearOcrPrefills()
                                             editingTx = null
                                             addSheetInitialMode = AddSheetMode.SMS
                                             smsPrefill = ""
                                             showAddTxSheet = true
                                         },
+                                        onScanReceipt = { launchReceiptScanner() },
                                         onPickCsvFile = {
                                             csvPickerLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                                         },
@@ -840,8 +962,10 @@ private fun ExpenseManagerApp(
                                                 mimeType = "text/csv"
                                             )
                                         },
+                                        onExportExcel = { triggerExportExcel() },
                                         onOpenPdfReport = { y, m -> pdfReportTarget = y to m },
                                         onUpdatePin = viewModel::updatePin,
+                                        onSetBiometricEnabled = viewModel::setBiometricEnabled,
                                         onCreateBackup = viewModel::createBackup,
                                         onShowExportText = { title, text, fn, mime ->
                                             exportPayload = ExportPayload(title, text, fn, mime)
@@ -931,6 +1055,14 @@ private fun ExpenseManagerApp(
                     initialMode = addSheetInitialMode,
                     initialPaymentMode = addSheetInitialPm,
                     initialSmsText = smsPrefill,
+                    initialAmount = ocrAmountPrefill,
+                    initialNote = ocrNotePrefill,
+                    initialDate = ocrDatePrefill,
+                    initialCategory = ocrCategoryPrefill,
+                    onScanReceipt = {
+                        showAddTxSheet = false
+                        launchReceiptScanner()
+                    },
                     onSaveTransaction = viewModel::saveTransaction,
                     onQuickRepeat = viewModel::quickRepeatTransaction,
                     onDuplicateTransaction = viewModel::duplicateTransaction,
@@ -943,7 +1075,10 @@ private fun ExpenseManagerApp(
                         viewModel.selectTab(MainTab.DEBTS)
                         debtSheet = DebtSheetState.EditCard(null)
                     },
-                    onDismiss = { showAddTxSheet = false }
+                    onDismiss = {
+                        clearOcrPrefills()
+                        showAddTxSheet = false
+                    }
                 )
             }
         }
@@ -1539,11 +1674,13 @@ private fun ExpenseManagerApp(
             }
         }
 
-        // Full-Screen PIN Lock Gate
+        // Full-Screen PIN & Biometric Lock Gate
         if (uiState.isLocked) {
             PinLockOverlay(
                 errorText = uiState.pinError,
-                onUnlock = viewModel::verifyPin
+                biometricEnabled = uiState.prefs.biometricEnabled,
+                onUnlock = viewModel::verifyPin,
+                onBiometricSuccess = viewModel::unlockWithBiometric
             )
         }
     }

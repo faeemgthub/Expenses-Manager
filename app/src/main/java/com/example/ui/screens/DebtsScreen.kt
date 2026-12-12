@@ -151,6 +151,12 @@ fun DebtsScreen(
     val toReceive = unsettledIous.filter { it.isLent }.sumOf { it.amount }
     val toPay = unsettledIous.filter { !it.isLent }.sumOf { it.amount }
 
+    val totalLiquid = uiState.accounts.sumOf { it.balance }
+    val totalGoalsSaved = uiState.goals.sumOf { it.savedAmount }
+    val totalAssets = MoneyUtils.round2(totalLiquid + totalGoalsSaved + toReceive)
+    val totalLiabilities = MoneyUtils.round2(totalLoans + totalCards + toPay)
+    val netWorth = MoneyUtils.subMoney(totalAssets, totalLiabilities)
+
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -163,9 +169,142 @@ fun DebtsScreen(
             }
         }
 
+        // Net Worth Overview Card (Assets vs Liabilities)
+        item(key = "net_worth_overview") {
+            MoneyCard(modifier = Modifier.testTag("accounts_net_worth_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "NET WORTH",
+                            style = MoneyTextStyles.sectionOverline,
+                            color = mc.mutedText
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = MoneyUtils.displayMoney(netWorth, uiState.currency, uiState.hideBalances),
+                            style = MoneyTextStyles.kpiAmount,
+                            color = if (netWorth < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("accounts_net_worth_amount")
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = (if (netWorth >= 0.0) mc.income else mc.danger).copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = if (netWorth >= 0.0) "Positive" else "Net Debt",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (netWorth >= 0.0) mc.income else mc.danger,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                val grossVolume = max(0.0, totalAssets) + max(0.0, totalLiabilities)
+                if (grossVolume > 0.01) {
+                    val assetFrac = (max(0.0, totalAssets) / grossVolume).toFloat().coerceIn(0f, 1f)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape)
+                            .background(mc.surfacePill),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (assetFrac > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(assetFrac)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(mc.income)
+                            )
+                        }
+                        if (1f - assetFrac > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .weight((1f - assetFrac).coerceAtLeast(0.01f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(mc.danger)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("ASSETS", style = MoneyTextStyles.sectionOverline.copy(fontSize = 10.sp), color = mc.mutedText)
+                            Text(
+                                text = MoneyUtils.displayMoney(totalAssets, uiState.currency, uiState.hideBalances),
+                                style = MoneyTextStyles.rowAmount,
+                                color = mc.income,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Cash/Bank")
+                                    if (totalGoalsSaved > 0) append(" + Goals")
+                                    if (toReceive > 0) append(" + IOUs")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("LIABILITIES", style = MoneyTextStyles.sectionOverline.copy(fontSize = 10.sp), color = mc.mutedText)
+                            Text(
+                                text = MoneyUtils.displayMoney(totalLiabilities, uiState.currency, uiState.hideBalances),
+                                style = MoneyTextStyles.rowAmount,
+                                color = if (totalLiabilities > 0) mc.danger else mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Loans + Cards${if (toPay > 0) " + IOUs" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Bank & Cash Wallets Section
         item(key = "wallets_overview") {
-            val totalLiquid = uiState.accounts.sumOf { it.balance }
             MoneyCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1309,19 +1448,19 @@ private fun ExpressiveLoanCard(
                 FilledTonalButton(
                     onClick = onOpenDetail,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 42.dp)
                         .testTag("loan_details_btn_${loan.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Insights,
-                        contentDescription = "View loan details",
+                        imageVector = Icons.Rounded.Calculate,
+                        contentDescription = "Simulate prepayment and view loan details",
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Details", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                    Text("Prepay Sim", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
                 FilledTonalIconButton(
                     onClick = onEdit,

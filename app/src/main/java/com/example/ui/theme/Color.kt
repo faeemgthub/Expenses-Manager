@@ -27,6 +27,27 @@ data class AppPaletteSpec(
 
 val AppPalettes: List<AppPaletteSpec> = listOf(
     AppPaletteSpec(
+        key = "espresso",
+        displayName = "Copper & Charcoal",
+        lightAccent = Color(0xFFA64B21),
+        darkAccent = Color(0xFFE5986B),
+        heroPrimary = Color(0xFF9C4E27),
+        heroSecondary = Color(0xFFD97D4A),
+        heroDeep = Color(0xFF2D1911),
+        lightBg = Color(0xFFFAF7F4),
+        lightCard = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFF1EAE4),
+        lightLine = Color(0xFFE4D9D0),
+        lightText = Color(0xFF1C1917),
+        lightMuted = Color(0xFF6B625C),
+        darkBg = Color(0xFF101113),
+        darkCard = Color(0xFF1A1C20),
+        darkSurfaceVariant = Color(0xFF25282E),
+        darkLine = Color(0xFF333740),
+        darkText = Color(0xFFF5F2EE),
+        darkMuted = Color(0xFFA6A19B)
+    ),
+    AppPaletteSpec(
         key = "material_you",
         displayName = "Material You (Dynamic)",
         lightAccent = Color(0xFF1A73E8),
@@ -46,27 +67,6 @@ val AppPalettes: List<AppPaletteSpec> = listOf(
         darkLine = Color(0xFF333C4F),
         darkText = Color(0xFFE6ECF8),
         darkMuted = Color(0xFF9EAAC0)
-    ),
-    AppPaletteSpec(
-        key = "espresso",
-        displayName = "Espresso Copper",
-        lightAccent = Color(0xFF83452A),
-        darkAccent = Color(0xFFE8A07C),
-        heroPrimary = Color(0xFF7B3E23),
-        heroSecondary = Color(0xFF9E5636),
-        heroDeep = Color(0xFF5D2D18),
-        lightBg = Color(0xFFFDF2EC),
-        lightCard = Color(0xFFFFFFFF),
-        lightSurfaceVariant = Color(0xFFF4E6DE),
-        lightLine = Color(0xFFEAD9CF),
-        lightText = Color(0xFF231814),
-        lightMuted = Color(0xFF75635B),
-        darkBg = Color(0xFF1A1412),
-        darkCard = Color(0xFF28201C),
-        darkSurfaceVariant = Color(0xFF362B26),
-        darkLine = Color(0xFF443730),
-        darkText = Color(0xFFF4E8DF),
-        darkMuted = Color(0xFFB5A49B)
     ),
     AppPaletteSpec(
         key = "emerald",
