@@ -69,8 +69,12 @@ import com.example.ui.sheets.AddSheetMode
 import com.example.ui.sheets.AdjustBalancesSheetContent
 import com.example.ui.sheets.ConfirmRecurringSheetContent
 import com.example.ui.sheets.MonthlyBudgetSheetContent
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.ExpenseManagerTheme
 import com.example.ui.theme.LocalMoneyColors
+import com.example.vault.ui.FamilyVaultScreen
+import com.example.vault.ui.VaultViewModel
 import com.example.widget.TodaySpendWidgetProvider
 import com.example.widget.WidgetRoute
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +92,7 @@ private data class ExportPayload(
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ExpenseViewModel by viewModels()
+    private val vaultViewModel: VaultViewModel by viewModels()
     private val pendingSharedSms = mutableStateOf<String?>(null)
     private val pendingOpenUpdate = mutableStateOf(false)
     private val pendingQuickAddMode = mutableStateOf<String?>(null)
@@ -123,6 +128,7 @@ class MainActivity : ComponentActivity() {
 
                 ExpenseManagerApp(
                     viewModel = viewModel,
+                    vaultViewModel = vaultViewModel,
                     sharedSmsText = pendingSharedSms.value,
                     onConsumeSharedSms = { pendingSharedSms.value = null },
                     openUpdateRequested = pendingOpenUpdate.value,
@@ -159,12 +165,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         viewModel.onAppBackgrounded()
+        vaultViewModel.onAppBackgrounded()
         TodaySpendWidgetProvider.updateAllWidgets(this)
     }
 
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded()
+        vaultViewModel.onAppForegrounded()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -204,6 +212,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ExpenseManagerApp(
     viewModel: ExpenseViewModel,
+    vaultViewModel: VaultViewModel,
     sharedSmsText: String?,
     onConsumeSharedSms: () -> Unit,
     openUpdateRequested: Boolean,
@@ -231,6 +240,12 @@ private fun ExpenseManagerApp(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+    LaunchedEffect(Unit) {
+        vaultViewModel.toastEvents.collect { msg ->
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
@@ -626,6 +641,7 @@ private fun ExpenseManagerApp(
     val transactionsListState = rememberLazyListState()
     val debtsListState = rememberLazyListState()
     val insightsListState = rememberLazyListState()
+    val vaultListState = rememberLazyListState()
     val moreListState = rememberLazyListState()
 
     val alerts = remember(uiState.transactions, uiState.categories, uiState.loans, uiState.cards, uiState.prefs) {
@@ -637,6 +653,7 @@ private fun ExpenseManagerApp(
         MainTab.TRANSACTIONS -> Icons.Rounded.ReceiptLong
         MainTab.DEBTS -> Icons.Rounded.CreditCard
         MainTab.INSIGHTS -> Icons.Rounded.DonutLarge
+        MainTab.VAULT -> Icons.Rounded.VerifiedUser
         MainTab.MORE -> Icons.Rounded.Tune
     }
 
@@ -660,7 +677,7 @@ private fun ExpenseManagerApp(
                                 selected = uiState.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = { Icon(tabIcon(tab), contentDescription = tab.title) },
-                                label = { Text(tab.title) },
+                                label = { Text(if (tab == MainTab.VAULT) "Family Vault" else tab.title, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = mc.navIndicator,
                                     selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -714,6 +731,10 @@ private fun ExpenseManagerApp(
                                             label = {
                                                 Text(
                                                     text = tab.title,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Clip,
                                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                                 )
                                             },
@@ -958,6 +979,10 @@ private fun ExpenseManagerApp(
                                         onShowToast = viewModel::showToast,
                                         widgetReportFilter = widgetReportFilter
                                     )
+                                    MainTab.VAULT -> FamilyVaultScreen(
+                                        vaultViewModel = vaultViewModel,
+                                        listState = vaultListState
+                                    )
                                     MainTab.MORE -> MoreScreen(
                                         uiState = uiState,
                                         alerts = alerts,
@@ -1039,7 +1064,8 @@ private fun ExpenseManagerApp(
                                         onTestRecurringReminder = {
                                             requestNotificationsIfNeeded()
                                             viewModel.triggerTestRecurringReminder()
-                                        }
+                                        },
+                                        onOpenFamilyVault = { viewModel.selectTab(MainTab.VAULT) }
                                     )
                                 }
                             }

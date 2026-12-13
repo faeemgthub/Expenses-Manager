@@ -82,6 +82,7 @@ fun MoreScreen(
     onSetRecurringRemindersEnabled: (Boolean) -> Unit,
     onSetRecurringReminderHour: (Int) -> Unit,
     onTestRecurringReminder: () -> Unit,
+    onOpenFamilyVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -186,6 +187,58 @@ fun MoreScreen(
                         )
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(18.dp))
                     }
+                }
+            }
+        }
+
+        // ============================================================
+        // 0. FAMILY LEGACY VAULT FLAGSHIP ENTRY
+        // ============================================================
+        item(key = "more_family_vault_card") {
+            FintechCard(
+                contentPadding = 16.dp,
+                cornerRadius = 20.dp,
+                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                modifier = Modifier
+                    .clickable(onClick = onOpenFamilyVault)
+                    .testTag("more_open_family_vault")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = "Family Legacy Vault",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(10.dp).size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Family Legacy Vault",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Everything your family needs to know, securely organised for the future.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }

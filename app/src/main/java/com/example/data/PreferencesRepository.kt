@@ -37,7 +37,20 @@ data class AppPreferences(
     val recurringRemindersEnabled: Boolean = true,
     val recurringReminderHour: Int = 9,
     val skippedRecurringKeys: Set<String> = emptySet(),   // "<recId>:<ym>"
-    val notifiedRecurringKeys: Set<String> = emptySet()   // "<recId>:<yyyy-MM-dd>"
+    val notifiedRecurringKeys: Set<String> = emptySet(),  // "<recId>:<yyyy-MM-dd>"
+    val vaultPasscodeHash: String? = null,
+    val vaultPasscodeSalt: String? = null,
+    val vaultBiometricEnabled: Boolean = false,
+    val vaultAutoLockMinutes: Int = 3,
+    val lastVaultReportAt: Long = 0L,
+    val customInvestmentCategories: List<String> = emptyList(),
+    val readinessChecklistKeys: Set<String> = emptySet(),
+    val bankReviewMonths: Int = 12,
+    val investmentReviewMonths: Int = 9,
+    val insuranceReviewMonths: Int = 6,
+    val nomineeReviewMonths: Int = 12,
+    val propertyReviewMonths: Int = 24,
+    val contactReviewMonths: Int = 6
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -62,6 +75,19 @@ class PreferencesRepository(private val context: Context) {
         val RECURRING_REMINDER_HOUR = intPreferencesKey("recurring_reminder_hour")
         val SKIPPED_RECURRING_CSV = stringPreferencesKey("skipped_recurring_csv")
         val NOTIFIED_RECURRING_CSV = stringPreferencesKey("notified_recurring_csv")
+        val VAULT_PASSCODE_HASH = stringPreferencesKey("vault_passcode_hash")
+        val VAULT_PASSCODE_SALT = stringPreferencesKey("vault_passcode_salt")
+        val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
+        val VAULT_AUTO_LOCK_MINUTES = intPreferencesKey("vault_auto_lock_minutes")
+        val LAST_VAULT_REPORT_AT = longPreferencesKey("last_vault_report_at")
+        val CUSTOM_INVESTMENT_CATS_CSV = stringPreferencesKey("custom_investment_cats_csv")
+        val READINESS_CHECKLIST_CSV = stringPreferencesKey("readiness_checklist_csv")
+        val BANK_REVIEW_MONTHS = intPreferencesKey("readiness_bank_review_months")
+        val INVESTMENT_REVIEW_MONTHS = intPreferencesKey("readiness_investment_review_months")
+        val INSURANCE_REVIEW_MONTHS = intPreferencesKey("readiness_insurance_review_months")
+        val NOMINEE_REVIEW_MONTHS = intPreferencesKey("readiness_nominee_review_months")
+        val PROPERTY_REVIEW_MONTHS = intPreferencesKey("readiness_property_review_months")
+        val CONTACT_REVIEW_MONTHS = intPreferencesKey("readiness_contact_review_months")
     }
 
     private fun parseCsvSet(raw: String?): Set<String> =
@@ -89,11 +115,81 @@ class PreferencesRepository(private val context: Context) {
             recurringRemindersEnabled = prefs[Keys.RECURRING_REMINDERS_ENABLED] ?: true,
             recurringReminderHour = (prefs[Keys.RECURRING_REMINDER_HOUR] ?: 9).coerceIn(6, 22),
             skippedRecurringKeys = parseCsvSet(prefs[Keys.SKIPPED_RECURRING_CSV]),
-            notifiedRecurringKeys = parseCsvSet(prefs[Keys.NOTIFIED_RECURRING_CSV])
+            notifiedRecurringKeys = parseCsvSet(prefs[Keys.NOTIFIED_RECURRING_CSV]),
+            vaultPasscodeHash = prefs[Keys.VAULT_PASSCODE_HASH],
+            vaultPasscodeSalt = prefs[Keys.VAULT_PASSCODE_SALT],
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false,
+            vaultAutoLockMinutes = (prefs[Keys.VAULT_AUTO_LOCK_MINUTES] ?: 3).coerceIn(0, 30),
+            lastVaultReportAt = prefs[Keys.LAST_VAULT_REPORT_AT] ?: 0L,
+            customInvestmentCategories = parseCsvSet(prefs[Keys.CUSTOM_INVESTMENT_CATS_CSV]).toList(),
+            readinessChecklistKeys = parseCsvSet(prefs[Keys.READINESS_CHECKLIST_CSV]),
+            bankReviewMonths = (prefs[Keys.BANK_REVIEW_MONTHS] ?: 12).coerceIn(3, 36),
+            investmentReviewMonths = (prefs[Keys.INVESTMENT_REVIEW_MONTHS] ?: 9).coerceIn(3, 36),
+            insuranceReviewMonths = (prefs[Keys.INSURANCE_REVIEW_MONTHS] ?: 6).coerceIn(3, 24),
+            nomineeReviewMonths = (prefs[Keys.NOMINEE_REVIEW_MONTHS] ?: 12).coerceIn(3, 36),
+            propertyReviewMonths = (prefs[Keys.PROPERTY_REVIEW_MONTHS] ?: 24).coerceIn(6, 60),
+            contactReviewMonths = (prefs[Keys.CONTACT_REVIEW_MONTHS] ?: 6).coerceIn(3, 24)
         )
     }
 
     suspend fun getSnapshot(): AppPreferences = preferencesFlow.first()
+
+    suspend fun setVaultPasscode(hash: String, salt: String) {
+        context.settingsDataStore.edit {
+            it[Keys.VAULT_PASSCODE_HASH] = hash
+            it[Keys.VAULT_PASSCODE_SALT] = salt
+        }
+    }
+
+    suspend fun setVaultBiometricEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.VAULT_BIOMETRIC_ENABLED] = enabled }
+    }
+
+    suspend fun setVaultAutoLockMinutes(minutes: Int) {
+        context.settingsDataStore.edit { it[Keys.VAULT_AUTO_LOCK_MINUTES] = minutes.coerceIn(0, 30) }
+    }
+
+    suspend fun markVaultReportExportedNow() {
+        context.settingsDataStore.edit { it[Keys.LAST_VAULT_REPORT_AT] = System.currentTimeMillis() }
+    }
+
+    suspend fun addCustomInvestmentCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit {
+            val existing = parseCsvSet(it[Keys.CUSTOM_INVESTMENT_CATS_CSV]).toMutableSet()
+            existing.add(clean)
+            it[Keys.CUSTOM_INVESTMENT_CATS_CSV] = existing.joinToString(",")
+        }
+    }
+
+    suspend fun toggleReadinessChecklistKey(key: String, checked: Boolean) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.READINESS_CHECKLIST_CSV]).toMutableSet()
+            if (checked) set.add(clean) else set.remove(clean)
+            it[Keys.READINESS_CHECKLIST_CSV] = set.joinToString(",")
+        }
+    }
+
+    suspend fun setReadinessReviewIntervals(
+        bankMonths: Int,
+        investmentMonths: Int,
+        insuranceMonths: Int,
+        nomineeMonths: Int,
+        propertyMonths: Int,
+        contactMonths: Int
+    ) {
+        context.settingsDataStore.edit {
+            it[Keys.BANK_REVIEW_MONTHS] = bankMonths.coerceIn(3, 36)
+            it[Keys.INVESTMENT_REVIEW_MONTHS] = investmentMonths.coerceIn(3, 36)
+            it[Keys.INSURANCE_REVIEW_MONTHS] = insuranceMonths.coerceIn(3, 24)
+            it[Keys.NOMINEE_REVIEW_MONTHS] = nomineeMonths.coerceIn(3, 36)
+            it[Keys.PROPERTY_REVIEW_MONTHS] = propertyMonths.coerceIn(6, 60)
+            it[Keys.CONTACT_REVIEW_MONTHS] = contactMonths.coerceIn(3, 24)
+        }
+    }
 
     suspend fun setBudgetAndCurrency(budget: Double, currency: String) {
         context.settingsDataStore.edit {

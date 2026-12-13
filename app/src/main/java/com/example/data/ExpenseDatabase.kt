@@ -7,6 +7,21 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+import com.example.vault.data.VaultAssetEntity
+import com.example.vault.data.VaultAuditLogEntity
+import com.example.vault.data.VaultBankAccountEntity
+import com.example.vault.data.VaultContactEntity
+import com.example.vault.data.VaultDao
+import com.example.vault.data.VaultDocumentEntity
+import com.example.vault.data.VaultInstructionEntity
+import com.example.vault.data.VaultInsuranceEntity
+import com.example.vault.data.VaultInvestmentEntity
+import com.example.vault.data.VaultLiabilityEntity
+import com.example.vault.data.VaultMemberEntity
+import com.example.vault.data.VaultReadinessNaEntity
+import com.example.vault.data.VaultReadinessSnapshotEntity
+import com.example.vault.data.VaultTrustedContactEntity
+
 @Database(
     entities = [
         TransactionEntity::class,
@@ -19,13 +34,27 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SavingsGoalEntity::class,
         RecurringEntity::class,
         CategoryRuleEntity::class,
-        InsuranceEntity::class
+        InsuranceEntity::class,
+        VaultMemberEntity::class,
+        VaultBankAccountEntity::class,
+        VaultInvestmentEntity::class,
+        VaultInsuranceEntity::class,
+        VaultAssetEntity::class,
+        VaultLiabilityEntity::class,
+        VaultDocumentEntity::class,
+        VaultContactEntity::class,
+        VaultInstructionEntity::class,
+        VaultTrustedContactEntity::class,
+        VaultAuditLogEntity::class,
+        VaultReadinessSnapshotEntity::class,
+        VaultReadinessNaEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class ExpenseDatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
+    abstract fun vaultDao(): VaultDao
 
     companion object {
         @Volatile
@@ -56,6 +85,322 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        /** Safe, non-destructive migration adding Family Legacy Vault tables while keeping all Expense Manager data untouched. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_members` (
+                        `id` INTEGER NOT NULL,
+                        `fullName` TEXT NOT NULL,
+                        `relationship` TEXT NOT NULL,
+                        `dateOfBirth` TEXT NOT NULL,
+                        `mobileEnc` TEXT NOT NULL,
+                        `emailEnc` TEXT NOT NULL,
+                        `addressEnc` TEXT NOT NULL,
+                        `emergencyContactEnc` TEXT NOT NULL,
+                        `idRefsEnc` TEXT NOT NULL,
+                        `photoFileName` TEXT NOT NULL,
+                        `consentConfirmed` INTEGER NOT NULL,
+                        `consentNote` TEXT NOT NULL,
+                        `notesEnc` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_bank_accounts` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `linkedExpenseAccountId` INTEGER,
+                        `bankName` TEXT NOT NULL,
+                        `branch` TEXT NOT NULL,
+                        `accountHolder` TEXT NOT NULL,
+                        `accountType` TEXT NOT NULL,
+                        `accountNumberEnc` TEXT NOT NULL,
+                        `maskedAccountNumber` TEXT NOT NULL,
+                        `ifscEnc` TEXT NOT NULL,
+                        `jointHolder` TEXT NOT NULL,
+                        `nomineeName` TEXT NOT NULL,
+                        `nomineeRelationship` TEXT NOT NULL,
+                        `nomineeContactEnc` TEXT NOT NULL,
+                        `nomineeVerifiedDate` TEXT NOT NULL,
+                        `internetBankingUrl` TEXT NOT NULL,
+                        `branchContactEnc` TEXT NOT NULL,
+                        `approxBalance` REAL NOT NULL,
+                        `maturityDate` TEXT NOT NULL,
+                        `documentId` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_investments` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `institutionName` TEXT NOT NULL,
+                        `schemeOrPortfolioName` TEXT NOT NULL,
+                        `accountOrFolioEnc` TEXT NOT NULL,
+                        `maskedAccountOrFolio` TEXT NOT NULL,
+                        `secondaryIdEnc` TEXT NOT NULL,
+                        `holderName` TEXT NOT NULL,
+                        `jointHolder` TEXT NOT NULL,
+                        `nomineeName` TEXT NOT NULL,
+                        `nomineeRelationship` TEXT NOT NULL,
+                        `nomineeContactEnc` TEXT NOT NULL,
+                        `nomineeVerifiedDate` TEXT NOT NULL,
+                        `approxValue` REAL NOT NULL,
+                        `statementDate` TEXT NOT NULL,
+                        `maturityDate` TEXT NOT NULL,
+                        `supportContactEnc` TEXT NOT NULL,
+                        `documentId` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_insurances` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `linkedExpenseInsuranceId` INTEGER,
+                        `section` TEXT NOT NULL,
+                        `insurer` TEXT NOT NULL,
+                        `policyNumberEnc` TEXT NOT NULL,
+                        `maskedPolicyNumber` TEXT NOT NULL,
+                        `policyholder` TEXT NOT NULL,
+                        `lifeAssuredOrMembers` TEXT NOT NULL,
+                        `planType` TEXT NOT NULL,
+                        `sumAssured` REAL NOT NULL,
+                        `commencementDate` TEXT NOT NULL,
+                        `premiumAmount` REAL NOT NULL,
+                        `premiumFrequency` TEXT NOT NULL,
+                        `nextPremiumDueDate` TEXT NOT NULL,
+                        `policyExpiryDate` TEXT NOT NULL,
+                        `nomineeName` TEXT NOT NULL,
+                        `nomineeRelationship` TEXT NOT NULL,
+                        `nomineeContactEnc` TEXT NOT NULL,
+                        `nomineeVerifiedDate` TEXT NOT NULL,
+                        `beneficiaryDetails` TEXT NOT NULL,
+                        `cashlessNetworkOrTpa` TEXT NOT NULL,
+                        `agentContactEnc` TEXT NOT NULL,
+                        `claimHelplineEnc` TEXT NOT NULL,
+                        `documentId` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_assets` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `assetType` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `ownerName` TEXT NOT NULL,
+                        `jointOwner` TEXT NOT NULL,
+                        `purchaseDate` TEXT NOT NULL,
+                        `approxValue` REAL NOT NULL,
+                        `documentRefEnc` TEXT NOT NULL,
+                        `storageLocationEnc` TEXT NOT NULL,
+                        `nomineeName` TEXT NOT NULL,
+                        `nomineeRelationship` TEXT NOT NULL,
+                        `nomineeVerifiedDate` TEXT NOT NULL,
+                        `successionNotes` TEXT NOT NULL,
+                        `importantContactEnc` TEXT NOT NULL,
+                        `documentId` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_liabilities` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `linkedExpenseLoanId` INTEGER,
+                        `linkedExpenseCardId` INTEGER,
+                        `liabilityType` TEXT NOT NULL,
+                        `lender` TEXT NOT NULL,
+                        `loanHolder` TEXT NOT NULL,
+                        `accountRefEnc` TEXT NOT NULL,
+                        `maskedAccountRef` TEXT NOT NULL,
+                        `outstandingPrincipal` REAL NOT NULL,
+                        `emi` REAL NOT NULL,
+                        `interestRate` REAL NOT NULL,
+                        `nextDueDate` TEXT NOT NULL,
+                        `maturityDate` TEXT NOT NULL,
+                        `coBorrower` TEXT NOT NULL,
+                        `guarantor` TEXT NOT NULL,
+                        `lenderContactEnc` TEXT NOT NULL,
+                        `documentId` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_documents` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `fileNameEnc` TEXT NOT NULL,
+                        `originalFileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `physicalLocation` TEXT NOT NULL,
+                        `expiryDate` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_contacts` (
+                        `id` INTEGER NOT NULL,
+                        `memberId` INTEGER,
+                        `name` TEXT NOT NULL,
+                        `roleCategory` TEXT NOT NULL,
+                        `organization` TEXT NOT NULL,
+                        `phoneEnc` TEXT NOT NULL,
+                        `emailEnc` TEXT NOT NULL,
+                        `website` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_instructions` (
+                        `id` INTEGER NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `contentEnc` TEXT NOT NULL,
+                        `isChecklistItem` INTEGER NOT NULL,
+                        `isCompleted` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `lastVerifiedAt` INTEGER NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_trusted_contacts` (
+                        `id` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `relationship` TEXT NOT NULL,
+                        `phoneEnc` TEXT NOT NULL,
+                        `emailEnc` TEXT NOT NULL,
+                        `permittedScopes` TEXT NOT NULL,
+                        `verificationRequirement` TEXT NOT NULL,
+                        `isRevoked` INTEGER NOT NULL,
+                        `grantedAt` INTEGER NOT NULL,
+                        `revokedAt` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_audit_logs` (
+                        `id` INTEGER NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `actor` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL
+                    , PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        /** Safe, non-destructive migration adding Readiness Score history & Not Applicable confirmations. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_readiness_snapshots` (
+                        `id` INTEGER NOT NULL,
+                        `recordedAt` INTEGER NOT NULL,
+                        `dateYmd` TEXT NOT NULL,
+                        `scopeKey` TEXT NOT NULL,
+                        `overallScore` INTEGER NOT NULL,
+                        `effectiveDenominator` INTEGER NOT NULL,
+                        `completedChecks` INTEGER NOT NULL,
+                        `pendingChecks` INTEGER NOT NULL,
+                        `criticalIssues` INTEGER NOT NULL,
+                        `outdatedRecords` INTEGER NOT NULL,
+                        `categoryScoresJson` TEXT NOT NULL,
+                        `excludedCategoriesCsv` TEXT NOT NULL,
+                        `completedActionSummary` TEXT NOT NULL,
+                        `newGapsSummary` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_readiness_na` (
+                        `scopeKey` TEXT NOT NULL,
+                        `categoryKey` TEXT NOT NULL,
+                        `confirmedAt` INTEGER NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        PRIMARY KEY(`scopeKey`, `categoryKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ExpenseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -63,7 +408,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
                     ExpenseDatabase::class.java,
                     "expense_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

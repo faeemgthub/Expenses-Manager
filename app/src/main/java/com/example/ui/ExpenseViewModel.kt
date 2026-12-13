@@ -48,6 +48,7 @@ enum class MainTab(val title: String) {
     TRANSACTIONS("Activity"),
     DEBTS("Accounts"),
     INSIGHTS("Reports"),
+    VAULT("Vault"),
     MORE("More")
 }
 

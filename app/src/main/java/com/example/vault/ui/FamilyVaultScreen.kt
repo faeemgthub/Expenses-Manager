@@ -1,0 +1,1217 @@
+package com.example.vault.ui
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.MoneyUtils
+import com.example.ui.components.FintechCard
+import com.example.ui.components.FintechSectionHeader
+import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.MoneyTextStyles
+import com.example.ui.theme.OutfitDisplay
+import com.example.vault.data.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private sealed interface VaultEditorState {
+    data class Member(val existing: VaultMember?) : VaultEditorState
+    data class Bank(val existing: VaultBankAccount?) : VaultEditorState
+    data class Investment(val existing: VaultInvestment?) : VaultEditorState
+    data class Insurance(val existing: VaultInsurance?) : VaultEditorState
+    data class Asset(val existing: VaultAsset?) : VaultEditorState
+    data class Liability(val existing: VaultLiability?) : VaultEditorState
+    data class Document(val existing: VaultDocument?) : VaultEditorState
+    data class Contact(val existing: VaultContact?) : VaultEditorState
+    data class Instruction(val existing: VaultInstruction?, val defaultChecklist: Boolean) : VaultEditorState
+    data class TrustedContact(val existing: VaultTrustedContact?) : VaultEditorState
+}
+
+@Composable
+fun FamilyVaultScreen(
+    vaultViewModel: VaultViewModel,
+    listState: LazyListState,
+    modifier: Modifier = Modifier
+) {
+    val state by vaultViewModel.uiState.collectAsStateWithLifecycle()
+    val mc = LocalMoneyColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Check inactivity auto-lock whenever screen enters composition
+    LaunchedEffect(Unit) {
+        vaultViewModel.checkInactivityLock()
+    }
+
+    if (!state.isUnlocked) {
+        VaultLockGate(
+            isPasscodeConfigured = state.isPasscodeConfigured,
+            vaultBiometricEnabled = state.vaultBiometricEnabled,
+            onSetupPasscode = vaultViewModel::setupVaultPasscode,
+            onUnlockPasscode = vaultViewModel::unlockWithPasscode,
+            onUnlockBiometricSuccess = vaultViewModel::unlockWithBiometricSuccess,
+            modifier = modifier
+        )
+        return
+    }
+
+    // Back gesture returns from any sub-section to Vault Executive Dashboard
+    BackHandler(enabled = state.selectedSection != VaultSection.DASHBOARD) {
+        vaultViewModel.selectSection(VaultSection.DASHBOARD)
+    }
+
+    var activeEditor by remember { mutableStateOf<VaultEditorState?>(null) }
+    var showPdfExportSheet by remember { mutableStateOf(false) }
+    var showChangePasscodeDialog by remember { mutableStateOf(false) }
+    var showBackupExportDialog by remember { mutableStateOf(false) }
+    var showBackupRestoreDialog by remember { mutableStateOf(false) }
+    var pendingBackupPayload by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
+    var trustedPreviewTarget by remember { mutableStateOf<VaultTrustedContact?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val payload = pendingBackupPayload
+        pendingBackupPayload = null
+        if (uri != null && payload != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    }
+                    withContext(Dispatchers.Main) {
+                        vaultViewModel.showToast("Encrypted Family Vault backup saved")
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        vaultViewModel.showToast("Could not write backup: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    val pickRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!text.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        pendingRestorePayload = text
+                        showBackupRestoreDialog = true
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    vaultViewModel.showToast("Could not read backup file: ${e.message}")
+                }
+            }
+        }
+    }
+
+    val defaultMemberId = remember(state.selectedMemberId, state.members) {
+        state.selectedMemberId ?: state.members.firstOrNull()?.id ?: 0L
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // ============================================================
+        // TOP EXECUTIVE BAR
+        // ============================================================
+        item(key = "vault_top_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "FAMILY VAULT",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Everything your family needs to know, securely organised for the future.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.mutedText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = { vaultViewModel.toggleRevealSensitiveIds() },
+                            modifier = Modifier.testTag("vault_toggle_mask")
+                        ) {
+                            Icon(
+                                if (state.revealSensitiveIds) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (state.revealSensitiveIds) "Mask account numbers" else "Reveal account numbers",
+                                tint = if (state.revealSensitiveIds) mc.warning else mc.mutedText
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                vaultViewModel.touchActivity()
+                                showPdfExportSheet = true
+                            },
+                            modifier = Modifier.testTag("vault_open_pdf_top")
+                        ) {
+                            Icon(
+                                Icons.Rounded.PictureAsPdf,
+                                contentDescription = "Generate PDF report",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = { vaultViewModel.lockVault("Locked manually by owner") },
+                            modifier = Modifier.testTag("vault_lock_now")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Lock,
+                                contentDescription = "Lock Family Vault",
+                                tint = mc.mutedText
+                            )
+                        }
+                    }
+                }
+
+                // Family-wide vs Individual Member Filter
+                VaultMemberFilterStrip(
+                    members = state.members,
+                    selectedMemberId = state.selectedMemberId,
+                    onSelectMember = vaultViewModel::selectMemberFilter,
+                    onAddMember = { activeEditor = VaultEditorState.Member(null) }
+                )
+
+                // Section Switcher Pills
+                VaultSectionNavStrip(
+                    selected = state.selectedSection,
+                    onSelect = vaultViewModel::selectSection
+                )
+
+                // Search bar on data sections
+                if (
+                    state.selectedSection != VaultSection.DASHBOARD &&
+                    state.selectedSection != VaultSection.READINESS &&
+                    state.selectedSection != VaultSection.NOMINEES &&
+                    state.selectedSection != VaultSection.SECURITY
+                ) {
+                    VaultSearchBar(
+                        query = state.searchQuery,
+                        onQueryChange = vaultViewModel::setSearchQuery
+                    )
+                }
+            }
+        }
+
+        // ============================================================
+        // ACTIVE SECTION BODY
+        // ============================================================
+        item(key = "vault_section_body_${state.selectedSection.name}") {
+            when (state.selectedSection) {
+                VaultSection.DASHBOARD -> VaultExecutiveDashboard(
+                    state = state,
+                    onNavigateSection = vaultViewModel::selectSection,
+                    onOpenPdfGenerator = { showPdfExportSheet = true },
+                    onQuickAddMember = { activeEditor = VaultEditorState.Member(null) }
+                )
+                VaultSection.READINESS -> {
+                    LaunchedEffect(state.readiness.scopeKey, state.readiness.overallScore) {
+                        vaultViewModel.captureReadinessSnapshot(manual = false)
+                    }
+                    VaultReadinessSection(
+                        state = state,
+                        onSelectMemberFilter = vaultViewModel::selectMemberFilter,
+                        onNavigateSection = vaultViewModel::selectSection,
+                        onSetCategoryNotApplicable = vaultViewModel::setCategoryNotApplicable,
+                        onToggleChecklistItem = vaultViewModel::toggleReadinessChecklistItem,
+                        onSaveSnapshot = { vaultViewModel.captureReadinessSnapshot(manual = true) },
+                        onSaveReviewIntervals = vaultViewModel::saveReadinessReviewIntervals,
+                        onExportReadinessAudit = vaultViewModel::recordReadinessPdfExportAudit,
+                        onShowToast = vaultViewModel::showToast
+                    )
+                }
+                VaultSection.MEMBERS -> VaultMembersSection(
+                    state = state,
+                    onAddMember = { activeEditor = VaultEditorState.Member(null) },
+                    onEditMember = { activeEditor = VaultEditorState.Member(it) },
+                    onDeleteMember = vaultViewModel::deleteMember,
+                    onFilterByMember = { id ->
+                        vaultViewModel.selectMemberFilter(id)
+                        vaultViewModel.selectSection(VaultSection.DASHBOARD)
+                    }
+                )
+                VaultSection.BANKS -> VaultBanksSection(
+                    state = state,
+                    onAddBank = { activeEditor = VaultEditorState.Bank(null) },
+                    onEditBank = { activeEditor = VaultEditorState.Bank(it) },
+                    onDeleteBank = vaultViewModel::deleteBankAccount
+                )
+                VaultSection.INVESTMENTS -> VaultInvestmentsSection(
+                    state = state,
+                    onAddInvestment = { activeEditor = VaultEditorState.Investment(null) },
+                    onEditInvestment = { activeEditor = VaultEditorState.Investment(it) },
+                    onDeleteInvestment = vaultViewModel::deleteInvestment
+                )
+                VaultSection.INSURANCE -> VaultInsuranceSection(
+                    state = state,
+                    onAddInsurance = { activeEditor = VaultEditorState.Insurance(null) },
+                    onEditInsurance = { activeEditor = VaultEditorState.Insurance(it) },
+                    onDeleteInsurance = vaultViewModel::deleteInsurance
+                )
+                VaultSection.ASSETS -> VaultAssetsSection(
+                    state = state,
+                    onAddAsset = { activeEditor = VaultEditorState.Asset(null) },
+                    onEditAsset = { activeEditor = VaultEditorState.Asset(it) },
+                    onDeleteAsset = vaultViewModel::deleteAsset
+                )
+                VaultSection.LIABILITIES -> VaultLiabilitiesSection(
+                    state = state,
+                    onAddLiability = { activeEditor = VaultEditorState.Liability(null) },
+                    onEditLiability = { activeEditor = VaultEditorState.Liability(it) },
+                    onDeleteLiability = vaultViewModel::deleteLiability
+                )
+                VaultSection.DOCUMENTS -> VaultDocumentsSection(
+                    state = state,
+                    onAddDocument = { activeEditor = VaultEditorState.Document(null) },
+                    onEditDocument = { activeEditor = VaultEditorState.Document(it) },
+                    onDeleteDocument = vaultViewModel::deleteDocument,
+                    onOpenDocument = { doc ->
+                        vaultViewModel.prepareDocumentForViewing(doc) { tempFile, mime ->
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    tempFile
+                                )
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, mime.ifBlank { "application/pdf" })
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(viewIntent, "Open ${doc.title}"))
+                            } catch (e: Exception) {
+                                vaultViewModel.showToast("No viewer app found for this document")
+                            }
+                        }
+                    }
+                )
+                VaultSection.NOMINEES -> VaultNomineesSection(state = state)
+                VaultSection.CONTACTS -> VaultContactsSection(
+                    state = state,
+                    onAddContact = { activeEditor = VaultEditorState.Contact(null) },
+                    onEditContact = { activeEditor = VaultEditorState.Contact(it) },
+                    onDeleteContact = vaultViewModel::deleteContact
+                )
+                VaultSection.INSTRUCTIONS -> VaultInstructionsSection(
+                    state = state,
+                    onAddInstruction = { isChecklist ->
+                        activeEditor = VaultEditorState.Instruction(null, isChecklist)
+                    },
+                    onEditInstruction = {
+                        activeEditor = VaultEditorState.Instruction(it, it.isChecklistItem)
+                    },
+                    onToggleChecklist = vaultViewModel::toggleChecklistItem,
+                    onDeleteInstruction = vaultViewModel::deleteInstruction
+                )
+                VaultSection.SECURITY -> VaultSecurityAccessSection(
+                    state = state,
+                    onAddTrustedContact = { activeEditor = VaultEditorState.TrustedContact(null) },
+                    onEditTrustedContact = { activeEditor = VaultEditorState.TrustedContact(it) },
+                    onRevokeTrustedContact = vaultViewModel::revokeTrustedContact,
+                    onDeleteTrustedContact = vaultViewModel::deleteTrustedContact,
+                    onVerifiedTrustedPreview = { tc ->
+                        vaultViewModel.recordTrustedAccessView(tc)
+                        trustedPreviewTarget = tc
+                    },
+                    onToggleBiometric = vaultViewModel::setVaultBiometricEnabled,
+                    onChangeAutoLockMinutes = vaultViewModel::setVaultAutoLockMinutes,
+                    onChangePasscode = { showChangePasscodeDialog = true },
+                    onExportEncryptedBackup = { showBackupExportDialog = true },
+                    onRestoreEncryptedBackup = {
+                        pickRestoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                    onWipeTempFiles = vaultViewModel::wipeTempExportsNow
+                )
+            }
+        }
+    }
+
+    // ============================================================
+    // EDITOR BOTTOM SHEETS
+    // ============================================================
+    when (val editor = activeEditor) {
+        is VaultEditorState.Member -> VaultMemberEditorSheet(
+            existing = editor.existing,
+            onDismiss = { activeEditor = null },
+            onSave = { member, uri ->
+                vaultViewModel.saveMember(member, uri)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Bank -> VaultBankAccountEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            expenseAccounts = state.expenseAccounts,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { acc ->
+                vaultViewModel.saveBankAccount(acc)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Investment -> VaultInvestmentEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            allCategories = state.allInvestmentCategories,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { inv, isCustom ->
+                vaultViewModel.saveInvestment(inv, isCustom)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Insurance -> VaultInsuranceEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { ins ->
+                vaultViewModel.saveInsurance(ins)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Asset -> VaultAssetEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { asset ->
+                vaultViewModel.saveAsset(asset)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Liability -> VaultLiabilityEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { liab ->
+                vaultViewModel.saveLiability(liab)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Document -> VaultDocumentEditorSheet(
+            existing = editor.existing,
+            members = state.members,
+            defaultMemberId = defaultMemberId,
+            onDismiss = { activeEditor = null },
+            onSave = { doc, uri, origName, mime ->
+                vaultViewModel.saveDocumentWithUri(doc, uri, origName, mime)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Contact -> VaultContactEditorSheet(
+            existing = editor.existing,
+            onDismiss = { activeEditor = null },
+            onSave = { c ->
+                vaultViewModel.saveContact(c)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.Instruction -> VaultInstructionEditorSheet(
+            existing = editor.existing,
+            defaultChecklist = editor.defaultChecklist,
+            onDismiss = { activeEditor = null },
+            onSave = { instr ->
+                vaultViewModel.saveInstruction(instr)
+                activeEditor = null
+            }
+        )
+        is VaultEditorState.TrustedContact -> VaultTrustedContactEditorSheet(
+            existing = editor.existing,
+            onDismiss = { activeEditor = null },
+            onSave = { tc ->
+                vaultViewModel.saveTrustedContact(tc)
+                activeEditor = null
+            }
+        )
+        null -> Unit
+    }
+
+    // PDF Export Bottom Sheet
+    if (showPdfExportSheet) {
+        VaultPdfExportSheet(
+            state = state,
+            onDismiss = { showPdfExportSheet = false },
+            onExportedAudit = vaultViewModel::recordPdfExportAudit,
+            onShowToast = vaultViewModel::showToast
+        )
+    }
+
+    // Change Vault Passcode Dialog
+    if (showChangePasscodeDialog) {
+        var newPasscode by remember { mutableStateOf("") }
+        var confirmPasscode by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showChangePasscodeDialog = false },
+            title = { Text("Change Vault Passcode") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Set a new 4 to 8 digit passcode specifically for Family Legacy Vault.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    OutlinedTextField(
+                        value = newPasscode,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { newPasscode = it; err = null } },
+                        label = { Text("New Passcode (4–8 digits)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPasscode,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { confirmPasscode = it; err = null } },
+                        label = { Text("Confirm Passcode") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (err != null) {
+                        Text(err!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    when {
+                        newPasscode.length !in 4..8 -> err = "Enter 4 to 8 digits"
+                        newPasscode != confirmPasscode -> err = "Passcodes do not match"
+                        else -> {
+                            vaultViewModel.setupVaultPasscode(newPasscode, state.vaultBiometricEnabled)
+                            showChangePasscodeDialog = false
+                        }
+                    }
+                }) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChangePasscodeDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Encrypted Vault Backup Export Dialog
+    if (showBackupExportDialog) {
+        var passphrase by remember { mutableStateOf("") }
+        var confirmPhrase by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBackupExportDialog = false },
+            icon = { Icon(Icons.Rounded.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Encrypted Vault Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Creates an AES-256-GCM encrypted backup of all Family Legacy Vault records. You will need this passphrase to restore it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it; err = null },
+                        label = { Text("Backup Passphrase (min 6 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPhrase,
+                        onValueChange = { confirmPhrase = it; err = null },
+                        label = { Text("Confirm Passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (err != null) {
+                        Text(err!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    when {
+                        passphrase.length < 6 -> err = "Use at least 6 characters"
+                        passphrase != confirmPhrase -> err = "Passphrases do not match"
+                        else -> {
+                            vaultViewModel.exportEncryptedVaultBackup(passphrase) { payload ->
+                                pendingBackupPayload = payload
+                                showBackupExportDialog = false
+                                saveBackupLauncher.launch("FamilyLegacyVault-${MoneyUtils.todayYmd()}.vaultbak.json")
+                            }
+                        }
+                    }
+                }) { Text("Encrypt & Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackupExportDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Encrypted Vault Backup Restore Dialog
+    if (showBackupRestoreDialog && pendingRestorePayload != null) {
+        var passphrase by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                showBackupRestoreDialog = false
+                pendingRestorePayload = null
+            },
+            icon = { Icon(Icons.Rounded.Restore, contentDescription = null, tint = mc.warning) },
+            title = { Text("Restore Encrypted Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter the passphrase used when creating this Family Vault backup. Existing vault records will be replaced with the restored backup (Expense Manager transactions remain untouched).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Backup Passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphrase.isNotBlank(),
+                    onClick = {
+                        val payload = pendingRestorePayload ?: return@Button
+                        vaultViewModel.restoreEncryptedVaultBackup(payload, passphrase) {
+                            showBackupRestoreDialog = false
+                            pendingRestorePayload = null
+                        }
+                    }
+                ) { Text("Decrypt & Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showBackupRestoreDialog = false
+                    pendingRestorePayload = null
+                }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Trusted Contact Verified Scope Preview Modal
+    val previewTarget = trustedPreviewTarget
+    if (previewTarget != null) {
+        AlertDialog(
+            onDismissRequest = { trustedPreviewTarget = null },
+            icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Verified View — ${previewTarget.name}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Permitted scopes for ${previewTarget.name} (${previewTarget.relationship}). Logged to security audit trail.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    Text(
+                        "Verification Rule: ${previewTarget.verificationRequirement}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+                    if (previewTarget.permittedScopes.contains("OVERVIEW")) {
+                        Text(
+                            "Recorded Assets: ${MoneyUtils.formatCompactMoney(state.summary.totalFinancialAssets, state.currency)} · Liabilities: ${MoneyUtils.formatCompactMoney(state.summary.totalLiabilities, state.currency)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (previewTarget.permittedScopes.contains("BANKS")) {
+                        Text("Banks & Deposits: ${state.summary.bankAccountCount} accounts", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("INVESTMENTS")) {
+                        Text("Investments & Retirement: ${state.summary.investmentCount} holdings (${MoneyUtils.formatCompactMoney(state.summary.totalInvestments, state.currency)})", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("INSURANCE")) {
+                        Text("Insurance Policies: ${state.summary.insurancePolicyCount} policies (${MoneyUtils.formatCompactMoney(state.summary.totalInsuranceCoverage, state.currency)} cover)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("ASSETS")) {
+                        Text("Property & Physical Assets: ${state.summary.physicalAssetCount} items", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("LIABILITIES")) {
+                        Text("Loans & Liabilities: ${state.summary.liabilityCount} items", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("DOCUMENTS")) {
+                        Text("Stored Documents: ${state.summary.documentCount} files/references", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("CONTACTS")) {
+                        Text("Emergency Contacts: ${state.summary.contactCount} contacts", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (previewTarget.permittedScopes.contains("INSTRUCTIONS")) {
+                        Text("Emergency Notes & Checklist: ${state.instructions.size} items", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    trustedPreviewTarget = null
+                    showPdfExportSheet = true
+                }) { Text("Generate Scoped PDF") }
+            },
+            dismissButton = {
+                TextButton(onClick = { trustedPreviewTarget = null }) { Text("Close") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun VaultExecutiveDashboard(
+    state: VaultUiState,
+    onNavigateSection: (VaultSection) -> Unit,
+    onOpenPdfGenerator: () -> Unit,
+    onQuickAddMember: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    val s = state.summary
+    val masked = state.hideBalances
+    fun amt(v: Double): String = if (masked) "${state.currency}•••••" else MoneyUtils.formatCompactMoney(v, state.currency)
+    val netEstate = s.totalFinancialAssets - s.totalLiabilities
+    val verifiedFraction = if (s.totalFinancialAssets > 0.0) {
+        (s.verifiedAssetsTotal / s.totalFinancialAssets).toFloat().coerceIn(0f, 1f)
+    } else 0f
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // ============================================================
+        // 1. HERO ESTATE & ASSETS SUMMARY CARD
+        // ============================================================
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+            color = mc.cardBackground,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                mc.cardBackground
+                            )
+                        )
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val scopeLabel = state.selectedMemberId?.let { id ->
+                            state.members.firstOrNull { it.id == id }?.let { "${it.fullName} (${it.relationship})" }
+                        } ?: "Family-Wide Portfolio"
+                        Text(
+                            text = scopeLabel.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = amt(s.totalFinancialAssets),
+                            style = MoneyTextStyles.kpiAmount.copy(
+                                fontFamily = OutfitDisplay,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Total Recorded Financial & Physical Assets",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (netEstate >= 0.0) mc.income.copy(alpha = 0.14f) else mc.danger.copy(alpha = 0.14f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text("NET ESTATE", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = mc.mutedText)
+                            Text(
+                                text = amt(netEstate),
+                                style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                color = if (netEstate >= 0.0) mc.income else mc.danger
+                            )
+                        }
+                    }
+                }
+
+                // Verified vs Manual Estimate Split Bar
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinearProgressIndicator(
+                        progress = { verifiedFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape),
+                        color = mc.income,
+                        trackColor = mc.warning.copy(alpha = 0.35f)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(mc.income))
+                            Text(
+                                "Verified: ${amt(s.verifiedAssetsTotal)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.income,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(mc.warning))
+                            Text(
+                                "Manual Est.: ${amt(s.estimatedAssetsTotal)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.warning,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.55f))
+
+                // 3-Column Financial Pillars
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HeroMetricPill(
+                        label = "Insurance Cover",
+                        value = amt(s.totalInsuranceCoverage),
+                        accent = mc.income,
+                        onClick = { onNavigateSection(VaultSection.INSURANCE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroMetricPill(
+                        label = "Investments",
+                        value = amt(s.totalInvestments),
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = { onNavigateSection(VaultSection.INVESTMENTS) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroMetricPill(
+                        label = "Liabilities",
+                        value = amt(s.totalLiabilities),
+                        accent = mc.danger,
+                        onClick = { onNavigateSection(VaultSection.LIABILITIES) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // ============================================================
+        // 1B. FAMILY FINANCIAL READINESS SCORE SUMMARY CARD
+        // ============================================================
+        val readiness = state.readiness
+        val readinessAccent = readinessColor(readiness.classification)
+        FintechCard(
+            contentPadding = 16.dp,
+            cornerRadius = 20.dp,
+            borderColor = readinessAccent.copy(alpha = 0.35f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateSection(VaultSection.READINESS) }
+                .testTag("vault_dashboard_readiness_card")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = readinessAccent.copy(alpha = 0.16f),
+                    border = BorderStroke(2.dp, readinessAccent),
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "${readiness.overallScore}",
+                            style = MoneyTextStyles.kpiAmount.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                            color = readinessAccent
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Family Financial Readiness",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${readiness.classification.label} · ${readiness.completedChecks} done, ${readiness.criticalIssuesCount} critical gap(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = readinessAccent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Measures record completeness & preparedness only — tap for scorecard",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "Open Readiness Score", tint = readinessAccent)
+            }
+        }
+
+        // ============================================================
+        // 2. FLAGSHIP PDF REPORT CTA
+        // ============================================================
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenPdfGenerator)
+                .testTag("vault_dashboard_generate_pdf")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                ) {
+                    Icon(
+                        Icons.Rounded.PictureAsPdf,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(9.dp).size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Generate Family Financial PDF Report",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Text(
+                        "6 report templates · Cover page & TOC · Optional PDF password",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary
+                )
+            }
+        }
+
+        // ============================================================
+        // 3. GOVERNANCE & ACTION ALERTS (Nominees, Renewals, Verification)
+        // ============================================================
+        if (s.missingNomineeCount > 0 || s.recordsNeedingVerificationCount > 0 || s.upcomingRenewals.isNotEmpty() || s.memberCount == 0) {
+            FintechCard(contentPadding = 14.dp, cornerRadius = 20.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FintechSectionHeader(
+                        title = "Readiness & Alerts",
+                        subtitle = "Keep family records verified and nominees up to date"
+                    )
+                    if (s.memberCount == 0) {
+                        DashboardAlertRow(
+                            icon = Icons.Rounded.PersonAdd,
+                            accent = MaterialTheme.colorScheme.primary,
+                            title = "Create your first Family Member profile",
+                            subtitle = "Link accounts, policies & investments to each family member",
+                            onClick = onQuickAddMember
+                        )
+                    }
+                    if (s.missingNomineeCount > 0 || s.outdatedNomineeCount > 0) {
+                        DashboardAlertRow(
+                            icon = Icons.Rounded.PeopleOutline,
+                            accent = mc.danger,
+                            title = "${s.missingNomineeCount} missing nominee(s)" +
+                                if (s.outdatedNomineeCount > 0) " · ${s.outdatedNomineeCount} outdated" else "",
+                            subtitle = "Review Nominee Tracker to avoid claim delays",
+                            onClick = { onNavigateSection(VaultSection.NOMINEES) }
+                        )
+                    }
+                    if (s.recordsNeedingVerificationCount > 0) {
+                        DashboardAlertRow(
+                            icon = Icons.Rounded.FactCheck,
+                            accent = mc.warning,
+                            title = "${s.recordsNeedingVerificationCount} record(s) need verification",
+                            subtitle = "Confirm balances or policy details against official statements",
+                            onClick = { onNavigateSection(VaultSection.BANKS) }
+                        )
+                    }
+                    s.upcomingRenewals.take(3).forEach { alert ->
+                        DashboardAlertRow(
+                            icon = Icons.Rounded.EventAvailable,
+                            accent = if (alert.isUrgent) mc.danger else mc.warning,
+                            title = alert.title,
+                            subtitle = "${alert.subtitle} · ${alert.dateYmd}",
+                            onClick = {
+                                val target = when (alert.category) {
+                                    "RENEWAL" -> VaultSection.INSURANCE
+                                    "MATURITY" -> VaultSection.BANKS
+                                    "EXPIRY" -> VaultSection.DOCUMENTS
+                                    else -> VaultSection.DASHBOARD
+                                }
+                                onNavigateSection(target)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // 4. KEY RECORD COUNTS GRID
+        // ============================================================
+        FintechSectionHeader(
+            title = "Family Records Directory",
+            subtitle = "Tap any category to view or update encrypted records"
+        )
+        val tiles = listOf(
+            VaultModuleTile("Family Profiles", "${s.memberCount} members", Icons.Rounded.Groups, MaterialTheme.colorScheme.primary, VaultSection.MEMBERS),
+            VaultModuleTile("Banks & Deposits", "${s.bankAccountCount} accounts", Icons.Rounded.AccountBalance, mc.income, VaultSection.BANKS),
+            VaultModuleTile("Investments", "${s.investmentCount} (${s.retirementAccountCount} ret.)", Icons.Rounded.ShowChart, MaterialTheme.colorScheme.primary, VaultSection.INVESTMENTS),
+            VaultModuleTile("Insurance", "${s.insurancePolicyCount} policies", Icons.Rounded.HealthAndSafety, mc.income, VaultSection.INSURANCE),
+            VaultModuleTile("Property & Assets", "${s.physicalAssetCount} assets", Icons.Rounded.HomeWork, mc.warning, VaultSection.ASSETS),
+            VaultModuleTile("Liabilities", "${s.liabilityCount} active", Icons.Rounded.CreditScore, mc.danger, VaultSection.LIABILITIES),
+            VaultModuleTile("Document Vault", "${s.documentCount} files", Icons.Rounded.FolderSpecial, MaterialTheme.colorScheme.primary, VaultSection.DOCUMENTS),
+            VaultModuleTile("Nominee Audit", "${s.missingNomineeCount} missing", Icons.Rounded.FactCheck, if (s.missingNomineeCount > 0) mc.danger else mc.income, VaultSection.NOMINEES),
+            VaultModuleTile("Emergency Contacts", "${s.contactCount} contacts", Icons.Rounded.ContactPhone, mc.income, VaultSection.CONTACTS),
+            VaultModuleTile("Emergency Guide", "${state.instructions.size} items", Icons.Rounded.Checklist, mc.warning, VaultSection.INSTRUCTIONS),
+            VaultModuleTile("Access & Audit", "${state.trustedContacts.count { !it.isRevoked }} trusted", Icons.Rounded.Shield, MaterialTheme.colorScheme.primary, VaultSection.SECURITY)
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            tiles.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { tile ->
+                        FintechCard(
+                            contentPadding = 14.dp,
+                            cornerRadius = 18.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onNavigateSection(tile.section) }
+                                .testTag("vault_tile_${tile.section.name.lowercase()}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tile.accent.copy(alpha = 0.14f)
+                                ) {
+                                    Icon(
+                                        tile.icon,
+                                        contentDescription = null,
+                                        tint = tile.accent,
+                                        modifier = Modifier.padding(8.dp).size(19.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tile.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        tile.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Security & Privacy Pledge Card
+        VaultLegalNoticeCard(
+            title = "Local-First Encrypted Family Vault",
+            body = "All Family Legacy Vault records and documents remain strictly on this device, protected by Android Keystore AES-256-GCM encryption and your separate Vault Passcode. Never store ATM PINs, UPI PINs, OTPs, CVVs, or banking passwords.",
+            icon = Icons.Rounded.EnhancedEncryption
+        )
+    }
+}
+
+private data class VaultModuleTile(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val accent: Color,
+    val section: VaultSection
+)
+
+@Composable
+private fun HeroMetricPill(
+    label: String,
+    value: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val mc = LocalMoneyColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = mc.surfacePill,
+        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.5f)),
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = mc.mutedText, maxLines = 1)
+            Text(
+                value,
+                style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardAlertRow(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = mc.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(18.dp))
+        }
+    }
+}
