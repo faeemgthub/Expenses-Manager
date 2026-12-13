@@ -208,4 +208,23 @@ interface ExpenseDao {
 
     @Query("DELETE FROM category_rules")
     suspend fun clearRules()
+
+    // Insurances
+    @Query("SELECT * FROM insurances ORDER BY id ASC")
+    fun observeInsurances(): Flow<List<InsuranceEntity>>
+
+    @Query("SELECT * FROM insurances ORDER BY id ASC")
+    suspend fun getAllInsurances(): List<InsuranceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInsurance(insurance: InsuranceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInsurances(insurances: List<InsuranceEntity>)
+
+    @Query("DELETE FROM insurances WHERE id = :id")
+    suspend fun deleteInsurance(id: Long)
+
+    @Query("DELETE FROM insurances")
+    suspend fun clearInsurances()
 }

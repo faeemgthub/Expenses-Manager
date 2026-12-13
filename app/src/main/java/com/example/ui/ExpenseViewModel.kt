@@ -138,6 +138,7 @@ data class ExpenseUiState(
     val goals: List<SavingsGoalEntity> = emptyList(),
     val recurring: List<RecurringEntity> = emptyList(),
     val rules: List<CategoryRuleEntity> = emptyList(),
+    val insurances: List<InsuranceEntity> = emptyList(),
     val prefs: AppPreferences = AppPreferences(),
     val isLocked: Boolean = false,
     val pinError: String = "",
@@ -571,7 +572,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val ious: List<IouEntity>,
         val goals: List<SavingsGoalEntity>,
         val recurring: List<RecurringEntity>,
-        val rules: List<CategoryRuleEntity>
+        val rules: List<CategoryRuleEntity>,
+        val insurances: List<InsuranceEntity>
     )
 
     private val dbBundleFlow: Flow<DbBundle> = combine(
@@ -580,8 +582,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         },
         combine(repo.transfers, repo.ious, repo.goals, repo.recurring, repo.rules) { tr, iou, gl, rec, rl ->
             arrayOf(tr, iou, gl, rec, rl)
-        }
-    ) { first, second ->
+        },
+        repo.insurances
+    ) { first, second, ins ->
         @Suppress("UNCHECKED_CAST")
         DbBundle(
             transactions = first[0] as List<TransactionEntity>,
@@ -593,7 +596,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             ious = second[1] as List<IouEntity>,
             goals = second[2] as List<SavingsGoalEntity>,
             recurring = second[3] as List<RecurringEntity>,
-            rules = second[4] as List<CategoryRuleEntity>
+            rules = second[4] as List<CategoryRuleEntity>,
+            insurances = ins
         )
     }
 
@@ -678,6 +682,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             goals = db.goals,
             recurring = db.recurring,
             rules = db.rules,
+            insurances = db.insurances,
             prefs = prefs,
             isLocked = local.locked,
             pinError = local.pinErr,
@@ -1032,6 +1037,28 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.payLoanEmi(loan, emiAmount, extraPrepayment, date)
             showToast("EMI recorded")
+        }
+    }
+
+    // Insurances
+    fun saveInsurance(insurance: InsuranceEntity) {
+        viewModelScope.launch {
+            repo.saveInsurance(insurance)
+            showToast("Insurance saved")
+        }
+    }
+
+    fun deleteInsurance(id: Long) {
+        viewModelScope.launch {
+            repo.deleteInsurance(id)
+            showToast("Insurance removed")
+        }
+    }
+
+    fun payInsurancePremium(insurance: InsuranceEntity, amount: Double, dateYmd: String, paymentMode: String) {
+        viewModelScope.launch {
+            repo.payInsurancePremium(insurance, amount, dateYmd, paymentMode)
+            showToast("Premium recorded for ${insurance.name}")
         }
     }
 

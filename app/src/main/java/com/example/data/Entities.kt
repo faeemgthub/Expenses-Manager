@@ -98,3 +98,19 @@ data class CategoryRuleEntity(
     @PrimaryKey val keyword: String,
     val categoryName: String
 )
+
+@Entity(tableName = "insurances")
+data class InsuranceEntity(
+    @PrimaryKey val id: Long,
+    val name: String,
+    val type: String = "Health",          // Health, Term, Home Loan, Vehicle, Life, Travel, Other
+    val insurer: String = "",
+    val policyNumber: String = "",
+    val coverageAmount: Double = 0.0,     // Sum assured / Coverage
+    val premiumAmount: Double = 0.0,      // Premium per billing cycle
+    val frequency: String = "Yearly",     // Yearly, Half-Yearly, Quarterly, Monthly, One-Time
+    val nextDueDate: String = "",         // YYYY-MM-DD
+    val totalPaid: Double = 0.0,
+    val linkedLoanName: String = "",
+    val notes: String = ""
+)

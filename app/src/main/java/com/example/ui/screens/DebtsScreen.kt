@@ -25,19 +25,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
+import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
+import com.example.domain.InsuranceUtils
 import com.example.domain.MoneyUtils
 import com.example.domain.MoneyUtils.LoanBreakdown
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.sheets.DebtBottomSheetHost
+import com.example.ui.sheets.insuranceTypeAccent
+import com.example.ui.sheets.insuranceTypeIcon
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
@@ -60,6 +65,9 @@ sealed class DebtSheetState {
     data class CardDetail(val cardId: Long) : DebtSheetState()
     data object AddIou : DebtSheetState()
     data class SettleIou(val iou: IouEntity) : DebtSheetState()
+    data class EditInsurance(val insurance: InsuranceEntity?, val presetType: String? = null) : DebtSheetState()
+    data class PayInsurance(val insurance: InsuranceEntity) : DebtSheetState()
+    data class InsuranceDetail(val insuranceId: Long) : DebtSheetState()
 }
 
 private val CARD_ACCENTS = listOf(
@@ -92,6 +100,9 @@ fun DebtsScreen(
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
     onDeleteIou: (IouEntity) -> Unit,
+    onSaveInsurance: (InsuranceEntity) -> Unit = {},
+    onDeleteInsurance: (Long) -> Unit = {},
+    onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit = { _, _, _, _ -> },
     onAdjustBalances: () -> Unit,
     focusedAccountGroup: String? = null,
     onClearAccountGroupFocus: () -> Unit = {},
@@ -500,6 +511,133 @@ fun DebtsScreen(
         }
 
         // ============================================================
+        // SECTION 4B: INSURANCES (Health, Term, Home Loan, Vehicle, Life)
+        // ============================================================
+        item(key = "insurances_header") {
+            val insSummary = remember(uiState.insurances) {
+                InsuranceUtils.summarizePortfolio(uiState.insurances)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FintechSectionHeader(
+                    title = "Insurances",
+                    subtitle = if (uiState.insurances.isEmpty()) {
+                        "Health, Term & Home Loan cover"
+                    } else {
+                        "${insSummary.policyCount} ${if (insSummary.policyCount == 1) "policy" else "policies"} · Cover ${MoneyUtils.displayMoney(insSummary.totalCoverage, uiState.currency, uiState.hideBalances, compact = true)}"
+                    },
+                    actionLabel = "+ Add",
+                    onAction = { onOpenSheet(DebtSheetState.EditInsurance(null)) }
+                )
+
+                if (uiState.insurances.isNotEmpty()) {
+                    FintechCard(contentPadding = 16.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LiabilityStatCol(
+                                label = "Total Cover",
+                                amount = MoneyUtils.displayMoney(
+                                    insSummary.totalCoverage,
+                                    uiState.currency,
+                                    uiState.hideBalances,
+                                    compact = abs(insSummary.totalCoverage) >= 100000
+                                ),
+                                color = mc.income,
+                                modifier = Modifier.weight(1f)
+                            )
+                            LiabilityStatCol(
+                                label = "Annual Prem.",
+                                amount = MoneyUtils.displayMoney(
+                                    insSummary.annualPremium,
+                                    uiState.currency,
+                                    uiState.hideBalances,
+                                    compact = abs(insSummary.annualPremium) >= 100000
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            LiabilityStatCol(
+                                label = "Monthly Eq.",
+                                amount = MoneyUtils.displayMoney(
+                                    insSummary.monthlyEquivalent,
+                                    uiState.currency,
+                                    uiState.hideBalances,
+                                    compact = abs(insSummary.monthlyEquivalent) >= 100000
+                                ),
+                                color = if (insSummary.dueSoonCount > 0) mc.warning else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.insurances.isEmpty()) {
+            item(key = "no_insurances") {
+                FintechCard(contentPadding = 16.dp) {
+                    EmptyStateBox(
+                        icon = Icons.Rounded.VerifiedUser,
+                        title = "No insurances tracked",
+                        subtitle = "Track Health, Term, Home Loan, and Vehicle policies, coverage, and renewal dates."
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("Health", "Term", "Home Loan").forEach { preset ->
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenSheet(DebtSheetState.EditInsurance(null, presetType = preset)) }
+                                    .testTag("quick_add_ins_${preset.lowercase(Locale.US).replace(" ", "_")}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = mc.surfacePill,
+                                border = BorderStroke(1.dp, mc.dividerLine)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "+ $preset",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            items(uiState.insurances, key = { "insurance_${it.id}" }) { ins ->
+                FintechInsuranceCard(
+                    insurance = ins,
+                    currency = uiState.currency,
+                    hideBalances = uiState.hideBalances,
+                    isDeleteArmed = armedDeleteId == -ins.id,
+                    onPayPremium = { onOpenSheet(DebtSheetState.PayInsurance(ins)) },
+                    onDetails = { onOpenSheet(DebtSheetState.InsuranceDetail(ins.id)) },
+                    onEdit = { onOpenSheet(DebtSheetState.EditInsurance(ins)) },
+                    onDeleteClick = {
+                        val armedKey = -ins.id
+                        if (armedDeleteId == armedKey) {
+                            armedDeleteId = null
+                            onDeleteInsurance(ins.id)
+                        } else {
+                            armedDeleteId = armedKey
+                        }
+                    }
+                )
+            }
+        }
+
+        // ============================================================
         // SECTION 5: CREDIT CARDS (COMPACT EXPANDABLE CARDS)
         // ============================================================
         item(key = "cards_header") {
@@ -698,6 +836,8 @@ fun DebtsScreen(
                 },
                 onAddIou = { who, amt, lent, note, dt, acc -> onAddIou(who, amt, lent, note, dt, acc); onDismissSheet() },
                 onSettleIou = { iou, acc -> onSettleIou(iou, acc); onDismissSheet() },
+                onSaveInsurance = { onSaveInsurance(it); onDismissSheet() },
+                onPayInsurancePremium = { ins, amt, dt, pm -> onPayInsurancePremium(ins, amt, dt, pm); onDismissSheet() },
                 onDismiss = onDismissSheet
             )
         }
@@ -814,34 +954,66 @@ private fun FintechLoanCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "REMAINING PRINCIPAL",
                     style = MoneyTextStyles.sectionOverline.copy(fontSize = 10.sp),
-                    color = mc.mutedText
+                    color = mc.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = MoneyUtils.displayMoney(loan.outstanding, currency, hideBalances),
                     style = MoneyTextStyles.kpiAmount.copy(fontSize = 24.sp),
-                    color = if (isPaidOff) mc.income else MaterialTheme.colorScheme.onSurface
+                    color = if (isPaidOff) mc.income else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = "EMI ${MoneyUtils.displayMoney(loan.emi, currency, hideBalances)}/mo",
                     style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.End,
+                    maxLines = 1
                 )
-                Text(
-                    text = if (isPaidOff) "Completed" else "${breakdown?.tenureLabel ?: "Active"} · ${due.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (!isPaidOff && due.daysUntil <= 3) mc.warning else mc.mutedText
-                )
+                if (isPaidOff) {
+                    Text(
+                        text = "Completed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.income,
+                        textAlign = TextAlign.End,
+                        maxLines = 1
+                    )
+                } else {
+                    val tenure = breakdown?.tenureLabel
+                    if (!tenure.isNullOrBlank()) {
+                        Text(
+                            text = "$tenure left",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            textAlign = TextAlign.End,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = due.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (due.daysUntil <= 3) mc.warning else mc.mutedText,
+                        textAlign = TextAlign.End,
+                        maxLines = 1
+                    )
+                }
             }
         }
 

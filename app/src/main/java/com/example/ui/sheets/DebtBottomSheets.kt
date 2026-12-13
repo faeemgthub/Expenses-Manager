@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
+import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
@@ -49,6 +50,8 @@ fun DebtBottomSheetHost(
     onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
+    onSaveInsurance: (InsuranceEntity) -> Unit,
+    onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -62,7 +65,7 @@ fun DebtBottomSheetHost(
     ) {
         when (sheet) {
             is DebtSheetState.ChooseType -> {
-                Text("Add Account, Card or Loan", style = MaterialTheme.typography.headlineSmall)
+                Text("Add Account, Card, Loan or Insurance", style = MaterialTheme.typography.headlineSmall)
                 PrimaryActionButton(
                     text = "Add a credit card",
                     onClick = { onSelectType(DebtSheetState.EditCard(null)) },
@@ -86,8 +89,48 @@ fun DebtBottomSheetHost(
                 ) {
                     Text("Add a loan", fontWeight = FontWeight.SemiBold)
                 }
+                OutlinedButton(
+                    onClick = { onSelectType(DebtSheetState.EditInsurance(null)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("choose_add_insurance")
+                ) {
+                    Text("Add an insurance policy", fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
+                }
+            }
+            is DebtSheetState.EditInsurance -> {
+                AddEditInsuranceSheetContent(
+                    existing = sheet.insurance,
+                    presetType = sheet.presetType,
+                    uiState = uiState,
+                    onSave = onSaveInsurance,
+                    onDismiss = onDismiss
+                )
+            }
+            is DebtSheetState.PayInsurance -> {
+                PayInsurancePremiumSheetContent(
+                    insurance = sheet.insurance,
+                    uiState = uiState,
+                    onPayPremium = onPayInsurancePremium,
+                    onDismiss = onDismiss
+                )
+            }
+            is DebtSheetState.InsuranceDetail -> {
+                val ins = uiState.insurances.firstOrNull { it.id == sheet.insuranceId }
+                if (ins == null) {
+                    Text("Insurance policy not found", color = mc.mutedText)
+                } else {
+                    InsuranceDetailSheetContent(
+                        insurance = ins,
+                        uiState = uiState,
+                        onPayPremium = { onSelectType(DebtSheetState.PayInsurance(ins)) },
+                        onEditInsurance = { onSelectType(DebtSheetState.EditInsurance(ins)) },
+                        onClose = onDismiss
+                    )
                 }
             }
             is DebtSheetState.EditAccount -> {

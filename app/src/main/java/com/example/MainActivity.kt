@@ -919,6 +919,9 @@ private fun ExpenseManagerApp(
                                         onAddIou = viewModel::addIou,
                                         onSettleIou = viewModel::settleIou,
                                         onDeleteIou = viewModel::deleteIou,
+                                        onSaveInsurance = viewModel::saveInsurance,
+                                        onDeleteInsurance = viewModel::deleteInsurance,
+                                        onPayInsurancePremium = viewModel::payInsurancePremium,
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         focusedAccountGroup = focusedAccountGroup,
                                         onClearAccountGroupFocus = { focusedAccountGroup = null }

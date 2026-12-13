@@ -24,6 +24,7 @@ class ExpenseRepository(
     val goals: Flow<List<SavingsGoalEntity>> = dao.observeGoals()
     val recurring: Flow<List<RecurringEntity>> = dao.observeRecurring()
     val rules: Flow<List<CategoryRuleEntity>> = dao.observeRules()
+    val insurances: Flow<List<InsuranceEntity>> = dao.observeInsurances()
     val preferences: Flow<AppPreferences> = prefs.preferencesFlow
 
     suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
@@ -196,6 +197,45 @@ class ExpenseRepository(
 
     suspend fun deleteLoan(id: Long) = withContext(Dispatchers.IO) {
         dao.deleteLoan(id)
+    }
+
+    suspend fun saveInsurance(insurance: InsuranceEntity) = withContext(Dispatchers.IO) {
+        dao.upsertInsurance(insurance)
+    }
+
+    suspend fun deleteInsurance(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteInsurance(id)
+    }
+
+    suspend fun payInsurancePremium(
+        insurance: InsuranceEntity,
+        amount: Double,
+        dateYmd: String,
+        paymentMode: String
+    ) = withContext(Dispatchers.IO) {
+        val nextDue = com.example.domain.InsuranceUtils.advanceDueDate(
+            currentYmd = insurance.nextDueDate,
+            frequency = insurance.frequency,
+            fallbackTodayYmd = dateYmd
+        )
+        val updated = insurance.copy(
+            totalPaid = MoneyUtils.addMoney(insurance.totalPaid, amount),
+            nextDueDate = nextDue
+        )
+        dao.upsertInsurance(updated)
+        val typeTag = insurance.type.lowercase(java.util.Locale.US).replace(" ", "-")
+        val tx = TransactionEntity(
+            id = System.currentTimeMillis(),
+            amount = amount,
+            category = "Bills",
+            isIncome = false,
+            note = "Insurance – ${insurance.name}",
+            tags = "insurance,$typeTag,ins:${insurance.id}",
+            date = dateYmd,
+            paymentMode = paymentMode
+        )
+        dao.upsertTransaction(tx)
+        applyTxBalanceEffect(tx, 1)
     }
 
     suspend fun payLoanEmi(loan: LoanEntity, emiAmount: Double, extraPrepayment: Double, date: String) = withContext(Dispatchers.IO) {
@@ -616,6 +656,19 @@ class ExpenseRepository(
         dao.getAllRules().forEach { r -> rulesObj.put(r.keyword, r.categoryName) }
         root.put("rules", rulesObj)
 
+        val insArr = JSONArray()
+        dao.getAllInsurances().forEach { ins ->
+            insArr.put(JSONObject().apply {
+                put("id", ins.id); put("name", ins.name); put("type", ins.type)
+                put("insurer", ins.insurer); put("policyNo", ins.policyNumber)
+                put("cover", ins.coverageAmount); put("prem", ins.premiumAmount)
+                put("freq", ins.frequency); put("due", ins.nextDueDate)
+                put("paid", ins.totalPaid); put("loan", ins.linkedLoanName)
+                put("notes", ins.notes)
+            })
+        }
+        root.put("insurances", insArr)
+
         root.toString()
     }
 
@@ -802,6 +855,28 @@ class ExpenseRepository(
             rulesList.add(CategoryRuleEntity(k, rulesObj.optString(k, "Other")))
         }
 
+        val insurancesList = mutableListOf<InsuranceEntity>()
+        val insArr = root.optJSONArray("insurances") ?: JSONArray()
+        for (i in 0 until insArr.length()) {
+            val o = insArr.optJSONObject(i) ?: continue
+            insurancesList.add(
+                InsuranceEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    name = o.optString("name", "Insurance"),
+                    type = o.optString("type", "Health"),
+                    insurer = o.optString("insurer", ""),
+                    policyNumber = o.optString("policyNo", ""),
+                    coverageAmount = o.optDouble("cover", 0.0),
+                    premiumAmount = o.optDouble("prem", 0.0),
+                    frequency = o.optString("freq", "Yearly"),
+                    nextDueDate = o.optString("due", ""),
+                    totalPaid = o.optDouble("paid", 0.0),
+                    linkedLoanName = o.optString("loan", ""),
+                    notes = o.optString("notes", "")
+                )
+            )
+        }
+
         dao.clearTransactions()
         dao.clearCategories()
         dao.clearAccounts()
@@ -812,6 +887,7 @@ class ExpenseRepository(
         dao.clearGoals()
         dao.clearRecurring()
         dao.clearRules()
+        dao.clearInsurances()
 
         dao.upsertCategories(cats)
         dao.upsertAccounts(accounts)
@@ -823,6 +899,7 @@ class ExpenseRepository(
         dao.upsertGoals(goals)
         dao.upsertRecurrings(recs)
         dao.upsertRules(rulesList)
+        dao.upsertInsurances(insurancesList)
 
         prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)
     }
