@@ -103,7 +103,10 @@ class MoneyOverviewWidgetTest {
         assertEquals("₹••••", formatWidgetHeroMoney(12483.5, "₹", hideBalances = true))
         assertEquals("₹••••", formatWidgetTileMoney(10483.0, "₹", hideBalances = true))
         assertEquals("₹12,483.50", formatWidgetHeroMoney(12483.5, "₹", hideBalances = false))
+        assertEquals("₹34,70,188.00", formatWidgetHeroMoney(3_470_188.0, "₹", hideBalances = false))
+        assertEquals("₹1.25Cr", formatWidgetHeroMoney(12_500_000.0, "₹", hideBalances = false))
         assertEquals("₹10.48K", formatWidgetTileMoney(10483.0, "₹", hideBalances = false, compactThreshold = 10_000.0))
+        assertEquals("₹27.8L", formatWidgetTileMoney(2_780_000.0, "₹", hideBalances = false, compactThreshold = 10_000.0))
         assertEquals("₹322", formatWidgetTileMoney(322.0, "₹", hideBalances = false, compactThreshold = 10_000.0))
     }
 

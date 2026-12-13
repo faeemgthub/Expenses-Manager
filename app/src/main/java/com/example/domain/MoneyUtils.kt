@@ -64,30 +64,80 @@ object MoneyUtils {
         return bdA.subtract(bdB).setScale(2, RoundingMode.HALF_UP).toDouble()
     }
 
+    private fun formatIndianInteger(value: Long): String {
+        val digits = abs(value).toString()
+        if (digits.length <= 3) return digits
+        val lastThree = digits.takeLast(3)
+        val rest = digits.dropLast(3)
+        val sb = StringBuilder()
+        val firstLen = if (rest.length % 2 == 0) 2 else 1
+        var i = 0
+        while (i < rest.length) {
+            if (i > 0) sb.append(',')
+            val step = if (i == 0) firstLen else 2
+            sb.append(rest.substring(i, i + step))
+            i += step
+        }
+        sb.append(',').append(lastThree)
+        return sb.toString()
+    }
+
+    private fun formatGroupedInteger(value: Long, currency: String): String {
+        if (currency == "₹") return formatIndianInteger(value)
+        val df = DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.US))
+        return df.format(abs(value))
+    }
+
     fun formatMoney(amount: Double, currency: String): String {
-        val df = DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.getDefault()))
-        return if (amount < 0) "-$currency${df.format(abs(amount))}"
-        else "$currency${df.format(amount)}"
+        val safe = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount
+        val bd = BigDecimal.valueOf(abs(safe)).setScale(2, RoundingMode.HALF_UP)
+        val sign = if (safe < 0.0 && bd.signum() > 0) "-" else ""
+        val plain = bd.toPlainString()
+        val dotIdx = plain.indexOf('.')
+        val intPart = (if (dotIdx >= 0) plain.substring(0, dotIdx) else plain).toLongOrNull() ?: 0L
+        val fracPart = if (dotIdx >= 0) plain.substring(dotIdx + 1).trimEnd('0') else ""
+        val intStr = formatGroupedInteger(intPart, currency)
+        return if (fracPart.isEmpty()) "$sign$currency$intStr" else "$sign$currency$intStr.$fracPart"
     }
 
     fun formatBigParts(amount: Double, currency: String): Triple<String, String, String> {
-        val sign = if (amount < 0) "-" else ""
-        val formatted = String.format(Locale.US, "%.2f", abs(amount))
-        val parts = formatted.split(".")
+        val safe = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount
+        val bd = BigDecimal.valueOf(abs(safe)).setScale(2, RoundingMode.HALF_UP)
+        val sign = if (safe < 0.0 && bd.signum() > 0) "-" else ""
+        val plain = bd.toPlainString()
+        val parts = plain.split(".")
         val intPart = parts[0].toLongOrNull() ?: 0L
-        val df = DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.getDefault()))
-        return Triple("$sign$currency", df.format(intPart), ".${parts[1]}")
+        val fracPart = parts.getOrElse(1) { "00" }.padEnd(2, '0').take(2)
+        return Triple("$sign$currency", formatGroupedInteger(intPart, currency), ".$fracPart")
     }
 
+    /**
+     * Formats large amounts using Indian numbering units instead of million/billion:
+     * Crore (Cr) >= 1,00,00,000 · Lakh (L) >= 1,00,000 · Thousand (K) >= 1,000 · exact below 1,000.
+     */
     fun formatCompactMoney(amount: Double, currency: String): String {
-        val sign = if (amount < 0) "-" else ""
-        val v = abs(amount)
-        return when {
-            v >= 1_000_000.0 -> String.format(Locale.US, "%s%s%.2fM", sign, currency, v / 1_000_000.0)
-            v >= 100_000.0 -> String.format(Locale.US, "%s%s%.0fK", sign, currency, v / 1_000.0)
-            v >= 1_000.0 -> String.format(Locale.US, "%s%s%.2fK", sign, currency, v / 1_000.0)
-            else -> formatMoney(amount, currency)
+        val safe = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount
+        val v = abs(safe)
+        if (v < 1_000.0) return formatMoney(safe, currency)
+        val sign = if (safe < 0.0) "-" else ""
+
+        val lakhsRounded = BigDecimal.valueOf(v / 100_000.0).setScale(2, RoundingMode.HALF_UP)
+        if (v >= 10_000_000.0 || lakhsRounded >= BigDecimal("100")) {
+            val crores = BigDecimal.valueOf(v / 10_000_000.0)
+                .setScale(2, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
+                .toPlainString()
+            return "$sign$currency${crores}Cr"
         }
+
+        val thousandsRounded = BigDecimal.valueOf(v / 1_000.0).setScale(2, RoundingMode.HALF_UP)
+        if (v >= 100_000.0 || thousandsRounded >= BigDecimal("100")) {
+            val lakhs = lakhsRounded.stripTrailingZeros().toPlainString()
+            return "$sign$currency${lakhs}L"
+        }
+
+        val thousands = thousandsRounded.stripTrailingZeros().toPlainString()
+        return "$sign$currency${thousands}K"
     }
 
     fun displayMoney(amount: Double, currency: String, hideBalances: Boolean, compact: Boolean = false): String {

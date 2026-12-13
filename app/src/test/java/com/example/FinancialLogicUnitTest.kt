@@ -196,4 +196,54 @@ class FinancialLogicUnitTest {
         assertEquals(4500.0, snap.cardOutstanding, 0.001)
         assertEquals(5500.0, snap.upcomingDues, 0.001)
     }
+
+    @Test
+    fun `indian numbering compact format uses thousand lakh and crore instead of million or billion`() {
+        // Hundreds & below stay exact
+        assertEquals("₹0", MoneyUtils.formatCompactMoney(0.0, "₹"))
+        assertEquals("₹322", MoneyUtils.formatCompactMoney(322.0, "₹"))
+        assertEquals("₹999.5", MoneyUtils.formatCompactMoney(999.5, "₹"))
+
+        // Thousands (K)
+        assertEquals("₹1K", MoneyUtils.formatCompactMoney(1_000.0, "₹"))
+        assertEquals("₹1.5K", MoneyUtils.formatCompactMoney(1_500.0, "₹"))
+        assertEquals("₹10.48K", MoneyUtils.formatCompactMoney(10_483.0, "₹"))
+        assertEquals("₹99.5K", MoneyUtils.formatCompactMoney(99_500.0, "₹"))
+        assertEquals("₹1L", MoneyUtils.formatCompactMoney(99_999.0, "₹"))
+
+        // Lakhs (L) — replaces M for values from 1 lakh up to 99.99 lakh
+        assertEquals("₹1L", MoneyUtils.formatCompactMoney(100_000.0, "₹"))
+        assertEquals("₹1.5L", MoneyUtils.formatCompactMoney(150_000.0, "₹"))
+        assertEquals("₹27.8L", MoneyUtils.formatCompactMoney(2_780_000.0, "₹"))
+        assertEquals("₹34.7L", MoneyUtils.formatCompactMoney(3_470_188.0, "₹"))
+        assertEquals("₹1Cr", MoneyUtils.formatCompactMoney(9_999_999.0, "₹"))
+
+        // Crores (Cr) — replaces 10M+ and billions
+        assertEquals("₹1Cr", MoneyUtils.formatCompactMoney(10_000_000.0, "₹"))
+        assertEquals("₹2.45Cr", MoneyUtils.formatCompactMoney(24_500_000.0, "₹"))
+        assertEquals("₹100Cr", MoneyUtils.formatCompactMoney(1_000_000_000.0, "₹"))
+
+        // Negative values
+        assertEquals("-₹2.5L", MoneyUtils.formatCompactMoney(-250_000.0, "₹"))
+        assertEquals("-₹1.25Cr", MoneyUtils.formatCompactMoney(-12_500_000.0, "₹"))
+    }
+
+    @Test
+    fun `indian digit grouping formats rupees in lakh and crore comma groups`() {
+        assertEquals("₹0", MoneyUtils.formatMoney(0.0, "₹"))
+        assertEquals("₹0", MoneyUtils.formatMoney(-0.0001, "₹"))
+        assertEquals("₹12,483.5", MoneyUtils.formatMoney(12_483.50, "₹"))
+        assertEquals("₹1,00,000", MoneyUtils.formatMoney(100_000.0, "₹"))
+        assertEquals("₹34,70,188", MoneyUtils.formatMoney(3_470_188.0, "₹"))
+        assertEquals("₹1,25,00,000.5", MoneyUtils.formatMoney(12_500_000.5, "₹"))
+        assertEquals("-₹2,50,000.75", MoneyUtils.formatMoney(-250_000.75, "₹"))
+
+        val (prefix, whole, frac) = MoneyUtils.formatBigParts(3_470_188.0, "₹")
+        assertEquals("₹", prefix)
+        assertEquals("34,70,188", whole)
+        assertEquals(".00", frac)
+
+        // Non-INR currencies keep standard 3-digit grouping
+        assertEquals("$3,470,188", MoneyUtils.formatMoney(3_470_188.0, "$"))
+    }
 }
