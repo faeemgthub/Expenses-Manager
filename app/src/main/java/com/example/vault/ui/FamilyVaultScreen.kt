@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.MoneyUtils
+import com.example.ui.components.AdaptiveMoneyText
 import com.example.ui.components.FintechCard
 import com.example.ui.components.FintechSectionHeader
 import com.example.ui.theme.LocalMoneyColors
@@ -62,6 +64,7 @@ private sealed interface VaultEditorState {
 fun FamilyVaultScreen(
     vaultViewModel: VaultViewModel,
     listState: LazyListState,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by vaultViewModel.uiState.collectAsStateWithLifecycle()
@@ -81,6 +84,7 @@ fun FamilyVaultScreen(
             onSetupPasscode = vaultViewModel::setupVaultPasscode,
             onUnlockPasscode = vaultViewModel::unlockWithPasscode,
             onUnlockBiometricSuccess = vaultViewModel::unlockWithBiometricSuccess,
+            onBack = onBack,
             modifier = modifier
         )
         return
@@ -164,10 +168,11 @@ fun FamilyVaultScreen(
         state.selectedMemberId ?: state.members.firstOrNull()?.id ?: 0L
     }
 
+    val vaultBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = vaultBottomClearance),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // ============================================================
@@ -185,6 +190,20 @@ fun FamilyVaultScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (onBack != null) {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("vault_back_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back to More",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
                             Icon(
                                 Icons.Rounded.VerifiedUser,
                                 contentDescription = null,
@@ -922,8 +941,11 @@ private fun VaultExecutiveDashboard(
             sec.contains("health") || sec.contains("medic") || sec.contains("critical")
         }.sumOf { it.sumAssured }
     }
-    val hasAssetRecords = s.bankAccountCount > 0 || s.investmentCount > 0 || state.assets.isNotEmpty() || s.totalFinancialAssets > 0.0
-    val netEstate = s.totalFinancialAssets - s.totalLiabilities
+    val isFamilyWide = state.selectedMemberId == null
+    val displayAssets = if (isFamilyWide) state.unifiedNetWorth.totalAssets else s.totalFinancialAssets
+    val displayLiabilities = if (isFamilyWide) state.unifiedNetWorth.totalLiabilities else s.totalLiabilities
+    val hasAssetRecords = s.bankAccountCount > 0 || s.investmentCount > 0 || state.assets.isNotEmpty() || displayAssets > 0.0
+    val netEstate = if (isFamilyWide) state.unifiedNetWorth.netWorth else MoneyUtils.subMoney(s.totalFinancialAssets, s.totalLiabilities)
     val verifiedFraction = if (s.totalFinancialAssets > 0.0) {
         (s.verifiedAssetsTotal / s.totalFinancialAssets).toFloat().coerceIn(0f, 1f)
     } else 0f
@@ -968,17 +990,32 @@ private fun VaultExecutiveDashboard(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (hasAssetRecords) amt(s.totalFinancialAssets) else "Not recorded",
-                            style = MoneyTextStyles.kpiAmount.copy(
-                                fontFamily = OutfitDisplay,
-                                fontSize = if (hasAssetRecords) 30.sp else 24.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = if (hasAssetRecords) MaterialTheme.colorScheme.onSurface else mc.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (hasAssetRecords) {
+                            AdaptiveMoneyText(
+                                amount = displayAssets,
+                                currency = state.currency,
+                                hideBalances = masked,
+                                style = MoneyTextStyles.kpiAmount.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontSize = 30.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                forceCompact = true,
+                                labelForDialog = "Total Recorded Assets"
+                            )
+                        } else {
+                            Text(
+                                text = "Not recorded",
+                                style = MoneyTextStyles.kpiAmount.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = mc.mutedText,
+                                maxLines = 1
+                            )
+                        }
                         Text(
                             text = if (hasAssetRecords) "Total Recorded Financial & Physical Assets" else "Add bank accounts, investments, or assets to track estate",
                             style = MaterialTheme.typography.labelSmall,
@@ -987,19 +1024,31 @@ private fun VaultExecutiveDashboard(
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (!hasAssetRecords && s.totalLiabilities == 0.0) mc.surfacePill
+                        color = if (!hasAssetRecords && displayLiabilities == 0.0) mc.surfacePill
                         else if (netEstate >= 0.0) mc.income.copy(alpha = 0.14f) else mc.danger.copy(alpha = 0.14f)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             horizontalAlignment = Alignment.End
                         ) {
-                            Text("NET ESTATE", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = mc.mutedText)
-                            Text(
-                                text = if (!hasAssetRecords && s.totalLiabilities == 0.0) "Not recorded" else amt(netEstate),
-                                style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                                color = if (!hasAssetRecords && s.totalLiabilities == 0.0) mc.mutedText else if (netEstate >= 0.0) mc.income else mc.danger
-                            )
+                            Text("NET WORTH", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = mc.mutedText)
+                            if (!hasAssetRecords && displayLiabilities == 0.0) {
+                                Text(
+                                    text = "Not recorded",
+                                    style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    color = mc.mutedText
+                                )
+                            } else {
+                                AdaptiveMoneyText(
+                                    amount = netEstate,
+                                    currency = state.currency,
+                                    hideBalances = masked,
+                                    style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    color = if (netEstate >= 0.0) mc.income else mc.danger,
+                                    forceCompact = true,
+                                    labelForDialog = "Family Net Worth"
+                                )
+                            }
                         }
                     }
                 }

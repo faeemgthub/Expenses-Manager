@@ -612,6 +612,52 @@ private fun ExpenseIncomeForm(
         onDateSelected = { date = it }
     )
 
+    var txKindOverride by remember(editing) { mutableStateOf(editing?.txKind ?: "") }
+    var pendingDuplicateTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var duplicateMatches by remember { mutableStateOf<List<TransactionEntity>>(emptyList()) }
+
+    // Direct entry type selector (allows recategorising existing entries like PPF to Savings & Investments without deleting)
+    if (!isIncome) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Entry Type",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = mc.mutedText,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val kindOptions = listOf(
+                    "" to "Auto",
+                    TransactionKind.CONSUMPTION_EXPENSE.name to "Expense",
+                    TransactionKind.INVESTMENT_CONTRIBUTION.name to "Savings & Inv.",
+                    TransactionKind.LOAN_EMI_REPAYMENT.name to "Loan EMI",
+                    TransactionKind.INSURANCE_PREMIUM.name to "Insurance"
+                )
+                kindOptions.forEach { (code, lbl) ->
+                    FilterChip(
+                        selected = txKindOverride == code,
+                        onClick = {
+                            txKindOverride = code
+                            if (code == TransactionKind.INVESTMENT_CONTRIBUTION.name &&
+                                uiState.categories.any { it.name == MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS }
+                            ) {
+                                selectedCategory = MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS
+                            }
+                        },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("tx_kind_chip_${code.ifBlank { "auto" }.lowercase()}")
+                    )
+                }
+            }
+        }
+    }
+
     // Collapsible Tags Row to keep the sheet compact and fast
     Row(
         modifier = Modifier
@@ -638,48 +684,14 @@ private fun ExpenseIncomeForm(
         )
     }
 
-    var txKindOverride by remember(editing) { mutableStateOf(editing?.txKind ?: "") }
-    var pendingDuplicateTx by remember { mutableStateOf<TransactionEntity?>(null) }
-    var duplicateMatches by remember { mutableStateOf<List<TransactionEntity>>(emptyList()) }
-
     AnimatedVisibility(visible = showTagsField) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MoneyTextField(
-                value = tags,
-                onValueChange = { tags = it.take(60) },
-                label = "",
-                placeholder = "Tags, e.g. goa-trip, work",
-                modifier = Modifier.testTag("tx_tags_input")
-            )
-            if (!isIncome) {
-                Text(
-                    text = "Accounting Classification (Optional)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = mc.mutedText
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val kindOptions = listOf(
-                        "" to "Auto",
-                        TransactionKind.CONSUMPTION_EXPENSE.name to "Expense",
-                        TransactionKind.INVESTMENT_CONTRIBUTION.name to "Investment",
-                        TransactionKind.LOAN_EMI_REPAYMENT.name to "Loan EMI",
-                        TransactionKind.INSURANCE_PREMIUM.name to "Insurance"
-                    )
-                    kindOptions.forEach { (code, lbl) ->
-                        FilterChip(
-                            selected = txKindOverride == code,
-                            onClick = { txKindOverride = code },
-                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-            }
-        }
+        MoneyTextField(
+            value = tags,
+            onValueChange = { tags = it.take(60) },
+            label = "",
+            placeholder = "Tags, e.g. goa-trip, work",
+            modifier = Modifier.testTag("tx_tags_input")
+        )
     }
 
     if (errorMsg.isNotEmpty()) {

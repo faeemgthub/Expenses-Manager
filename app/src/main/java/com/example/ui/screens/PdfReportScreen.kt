@@ -69,13 +69,15 @@ fun PdfReportScreen(
             .sortedWith(compareBy<TransactionEntity> { it.date.trim().take(10) }.thenBy { it.id })
     }
 
-    val summary = remember(periodTxs, uiState.transfers, uiState.accounts, startYmd, endYmd) {
+    val summary = remember(periodTxs, uiState.transfers, uiState.accounts, uiState.loans, startYmd, endYmd) {
         FinancialAnalyticsEngine.summarizePeriod(
             transactions = periodTxs,
             transfers = uiState.transfers,
             accounts = uiState.accounts,
             startYmd = startYmd,
-            endYmd = endYmd
+            endYmd = endYmd,
+            allTransactionsForBalance = uiState.transactions,
+            loans = uiState.loans
         )
     }
 
@@ -90,7 +92,8 @@ fun PdfReportScreen(
     }
 
     val genDate = remember { MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis()) }
-    fun fmt(v: Double) = MoneyUtils.formatMoney(v, uiState.currency)
+    fun fmt(v: Double) = MoneyUtils.formatMoneyExact2(v, uiState.currency)
+    val topLargest = remember(periodTxs) { FinancialAnalyticsEngine.topLargestTransactions(periodTxs, limit = 5) }
 
     Column(
         modifier = Modifier
@@ -279,7 +282,7 @@ fun PdfReportScreen(
                     // Accurate 2x2 KPI Grid
                     val savingsText = when {
                         summary.savingsRatePercent == null -> "N/A (No income)"
-                        summary.isCashDeficit -> String.format(Locale.US, "%.1f%% deficit", summary.savingsRatePercent)
+                        summary.savingsRatePercent < 0.0 -> String.format(Locale.US, "%.1f%% deficit", summary.savingsRatePercent)
                         else -> String.format(Locale.US, "%.1f%% saved", summary.savingsRatePercent)
                     }
                     Row(
@@ -287,17 +290,17 @@ fun PdfReportScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         PreviewKpiBox("Total Income", fmt(summary.totalIncome), Color(0xFF15803D), Modifier.weight(1f))
-                        PreviewKpiBox("Consumption Exp.", fmt(summary.consumptionExpenses), Color(0xFFB91C1C), Modifier.weight(1f))
+                        PreviewKpiBox("Real Expenses", fmt(summary.totalRealExpenses), Color(0xFFB91C1C), Modifier.weight(1f))
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PreviewKpiBox("Total Cash Outflow", fmt(summary.totalCashOutflow), Color(0xFF1D1714), Modifier.weight(1f))
+                        PreviewKpiBox("Loan Repayments", fmt(summary.totalLoanRepayments), Color(0xFF1D1714), Modifier.weight(1f))
                         PreviewKpiBox(
-                            "Net Flow ($savingsText)",
-                            (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)),
-                            if (summary.netCashFlow >= 0) Color(0xFF15803D) else Color(0xFFB91C1C),
+                            "Net Savings ($savingsText)",
+                            (if (summary.savingsAmount >= 0) "+" else "-") + fmt(abs(summary.savingsAmount)),
+                            if (summary.savingsAmount >= 0) Color(0xFF15803D) else Color(0xFFB91C1C),
                             Modifier.weight(1f)
                         )
                     }
@@ -336,7 +339,25 @@ fun PdfReportScreen(
                         }
                     }
 
-                    // Preview first 10 entries + note that exported PDF includes ALL entries paginated
+                    // Top 5 Largest Transactions Preview
+                    if (topLargest.isNotEmpty()) {
+                        HorizontalDivider(color = Color(0xFFDDD3CB))
+                        Text(
+                            text = "LARGEST TRANSACTIONS (TOP ${topLargest.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF83452A)
+                        )
+                        topLargest.forEachIndexed { idx, tx ->
+                            PreviewRow(
+                                label = "${idx + 1}. ${MoneyUtils.formatDisplayDate(tx.date)} · ${tx.note.ifBlank { tx.category }}",
+                                value = fmt(tx.amount),
+                                bold = true
+                            )
+                        }
+                    }
+
+                    // Preview first 12 entries + note that exported PDF includes ALL entries paginated
                     HorizontalDivider(color = Color(0xFFDDD3CB))
                     Text(
                         text = "LEDGER PREVIEW (${periodTxs.size} TOTAL IN EXPORTED PDF)",

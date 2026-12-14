@@ -127,14 +127,16 @@ fun MoreScreen(
         else -> "System"
     }
     val hasUpdate = uiState.updateInfo?.hasUpdate == true
-    val dataQuality = remember(uiState.transactions, uiState.accounts) {
-        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
+        val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
+        raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
     }
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
 
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // ============================================================
@@ -411,9 +413,9 @@ fun MoreScreen(
                 FintechSettingsRow(
                     icon = Icons.Rounded.Palette,
                     title = "Appearance & Theme",
-                    subtitle = "Dark/light mode & accent palette",
+                    subtitle = "Switch between dark, light, or system theme and accent palette",
+                    valueText = "$currentThemeModeLabel · $currentPaletteName",
                     iconTint = MaterialTheme.colorScheme.primary,
-                    trailingText = "$currentThemeModeLabel · $currentPaletteName",
                     onClick = { sheet = MoreSheetState.Appearance },
                     modifier = Modifier.testTag("more_row_theme")
                 )

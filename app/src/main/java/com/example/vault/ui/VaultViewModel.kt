@@ -9,8 +9,12 @@ import com.example.data.AppPreferences
 import com.example.data.CreditCardEntity
 import com.example.data.ExpenseDatabase
 import com.example.data.InsuranceEntity
+import com.example.data.IouEntity
 import com.example.data.LoanEntity
 import com.example.data.PreferencesRepository
+import com.example.data.SavingsGoalEntity
+import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.NetWorthBreakdown
 import com.example.vault.data.*
 import com.example.vault.domain.FamilyReadinessAssessment
 import com.example.vault.domain.ReadinessCategoryKey
@@ -81,7 +85,8 @@ data class VaultUiState(
     ),
     val readinessSnapshots: List<VaultReadinessSnapshotEntity> = emptyList(),
     val readinessDelta: ReadinessHistoryDelta? = null,
-    val reviewIntervals: ReviewIntervalConfig = ReviewIntervalConfig()
+    val reviewIntervals: ReviewIntervalConfig = ReviewIntervalConfig(),
+    val unifiedNetWorth: NetWorthBreakdown = NetWorthBreakdown.EMPTY
 ) {
     val allInvestmentCategories: List<String>
         get() = (VaultConstants.DEFAULT_INVESTMENT_CATEGORIES + customInvestmentCategories).distinct()
@@ -129,7 +134,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val loans: List<LoanEntity>,
         val cards: List<CreditCardEntity>,
         val insurances: List<InsuranceEntity>,
-        val prefs: AppPreferences
+        val prefs: AppPreferences,
+        val goals: List<SavingsGoalEntity> = emptyList(),
+        val ious: List<IouEntity> = emptyList()
     )
 
     private data class UiControlBundle(
@@ -167,6 +174,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         expenseDao.observeInsurances(),
         prefsRepo.preferencesFlow
     ) { acc, loans, cards, ins, prefs -> ExpenseDataBundle(acc, loans, cards, ins, prefs) }
+        .combine(expenseDao.observeGoals()) { bundle, goals -> bundle.copy(goals = goals) }
+        .combine(expenseDao.observeIous()) { bundle, ious -> bundle.copy(ious = ious) }
 
     private val controlFlow = combine(
         _isUnlocked,
@@ -240,6 +249,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             ReadinessScoringEngine.compareWithSnapshot(readiness, it)
         }
 
+        val unifiedNw = FinancialAnalyticsEngine.computeNetWorth(
+            accounts = exp.accounts,
+            goals = exp.goals,
+            ious = exp.ious,
+            loans = exp.loans,
+            cards = exp.cards,
+            vaultBanks = core.banks,
+            vaultInvestments = core.investments,
+            vaultAssets = core.assets,
+            vaultLiabilities = sec.liabilities
+        )
+
         VaultUiState(
             isPasscodeConfigured = !exp.prefs.vaultPasscodeHash.isNullOrBlank(),
             isUnlocked = ctrl.unlocked,
@@ -280,7 +301,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             readiness = readiness,
             readinessSnapshots = scopeSnapshots,
             readinessDelta = readinessDelta,
-            reviewIntervals = reviewIntervals
+            reviewIntervals = reviewIntervals,
+            unifiedNetWorth = unifiedNw
         )
     }.stateIn(
         scope = viewModelScope,

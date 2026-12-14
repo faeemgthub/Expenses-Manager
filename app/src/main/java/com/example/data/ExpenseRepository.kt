@@ -46,8 +46,14 @@ class ExpenseRepository(
     val preferences: Flow<AppPreferences> = prefs.preferencesFlow
 
     suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
-        if (dao.getAllCategories().isEmpty()) {
+        val existingCats = dao.getAllCategories()
+        if (existingCats.isEmpty()) {
             dao.upsertCategories(MoneyUtils.DEFAULT_CATEGORIES)
+        } else if (existingCats.none { it.name.equals(MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS, ignoreCase = true) }) {
+            val nextOrder = (existingCats.maxOfOrNull { it.sortOrder } ?: existingCats.size) + 1
+            dao.upsertCategory(
+                CategoryEntity(MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS, "📈", "#0EA5E9", 0.0, nextOrder)
+            )
         }
         if (dao.getAllAccounts().isEmpty()) {
             dao.upsertAccounts(
@@ -147,11 +153,21 @@ class ExpenseRepository(
         }
     }
 
-    /** Reclassifies a transaction's accounting kind WITHOUT modifying any account balance. */
-    suspend fun reclassifyTransaction(tx: TransactionEntity, newKind: TransactionKind) = withContext(Dispatchers.IO) {
+    /** Reclassifies a transaction's accounting kind (and optionally category) WITHOUT modifying any account balance. */
+    suspend fun reclassifyTransaction(
+        tx: TransactionEntity,
+        newKind: TransactionKind,
+        newCategory: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val resolvedCategory = when {
+            !newCategory.isNullOrBlank() -> newCategory
+            newKind == TransactionKind.INVESTMENT_CONTRIBUTION -> MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS
+            else -> tx.category
+        }
         dao.upsertTransaction(
             tx.copy(
                 txKind = newKind.name,
+                category = resolvedCategory,
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -339,28 +355,42 @@ class ExpenseRepository(
         }
     }
 
-    suspend fun recordNetWorthSnapshot(dateYmd: String = MoneyUtils.todayYmd()) = withContext(Dispatchers.IO) {
+    suspend fun recordNetWorthSnapshot(
+        dateYmd: String = MoneyUtils.todayYmd(),
+        vaultBanks: List<com.example.vault.data.VaultBankAccount> = emptyList(),
+        vaultInvestments: List<com.example.vault.data.VaultInvestment> = emptyList(),
+        vaultAssets: List<com.example.vault.data.VaultAsset> = emptyList(),
+        vaultLiabilities: List<com.example.vault.data.VaultLiability> = emptyList()
+    ) = withContext(Dispatchers.IO) {
         val accounts = dao.getAllAccounts()
-        val txs = dao.getAllTransactions()
+        val goals = dao.getAllGoals()
+        val ious = dao.getAllIous()
         val loans = dao.getAllLoans()
         val cards = dao.getAllCards()
-        val liquid = MoneyUtils.round2(accounts.sumOf { it.balance })
-        val investments = MoneyUtils.round2(
-            txs.filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INVESTMENT_CONTRIBUTION }
-                .sumOf { it.amount }
+        val breakdown = FinancialAnalyticsEngine.computeNetWorth(
+            accounts = accounts,
+            goals = goals,
+            ious = ious,
+            loans = loans,
+            cards = cards,
+            vaultBanks = vaultBanks,
+            vaultInvestments = vaultInvestments,
+            vaultAssets = vaultAssets,
+            vaultLiabilities = vaultLiabilities
         )
-        val totalLiab = MoneyUtils.round2(loans.sumOf { it.outstanding } + cards.sumOf { it.outstanding })
-        val nw = MoneyUtils.subMoney(MoneyUtils.addMoney(liquid, investments), totalLiab)
+        val ymPrefix = dateYmd.trim().take(7)
+        val existingMonthSnap = dao.getAllNetWorthSnapshots()
+            .firstOrNull { it.date.trim().startsWith(ymPrefix) }
         val now = System.currentTimeMillis()
         dao.upsertNetWorthSnapshot(
             NetWorthSnapshotEntity(
-                id = now,
+                id = existingMonthSnap?.id ?: now,
                 date = dateYmd,
-                liquidAssets = liquid,
-                investments = investments,
-                totalLiabilities = totalLiab,
-                netWorth = nw,
-                createdAt = now
+                liquidAssets = breakdown.liquidAssets,
+                investments = MoneyUtils.addMoney(breakdown.goalsAssets, breakdown.vaultUnlinkedAssets),
+                totalLiabilities = breakdown.totalLiabilities,
+                netWorth = breakdown.netWorth,
+                createdAt = existingMonthSnap?.createdAt ?: now
             )
         )
     }
@@ -424,14 +454,25 @@ class ExpenseRepository(
         paidFromAccountKey: String = "",
         otherCharges: Double = 0.0,
         insurancePremium: Double = 0.0
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         val safeEmi = MoneyUtils.round2(emiAmount)
         val safeExtra = MoneyUtils.round2(max(0.0, extraPrepayment))
         val safeCharges = MoneyUtils.round2(max(0.0, otherCharges))
         val safeIns = MoneyUtils.round2(max(0.0, insurancePremium))
         require(safeEmi > 0.0) { "EMI amount must be positive" }
+        val txDate = date.ifBlank { MoneyUtils.todayYmd() }
+        val emiTotal = MoneyUtils.addMoney(safeEmi, safeCharges)
+
+        var posted = false
         runAtomic {
             val freshLoan = dao.getLoanById(loan.id) ?: dao.getAllLoans().firstOrNull { it.id == loan.id } ?: loan
+            val existingTxs = dao.getAllTransactions()
+            // Strict guard: never post the same loan + date + amount twice
+            if (FinancialAnalyticsEngine.hasDuplicateLoanEmi(existingTxs, freshLoan, txDate, emiTotal)) {
+                posted = false
+                return@runAtomic
+            }
+
             val monthlyInterest = MoneyUtils.round2(freshLoan.outstanding * freshLoan.interestRate / 1200.0)
             val emiPrincipal = max(0.0, MoneyUtils.subMoney(safeEmi, monthlyInterest))
             val principalPaid = MoneyUtils.addMoney(emiPrincipal, safeExtra)
@@ -452,8 +493,6 @@ class ExpenseRepository(
             }
 
             val nowId = System.currentTimeMillis()
-            val txDate = date.ifBlank { MoneyUtils.todayYmd() }
-            val emiTotal = MoneyUtils.addMoney(safeEmi, safeCharges)
             val emiTx = TransactionEntity(
                 id = nowId,
                 amount = emiTotal,
@@ -474,6 +513,7 @@ class ExpenseRepository(
             if (resolvedPm.startsWith("a:")) {
                 adjustAccountOrCard(resolvedPm, -emiTotal)
             }
+            posted = true
             if (safeExtra > 0.0) {
                 val extraTx = TransactionEntity(
                     id = nowId + 1,
@@ -516,6 +556,7 @@ class ExpenseRepository(
                 }
             }
         }
+        posted
     }
 
     suspend fun saveCard(card: CreditCardEntity) = withContext(Dispatchers.IO) {
@@ -777,9 +818,10 @@ class ExpenseRepository(
         adjustBalance: Boolean = true
     ): TransactionEntity = withContext(Dispatchers.IO) {
         val ym = year * 12 + monthZeroBased
+        val safeAmt = MoneyUtils.round2(actualAmount.coerceAtLeast(0.01))
         val tx = TransactionEntity(
             id = System.currentTimeMillis(),
-            amount = MoneyUtils.round2(actualAmount.coerceAtLeast(0.01)),
+            amount = safeAmt,
             category = rec.category,
             isIncome = false,
             note = rec.name,
@@ -788,8 +830,19 @@ class ExpenseRepository(
             paymentMode = paymentMode
         )
         runAtomic {
-            dao.upsertTransaction(tx)
-            applyTxBalanceEffect(tx, 1)
+            val existing = dao.getAllTransactions()
+            val alreadyPosted = existing.any { e ->
+                !e.isIncome &&
+                    e.date.trim().take(10) == dateYmd.trim().take(10) &&
+                    kotlin.math.abs(e.amount - safeAmt) < 0.01 &&
+                    (e.note.equals(rec.name, ignoreCase = true) ||
+                        (FinancialAnalyticsEngine.classifyTransaction(tx) == TransactionKind.LOAN_EMI_REPAYMENT &&
+                            FinancialAnalyticsEngine.classifyTransaction(e) == TransactionKind.LOAN_EMI_REPAYMENT))
+            }
+            if (!alreadyPosted) {
+                dao.upsertTransaction(tx)
+                applyTxBalanceEffect(tx, 1)
+            }
             val updatedLastYm = max(rec.lastPostedYearMonth ?: -1, ym)
             dao.upsertRecurring(rec.copy(lastPostedYearMonth = updatedLastYm))
         }

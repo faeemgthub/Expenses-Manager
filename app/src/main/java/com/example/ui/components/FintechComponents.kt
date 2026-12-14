@@ -10,7 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,16 +22,122 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.MoneyUtils
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
 import kotlin.math.abs
 import kotlin.math.max
+
+/**
+ * Adaptive monetary value text that NEVER truncates with an ellipsis ("...").
+ * Formats large numbers compactly (e.g. ₹2.38L, -₹39.95L) or scales down font size cleanly
+ * on tight widths, and reveals the exact full amount on tap.
+ */
+@Composable
+fun AdaptiveMoneyText(
+    amount: Double,
+    currency: String,
+    hideBalances: Boolean,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    compactThreshold: Double = 100_000.0,
+    forceCompact: Boolean = false,
+    signedPrefix: Boolean = false,
+    prefix: String = "",
+    suffix: String = "",
+    labelForDialog: String = "Exact Amount",
+    minFontSize: TextUnit = 11.sp,
+    textAlign: TextAlign? = null,
+    enableExactDialog: Boolean = true
+) {
+    val useCompact = forceCompact || abs(amount) >= compactThreshold
+    val formattedCore = if (signedPrefix) {
+        val sign = if (amount >= 0.0) "+" else "−"
+        sign + MoneyUtils.displayMoney(abs(amount), currency, hideBalances, compact = useCompact)
+    } else {
+        MoneyUtils.displayMoney(amount, currency, hideBalances, compact = useCompact)
+    }
+    val displayText = "$prefix$formattedCore$suffix"
+    val baseFontSize = if (style.fontSize != TextUnit.Unspecified) style.fontSize else 16.sp
+    var currentFontSize by remember(displayText, baseFontSize) { mutableStateOf(baseFontSize) }
+    var showExactDialog by remember { mutableStateOf(false) }
+
+    val clickMod = if (enableExactDialog && !hideBalances) {
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { showExactDialog = true }
+    } else {
+        Modifier
+    }
+
+    Text(
+        text = displayText,
+        style = style.copy(fontSize = currentFontSize),
+        color = color,
+        textAlign = textAlign,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && currentFontSize.value > minFontSize.value) {
+                val next = (currentFontSize.value * 0.9f).coerceAtLeast(minFontSize.value)
+                if (next < currentFontSize.value) {
+                    currentFontSize = next.sp
+                }
+            }
+        },
+        modifier = modifier.then(clickMod)
+    )
+
+    if (showExactDialog) {
+        val exactSigned = if (signedPrefix && amount > 0.0) {
+            "+" + MoneyUtils.formatMoneyExact2(amount, currency)
+        } else {
+            MoneyUtils.formatMoneyExact2(amount, currency)
+        }
+        AlertDialog(
+            onDismissRequest = { showExactDialog = false },
+            title = {
+                Text(
+                    text = labelForDialog,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "$prefix$exactSigned$suffix",
+                        style = MoneyTextStyles.kpiAmount.copy(fontSize = 24.sp),
+                        color = color
+                    )
+                    if (useCompact) {
+                        Text(
+                            text = "Shown compactly as $displayText to fit cleanly on screen.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalMoneyColors.current.mutedText
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExactDialog = false }) {
+                    Text("Close", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
 
 /**
  * Clean, flat fintech surface with subtle hairline outline and generous padding.
@@ -98,7 +204,7 @@ fun FintechSectionHeader(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = mc.mutedText,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -176,6 +282,8 @@ fun FintechGroupedSection(
 
 /**
  * Clean tappable row inside a FintechGroupedSection (iOS/Revolut/Material 3 style).
+ * Supports [valueText] rendered cleanly on its own line below the label so current setting values
+ * never get squeezed or truncated on the right.
  */
 @Composable
 fun FintechSettingsRow(
@@ -183,6 +291,10 @@ fun FintechSettingsRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    valueText: String? = null,
+    valueTextColor: Color = MaterialTheme.colorScheme.primary,
+    titleMaxLines: Int = 2,
+    subtitleMaxLines: Int = 2,
     iconTint: Color = MaterialTheme.colorScheme.primary,
     trailingText: String? = null,
     trailingTextColor: Color = LocalMoneyColors.current.mutedText,
@@ -225,7 +337,7 @@ fun FintechSettingsRow(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -233,9 +345,26 @@ fun FintechSettingsRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = mc.mutedText,
-                    maxLines = 1,
+                    maxLines = subtitleMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (!valueText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = valueTextColor.copy(alpha = if (mc.isDark) 0.15f else 0.10f)
+                ) {
+                    Text(
+                        text = valueText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = valueTextColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
         }
 
@@ -259,11 +388,11 @@ fun FintechSettingsRow(
             if (!trailingText.isNullOrBlank()) {
                 Text(
                     text = trailingText,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = trailingTextColor,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
             if (showChevron && onClick != null) {

@@ -64,6 +64,8 @@ fun FinancialToolsSheet(
     initialTab: FinancialToolTab = FinancialToolTab.DATA_QUALITY,
     onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
+    onDeleteTransaction: (TransactionEntity) -> Unit = {},
+    onDismissDuplicateGroup: (String) -> Unit = {},
     onAdjustBalances: () -> Unit,
     onRecordNetWorthSnapshot: () -> Unit,
     onOpenYearlyPdf: (Int) -> Unit,
@@ -75,9 +77,11 @@ fun FinancialToolsSheet(
     var targetEmergencyMonths by remember { mutableIntStateOf(6) }
     var extraMonthlyDebtPayment by remember { mutableStateOf("5000") }
     var selectedYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
+    var pendingRemoveDuplicate by remember { mutableStateOf<TransactionEntity?>(null) }
 
-    val dataQuality = remember(uiState.transactions, uiState.accounts) {
-        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
+        val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
+        raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
     }
     val calendarEvents = remember(
         uiState.loans, uiState.cards, uiState.recurring, uiState.insurances,
@@ -115,16 +119,10 @@ fun FinancialToolsSheet(
         FinancialAnalyticsEngine.computeYearlyComparison(uiState.transactions, selectedYear)
     }
 
-    val totalLiquid = remember(uiState.accounts) { uiState.accounts.sumOf { it.balance } }
-    val totalInvestmentsRecorded = remember(uiState.transactions) {
-        uiState.transactions
-            .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INVESTMENT_CONTRIBUTION }
-            .sumOf { it.amount }
-    }
-    val totalLiabilities = remember(uiState.loans, uiState.cards) {
-        uiState.loans.sumOf { it.outstanding } + uiState.cards.sumOf { it.outstanding }
-    }
-    val currentNetWorth = totalLiquid + totalInvestmentsRecorded - totalLiabilities
+    val nwBreakdown = uiState.netWorthBreakdown
+    val totalLiquid = nwBreakdown.liquidAssets
+    val totalLiabilities = nwBreakdown.totalLiabilities
+    val currentNetWorth = nwBreakdown.netWorth
     val timestampFmt = remember { SimpleDateFormat("dd-MM-yyyy, HH:mm", Locale.getDefault()) }
 
     Surface(
@@ -246,13 +244,15 @@ fun FinancialToolsSheet(
                                 items(dataQuality.duplicateGroups, key = { it.key }) { group ->
                                     FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, borderColor = mc.warning.copy(alpha = 0.35f)) {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            val isEmiDup = group.key.startsWith("emi|")
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = "${group.transactions.size}× ${MoneyUtils.displayMoney(group.amount, uiState.currency, uiState.hideBalances)}",
+                                                    text = (if (isEmiDup) "Duplicate EMI · " else "") +
+                                                        "${group.transactions.size}× ${MoneyUtils.displayMoney(group.amount, uiState.currency, uiState.hideBalances)}",
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = mc.warning
@@ -263,7 +263,7 @@ fun FinancialToolsSheet(
                                                     color = mc.mutedText
                                                 )
                                             }
-                                            group.transactions.forEach { tx ->
+                                            group.transactions.forEachIndexed { txIdx, tx ->
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -276,24 +276,46 @@ fun FinancialToolsSheet(
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = tx.note.ifBlank { tx.category },
+                                                            text = "#${txIdx + 1} · ${tx.note.ifBlank { tx.category }}",
                                                             style = MaterialTheme.typography.bodyMedium,
                                                             fontWeight = FontWeight.SemiBold,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                         Text(
-                                                            text = "${tx.category} · ${uiState.paymentModeName(tx.paymentMode)}",
+                                                            text = "${tx.category} · ${uiState.paymentModeName(tx.paymentMode).ifBlank { "No account" }}",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = mc.mutedText
                                                         )
                                                     }
-                                                    Text(
-                                                        text = "Inspect",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        TextButton(
+                                                            onClick = { onEditTransaction(tx) },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                        ) {
+                                                            Text("Edit", style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                        if (txIdx > 0) {
+                                                            TextButton(
+                                                                onClick = { pendingRemoveDuplicate = tx },
+                                                                colors = ButtonDefaults.textButtonColors(contentColor = mc.danger),
+                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                            ) {
+                                                                Text("Remove", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { onDismissDuplicateGroup(group.key) },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text("Keep Both (Intentional)", style = MaterialTheme.typography.labelMedium)
                                                 }
                                             }
                                         }
@@ -304,8 +326,8 @@ fun FinancialToolsSheet(
                             if (dataQuality.misclassifiedInvestments.isNotEmpty()) {
                                 item(key = "dq_inv_header") {
                                     FintechSectionHeader(
-                                        title = "Possible Investments Logged as Expense (${dataQuality.misclassifiedInvestments.size})",
-                                        subtitle = "Reclassify without changing any account balance"
+                                        title = "Possible Savings & Investments Logged as Expense (${dataQuality.misclassifiedInvestments.size})",
+                                        subtitle = "Recategorise without deleting or changing any account balance"
                                     )
                                 }
                                 items(dataQuality.misclassifiedInvestments, key = { "misinv_${it.id}" }) { tx ->
@@ -333,7 +355,7 @@ fun FinancialToolsSheet(
                                                 onClick = { onReclassifyTransaction(tx, TransactionKind.INVESTMENT_CONTRIBUTION) },
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                             ) {
-                                                Text("Mark Investment", style = MaterialTheme.typography.labelMedium)
+                                                Text("Savings & Inv.", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
                                     }
@@ -720,8 +742,17 @@ fun FinancialToolsSheet(
                                             color = if (currentNetWorth >= 0) mc.income else mc.danger
                                         )
                                         ToolMetricRow("Liquid Bank & Cash", MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances))
-                                        ToolMetricRow("Logged Investments", MoneyUtils.displayMoney(totalInvestmentsRecorded, uiState.currency, uiState.hideBalances))
-                                        ToolMetricRow("Loans & Card Liabilities", MoneyUtils.displayMoney(totalLiabilities, uiState.currency, uiState.hideBalances), mc.danger)
+                                        if (nwBreakdown.goalsAssets > 0.0) {
+                                            ToolMetricRow("Savings Goals", MoneyUtils.displayMoney(nwBreakdown.goalsAssets, uiState.currency, uiState.hideBalances))
+                                        }
+                                        if (nwBreakdown.receivables > 0.0) {
+                                            ToolMetricRow("Lent IOUs (Receivables)", MoneyUtils.displayMoney(nwBreakdown.receivables, uiState.currency, uiState.hideBalances))
+                                        }
+                                        if (nwBreakdown.vaultUnlinkedAssets > 0.0) {
+                                            ToolMetricRow("Vault Investments & Assets", MoneyUtils.displayMoney(nwBreakdown.vaultUnlinkedAssets, uiState.currency, uiState.hideBalances))
+                                        }
+                                        ToolMetricRow("Total Assets", MoneyUtils.displayMoney(nwBreakdown.totalAssets, uiState.currency, uiState.hideBalances), mc.income)
+                                        ToolMetricRow("Total Liabilities", MoneyUtils.displayMoney(totalLiabilities, uiState.currency, uiState.hideBalances), mc.danger)
                                         PrimaryActionButton(
                                             text = "Save Today's Net Worth Snapshot",
                                             onClick = onRecordNetWorthSnapshot,
@@ -820,6 +851,30 @@ fun FinancialToolsSheet(
                 }
             }
         }
+    }
+
+    pendingRemoveDuplicate?.let { dupTx ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveDuplicate = null },
+            title = { Text("Remove Duplicate Entry?") },
+            text = {
+                Text(
+                    "Remove \"${dupTx.note.ifBlank { dupTx.category }}\" of ${MoneyUtils.displayMoney(dupTx.amount, uiState.currency, uiState.hideBalances)} on ${MoneyUtils.formatDisplayDate(dupTx.date)}? Its account and loan balance effect will be safely reversed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteTransaction(dupTx)
+                        pendingRemoveDuplicate = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = mc.danger)
+                ) { Text("Remove Duplicate") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveDuplicate = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

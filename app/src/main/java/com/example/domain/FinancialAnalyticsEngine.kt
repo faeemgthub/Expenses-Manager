@@ -3,10 +3,17 @@ package com.example.domain
 import com.example.data.AccountEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
+import com.example.data.IouEntity
 import com.example.data.LoanEntity
+import com.example.data.NetWorthSnapshotEntity
 import com.example.data.RecurringEntity
+import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
+import com.example.vault.data.VaultAsset
+import com.example.vault.data.VaultBankAccount
+import com.example.vault.data.VaultInvestment
+import com.example.vault.data.VaultLiability
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
@@ -17,7 +24,7 @@ enum class TransactionKind(val label: String) {
     INCOME("Income"),
     CONSUMPTION_EXPENSE("Expense"),
     LOAN_EMI_REPAYMENT("Loan EMI"),
-    INVESTMENT_CONTRIBUTION("Investment"),
+    INVESTMENT_CONTRIBUTION("Savings & Investments"),
     INSURANCE_PREMIUM("Insurance"),
     CREDIT_CARD_PAYMENT("Card Bill"),
     INTERNAL_TRANSFER("Transfer")
@@ -58,7 +65,52 @@ data class PeriodFinancialSummary(
     val closingBalance: Double,
     val incomeCount: Int,
     val expenseCount: Int,
-    val totalCount: Int
+    val totalCount: Int,
+    /** Real expenses = consumption + loan interest + loan charges + insurance (excludes loan principal & investments). */
+    val totalRealExpenses: Double = MoneyUtils.addMoney(
+        MoneyUtils.addMoney(consumptionExpenses, loanInterestPaid),
+        MoneyUtils.addMoney(loanChargesPaid, insurancePremiums)
+    ),
+    /** Real savings = income - totalRealExpenses. */
+    val savingsAmount: Double = MoneyUtils.subMoney(
+        totalIncome,
+        MoneyUtils.addMoney(
+            MoneyUtils.addMoney(consumptionExpenses, loanInterestPaid),
+            MoneyUtils.addMoney(loanChargesPaid, insurancePremiums)
+        )
+    ),
+    val loanEmiCount: Int = 0,
+    val investmentCount: Int = 0
+)
+
+data class NetWorthBreakdown(
+    val liquidAssets: Double,
+    val goalsAssets: Double,
+    val receivables: Double,
+    val vaultUnlinkedAssets: Double,
+    val totalAssets: Double,
+    val loanLiabilities: Double,
+    val cardLiabilities: Double,
+    val payables: Double,
+    val vaultUnlinkedLiabilities: Double,
+    val totalLiabilities: Double,
+    val netWorth: Double
+) {
+    companion object {
+        val EMPTY = NetWorthBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+data class NetWorthTrendResult(
+    val points: List<Pair<String, Double>>,
+    val historyStartLabel: String,
+    val hasEnoughHistory: Boolean,
+    val usesSavedSnapshots: Boolean
+)
+
+data class FinancialInsightItem(
+    val message: String,
+    val isWarning: Boolean
 )
 
 data class AccountPeriodSummary(
@@ -198,7 +250,8 @@ object FinancialAnalyticsEngine {
             return TransactionKind.INSURANCE_PREMIUM
         }
         if (tagsLower.contains("investment") || tagsLower.contains("goal") ||
-            catLower == "investment" || catLower == "investments" || catLower == "savings"
+            catLower == "investment" || catLower == "investments" || catLower == "savings" ||
+            catLower == "savings & investments" || catLower == "savings and investments"
         ) {
             return TransactionKind.INVESTMENT_CONTRIBUTION
         }
@@ -224,9 +277,60 @@ object FinancialAnalyticsEngine {
         if (explicit.equals(TransactionKind.CONSUMPTION_EXPENSE.name, ignoreCase = true)) return false
         val catLower = tx.category.lowercase(Locale.US)
         val noteLower = tx.note.lowercase(Locale.US)
-        val isGenericCat = catLower !in setOf("investment", "investments", "savings")
+        val isGenericCat = catLower !in setOf("investment", "investments", "savings", "savings & investments", "savings and investments")
         val matchesInv = INVESTMENT_KEYWORDS.any { noteLower.contains(it) }
         return isGenericCat && matchesInv
+    }
+
+    fun extractLoanIdFromTags(tags: String): Long? {
+        return tags.split(",")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("loan:", ignoreCase = true) }
+            ?.substringAfter(":")
+            ?.trim()
+            ?.toLongOrNull()
+    }
+
+    /**
+     * Splits an EMI payment into (principal, interest, charges) using stored parts if available,
+     * or falling back to the standard reducing-balance loan formula (outstanding * rate / 1200)
+     * without mutating the stored transaction.
+     */
+    fun splitLoanEmiPayment(
+        tx: TransactionEntity,
+        loans: List<LoanEntity> = emptyList()
+    ): Triple<Double, Double, Double> {
+        val amt = MoneyUtils.round2(tx.amount)
+        if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
+            return Triple(
+                MoneyUtils.round2(tx.principalPart),
+                MoneyUtils.round2(tx.interestPart),
+                MoneyUtils.round2(tx.chargesPart)
+            )
+        }
+        val tagLoanId = extractLoanIdFromTags(tx.tags)
+        val matchedLoan = loans.firstOrNull { l -> tagLoanId != null && l.id == tagLoanId }
+            ?: loans.firstOrNull { l ->
+                l.name.isNotBlank() && tx.note.contains(l.name, ignoreCase = true)
+            }
+        if (matchedLoan != null && matchedLoan.interestRate > 0.0) {
+            val baseBalance = if (matchedLoan.outstanding > 0.01) matchedLoan.outstanding else matchedLoan.originalAmount
+            if (baseBalance > 0.01) {
+                val computedInterest = MoneyUtils.round2(min(amt, baseBalance * matchedLoan.interestRate / 1200.0))
+                val computedPrincipal = max(0.0, MoneyUtils.subMoney(amt, computedInterest))
+                return Triple(computedPrincipal, computedInterest, 0.0)
+            }
+        }
+        // Fallback when no loan record/rate exists: attribute cleanly to principal so parts sum to amt
+        return Triple(amt, 0.0, 0.0)
+    }
+
+    /** True if this transaction belongs to true spending categories (excludes EMIs, investments, card bills, transfers). */
+    fun isSpendingCategoryTransaction(tx: TransactionEntity): Boolean {
+        return when (classifyTransaction(tx)) {
+            TransactionKind.CONSUMPTION_EXPENSE, TransactionKind.INSURANCE_PREMIUM -> true
+            else -> false
+        }
     }
 
     fun summarizePeriod(
@@ -235,7 +339,8 @@ object FinancialAnalyticsEngine {
         accounts: List<AccountEntity>,
         startYmd: String,
         endYmd: String,
-        allTransactionsForBalance: List<TransactionEntity>? = null
+        allTransactionsForBalance: List<TransactionEntity>? = null,
+        loans: List<LoanEntity> = emptyList()
     ): PeriodFinancialSummary {
         val periodTxs = transactions
             .distinctBy { it.id }
@@ -256,6 +361,8 @@ object FinancialAnalyticsEngine {
         var txTransfers = 0.0
         var incomeCount = 0
         var expenseCount = 0
+        var loanEmiCount = 0
+        var investmentCount = 0
 
         for (tx in periodTxs) {
             val amt = MoneyUtils.round2(tx.amount)
@@ -270,19 +377,16 @@ object FinancialAnalyticsEngine {
                 }
                 TransactionKind.LOAN_EMI_REPAYMENT -> {
                     totalLoans = MoneyUtils.addMoney(totalLoans, amt)
-                    if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
-                        loanPrincipal = MoneyUtils.addMoney(loanPrincipal, tx.principalPart)
-                        loanInterest = MoneyUtils.addMoney(loanInterest, tx.interestPart)
-                        loanCharges = MoneyUtils.addMoney(loanCharges, tx.chargesPart)
-                    } else {
-                        // Legacy EMI without stored split: attribute safely to principal so principal+interest+charges == totalLoans
-                        loanPrincipal = MoneyUtils.addMoney(loanPrincipal, amt)
-                    }
-                    expenseCount++
+                    val (prin, intr, chg) = splitLoanEmiPayment(tx, loans)
+                    loanPrincipal = MoneyUtils.addMoney(loanPrincipal, prin)
+                    loanInterest = MoneyUtils.addMoney(loanInterest, intr)
+                    loanCharges = MoneyUtils.addMoney(loanCharges, chg)
+                    loanEmiCount++
+                    if (intr > 0.005 || chg > 0.005) expenseCount++
                 }
                 TransactionKind.INVESTMENT_CONTRIBUTION -> {
                     investments = MoneyUtils.addMoney(investments, amt)
-                    expenseCount++
+                    investmentCount++
                 }
                 TransactionKind.INSURANCE_PREMIUM -> {
                     insurance = MoneyUtils.addMoney(insurance, amt)
@@ -303,18 +407,27 @@ object FinancialAnalyticsEngine {
                 val d = it.date.trim().take(10)
                 d >= startYmd && d <= endYmd
             }
-            .sumOf { it.amount }
+            .fold(0.0) { acc, tr -> MoneyUtils.addMoney(acc, tr.amount) }
         val internalTransfers = MoneyUtils.addMoney(txTransfers, periodTransfers)
 
-        // Total cash outflow = all non-transfer debits (consumption + loan EMIs + investments + insurance + card bill payments)
-        val totalOutflow = MoneyUtils.round2(
-            consumption + totalLoans + investments + insurance + cardPayments
+        // Real expenses = consumption + loan interest + loan charges + insurance
+        // Loan principal (debt reduction) and Savings & Investments are NOT spending.
+        val totalRealExpenses = MoneyUtils.addMoney(
+            MoneyUtils.addMoney(consumption, loanInterest),
+            MoneyUtils.addMoney(loanCharges, insurance)
+        )
+        val savingsAmount = MoneyUtils.subMoney(income, totalRealExpenses)
+
+        // Total cash outflow = all non-transfer cash debits (for cash flow & account reconciliation)
+        val totalOutflow = MoneyUtils.addMoney(
+            MoneyUtils.addMoney(consumption, totalLoans),
+            MoneyUtils.addMoney(MoneyUtils.addMoney(investments, insurance), cardPayments)
         )
         val netCashFlow = MoneyUtils.subMoney(income, totalOutflow)
 
-        // Zero-income & deficit-safe savings rate
+        // Zero-income-safe savings rate based on true expenses (excludes loan principal & investments)
         val savingsRate: Double? = if (income > 0.005) {
-            MoneyUtils.round2(((income - totalOutflow) / income) * 100.0)
+            MoneyUtils.round2((savingsAmount / income) * 100.0)
         } else null
         val isCashDeficit = netCashFlow < -0.005
 
@@ -328,8 +441,8 @@ object FinancialAnalyticsEngine {
             startYmd = startYmd,
             endYmd = endYmd
         )
-        val openingBal = MoneyUtils.round2(acctRows.sumOf { it.openingBalance })
-        val closingBal = MoneyUtils.round2(acctRows.sumOf { it.closingBalance })
+        val openingBal = acctRows.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.openingBalance) }
+        val closingBal = acctRows.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.closingBalance) }
 
         return PeriodFinancialSummary(
             totalIncome = income,
@@ -351,8 +464,349 @@ object FinancialAnalyticsEngine {
             closingBalance = closingBal,
             incomeCount = incomeCount,
             expenseCount = expenseCount,
-            totalCount = periodTxs.size
+            totalCount = periodTxs.size,
+            totalRealExpenses = totalRealExpenses,
+            savingsAmount = savingsAmount,
+            loanEmiCount = loanEmiCount,
+            investmentCount = investmentCount
         )
+    }
+
+    /**
+     * Single shared definition of Net Worth (Assets - Liabilities) used by Accounts, Reports,
+     * Financial Tools, PDF Reports, and Family Legacy Vault. Deduplicates linked Vault items.
+     */
+    fun computeNetWorth(
+        accounts: List<AccountEntity>,
+        goals: List<SavingsGoalEntity> = emptyList(),
+        ious: List<IouEntity> = emptyList(),
+        loans: List<LoanEntity> = emptyList(),
+        cards: List<CreditCardEntity> = emptyList(),
+        vaultBanks: List<VaultBankAccount> = emptyList(),
+        vaultInvestments: List<VaultInvestment> = emptyList(),
+        vaultAssets: List<VaultAsset> = emptyList(),
+        vaultLiabilities: List<VaultLiability> = emptyList()
+    ): NetWorthBreakdown {
+        val accountIds = accounts.map { it.id }.toSet()
+        val loanIds = loans.map { it.id }.toSet()
+        val cardIds = cards.map { it.id }.toSet()
+
+        val liquidAssets = accounts.fold(0.0) { acc, a -> MoneyUtils.addMoney(acc, a.balance) }
+        val goalsAssets = goals.fold(0.0) { acc, g -> MoneyUtils.addMoney(acc, g.savedAmount.coerceAtLeast(0.0)) }
+        val receivables = ious.filter { !it.isSettled && it.isLent }
+            .fold(0.0) { acc, i -> MoneyUtils.addMoney(acc, i.amount.coerceAtLeast(0.0)) }
+
+        var vaultExtraAssets = 0.0
+        vaultBanks.filter { it.linkedExpenseAccountId == null || it.linkedExpenseAccountId !in accountIds }
+            .forEach { b ->
+                val v = when {
+                    b.approxBalance > 0.0 -> b.approxBalance
+                    b.investmentAmount > 0.0 -> b.investmentAmount
+                    else -> 0.0
+                }
+                vaultExtraAssets = MoneyUtils.addMoney(vaultExtraAssets, v)
+            }
+        vaultInvestments.forEach { inv ->
+            vaultExtraAssets = MoneyUtils.addMoney(vaultExtraAssets, inv.approxValue.coerceAtLeast(0.0))
+        }
+        vaultAssets.forEach { a ->
+            vaultExtraAssets = MoneyUtils.addMoney(vaultExtraAssets, a.approxValue.coerceAtLeast(0.0))
+        }
+
+        val totalAssets = MoneyUtils.addMoney(
+            MoneyUtils.addMoney(liquidAssets, goalsAssets),
+            MoneyUtils.addMoney(receivables, vaultExtraAssets)
+        )
+
+        val loanLiabilities = loans.fold(0.0) { acc, l -> MoneyUtils.addMoney(acc, l.outstanding.coerceAtLeast(0.0)) }
+        val cardLiabilities = cards.fold(0.0) { acc, c -> MoneyUtils.addMoney(acc, c.outstanding.coerceAtLeast(0.0)) }
+        val payables = ious.filter { !it.isSettled && !it.isLent }
+            .fold(0.0) { acc, i -> MoneyUtils.addMoney(acc, i.amount.coerceAtLeast(0.0)) }
+
+        var vaultExtraLiabilities = 0.0
+        vaultLiabilities.filter { vl ->
+            !vl.isFromExpenseManager &&
+                (vl.linkedExpenseLoanId == null || vl.linkedExpenseLoanId !in loanIds) &&
+                (vl.linkedExpenseCardId == null || vl.linkedExpenseCardId !in cardIds)
+        }.forEach { vl ->
+            vaultExtraLiabilities = MoneyUtils.addMoney(vaultExtraLiabilities, vl.outstandingPrincipal.coerceAtLeast(0.0))
+        }
+
+        val totalLiabilities = MoneyUtils.addMoney(
+            MoneyUtils.addMoney(loanLiabilities, cardLiabilities),
+            MoneyUtils.addMoney(payables, vaultExtraLiabilities)
+        )
+        val netWorth = MoneyUtils.subMoney(totalAssets, totalLiabilities)
+
+        return NetWorthBreakdown(
+            liquidAssets = liquidAssets,
+            goalsAssets = goalsAssets,
+            receivables = receivables,
+            vaultUnlinkedAssets = vaultExtraAssets,
+            totalAssets = totalAssets,
+            loanLiabilities = loanLiabilities,
+            cardLiabilities = cardLiabilities,
+            payables = payables,
+            vaultUnlinkedLiabilities = vaultExtraLiabilities,
+            totalLiabilities = totalLiabilities,
+            netWorth = netWorth
+        )
+    }
+
+    /**
+     * Builds a truthful Net Worth trend over up to 6 months ending at (viewYear, viewMonth).
+     * Never invents flat history prior to the user's earliest recorded snapshot or transaction.
+     */
+    fun buildNetWorthTrend(
+        currentNetWorth: Double,
+        snapshots: List<NetWorthSnapshotEntity>,
+        transactions: List<TransactionEntity>,
+        viewYear: Int,
+        viewMonth: Int
+    ): NetWorthTrendResult {
+        val viewYmKey = MoneyUtils.yearMonthKey(viewYear, viewMonth)
+        val snapshotByYm = snapshots
+            .filter { it.date.trim().length >= 7 }
+            .sortedBy { it.date }
+            .associate { it.date.trim().take(7) to it.netWorth }
+
+        val validTxMonths = transactions
+            .map { it.date.trim().take(7) }
+            .filter { it.length == 7 && it[4] == '-' }
+        val allHistoryMonths = (snapshotByYm.keys + validTxMonths).filter { it <= viewYmKey }
+        val earliestYm = allHistoryMonths.minOrNull() ?: viewYmKey
+
+        val earliestParts = earliestYm.split("-")
+        val eYear = earliestParts.getOrNull(0)?.toIntOrNull() ?: viewYear
+        val eMonth = (earliestParts.getOrNull(1)?.toIntOrNull() ?: (viewMonth + 1)) - 1
+        val historyStartLabel = "History starts ${MoneyUtils.monthShortLabel(eYear, eMonth.coerceIn(0, 11))}"
+
+        // Collect candidate months from oldest to newest within [max(view-5, earliestYm) .. viewYm]
+        val windowMonths = (5 downTo 0).map { offset ->
+            val c = Calendar.getInstance().apply {
+                set(Calendar.YEAR, viewYear)
+                set(Calendar.MONTH, viewMonth)
+                set(Calendar.DAY_OF_MONTH, 1)
+                add(Calendar.MONTH, -offset)
+            }
+            val y = c.get(Calendar.YEAR)
+            val m = c.get(Calendar.MONTH)
+            Triple(y, m, MoneyUtils.yearMonthKey(y, m))
+        }.filter { (_, _, ym) -> ym >= earliestYm }
+
+        if (windowMonths.isEmpty()) {
+            return NetWorthTrendResult(
+                points = listOf(MoneyUtils.monthShortLabel(viewYear, viewMonth) to MoneyUtils.round2(currentNetWorth)),
+                historyStartLabel = historyStartLabel,
+                hasEnoughHistory = false,
+                usesSavedSnapshots = snapshotByYm.isNotEmpty()
+            )
+        }
+
+        // Compute monthly net worth from newest backward, anchoring on saved snapshots whenever present
+        val uniqueTxs = transactions.distinctBy { it.id }
+        val netByYm = mutableMapOf<String, Double>()
+        var runningNw = MoneyUtils.round2(currentNetWorth)
+
+        for (i in windowMonths.indices.reversed()) {
+            val (_, _, ym) = windowMonths[i]
+            val snapVal = snapshotByYm[ym]
+            if (snapVal != null) {
+                runningNw = MoneyUtils.round2(snapVal)
+                netByYm[ym] = runningNw
+            } else {
+                netByYm[ym] = runningNw
+            }
+            if (i > 0) {
+                val monthTxs = uniqueTxs.filter { it.date.trim().startsWith(ym) }
+                var inc = 0.0
+                var exp = 0.0
+                for (tx in monthTxs) {
+                    val kind = classifyTransaction(tx)
+                    when (kind) {
+                        TransactionKind.INCOME -> inc = MoneyUtils.addMoney(inc, tx.amount)
+                        TransactionKind.CONSUMPTION_EXPENSE,
+                        TransactionKind.INSURANCE_PREMIUM -> exp = MoneyUtils.addMoney(exp, tx.amount)
+                        TransactionKind.LOAN_EMI_REPAYMENT -> {
+                            // Only interest + charges reduce net worth; principal reduces both cash & loan equally
+                            val (_, intr, chg) = splitLoanEmiPayment(tx)
+                            exp = MoneyUtils.addMoney(exp, MoneyUtils.addMoney(intr, chg))
+                        }
+                        else -> Unit
+                    }
+                }
+                val netDelta = MoneyUtils.subMoney(inc, exp)
+                runningNw = MoneyUtils.subMoney(runningNw, netDelta)
+            }
+        }
+
+        val points = windowMonths.map { (y, m, ym) ->
+            MoneyUtils.monthShortLabel(y, m) to (netByYm[ym] ?: MoneyUtils.round2(currentNetWorth))
+        }
+        return NetWorthTrendResult(
+            points = points,
+            historyStartLabel = historyStartLabel,
+            hasEnoughHistory = points.size >= 2,
+            usesSavedSnapshots = snapshotByYm.isNotEmpty()
+        )
+    }
+
+    /**
+     * Generates factual, data-driven insights for a reporting period.
+     * Never prints misleading "steady" copy when expenses exceed income or data is empty.
+     */
+    fun generatePeriodInsights(
+        summary: PeriodFinancialSummary,
+        periodTransactions: List<TransactionEntity>,
+        previousTransactions: List<TransactionEntity>,
+        monthlyBudget: Double,
+        currency: String,
+        hideBalances: Boolean = false
+    ): List<FinancialInsightItem> {
+        if (summary.totalCount == 0) return emptyList()
+        fun amt(v: Double) = if (hideBalances) "$currency••••" else MoneyUtils.formatMoney(v, currency)
+
+        val out = mutableListOf<FinancialInsightItem>()
+
+        // 1. Overspending vs Income / Deficit check
+        if (summary.totalIncome <= 0.005 && summary.totalRealExpenses > 0.005) {
+            out.add(
+                FinancialInsightItem(
+                    message = "No income recorded this month against ${amt(summary.totalRealExpenses)} in real expenses.",
+                    isWarning = true
+                )
+            )
+        } else if (summary.totalIncome > 0.005 && summary.totalRealExpenses > summary.totalIncome + 0.005) {
+            val ratio = summary.totalRealExpenses / summary.totalIncome
+            val deficit = MoneyUtils.subMoney(summary.totalRealExpenses, summary.totalIncome)
+            val ratioText = String.format(Locale.US, "%.1f×", ratio)
+            out.add(
+                FinancialInsightItem(
+                    message = "Real expenses are $ratioText your income this month — shortfall of ${amt(deficit)}.",
+                    isWarning = true
+                )
+            )
+        } else if (summary.isCashDeficit && summary.totalIncome > 0.005) {
+            val deficit = abs(summary.netCashFlow)
+            out.add(
+                FinancialInsightItem(
+                    message = "Total cash outflow (${amt(summary.totalCashOutflow)}) exceeded income by ${amt(deficit)} (includes loan principal & investments).",
+                    isWarning = true
+                )
+            )
+        }
+
+        // 2. Savings rate
+        val rate = summary.savingsRatePercent
+        if (rate != null) {
+            val rounded = kotlin.math.round(rate).toInt()
+            when {
+                rate >= 20.0 -> out.add(
+                    FinancialInsightItem(
+                        message = "Savings rate is $rounded% (${amt(summary.savingsAmount)} saved after real expenses).",
+                        isWarning = false
+                    )
+                )
+                rate >= 0.0 -> out.add(
+                    FinancialInsightItem(
+                        message = "Savings rate is $rounded% (${amt(summary.savingsAmount)}) — below the 20% target.",
+                        isWarning = true
+                    )
+                )
+            }
+        }
+
+        // 3. Budget status
+        if (monthlyBudget > 0.0 && summary.totalRealExpenses > monthlyBudget + 0.005) {
+            val over = MoneyUtils.subMoney(summary.totalRealExpenses, monthlyBudget)
+            out.add(
+                FinancialInsightItem(
+                    message = "Real expenses exceeded your monthly budget by ${amt(over)}.",
+                    isWarning = true
+                )
+            )
+        }
+
+        // 4. Biggest spending category (true spending only, excluding EMIs & investments)
+        val spendingTxs = periodTransactions.distinctBy { it.id }.filter { isSpendingCategoryTransaction(it) }
+        val spendingTotal = spendingTxs.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) }
+        if (spendingTotal > 0.005) {
+            val byCat = spendingTxs.groupBy { it.category }
+                .mapValues { (_, list) -> list.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) } }
+            val topEntry = byCat.maxByOrNull { it.value }
+            if (topEntry != null) {
+                val sharePct = kotlin.math.round((topEntry.value / spendingTotal) * 100.0).toInt()
+                out.add(
+                    FinancialInsightItem(
+                        message = "${topEntry.key} is your largest spending category at $sharePct% (${amt(topEntry.value)}).",
+                        isWarning = sharePct >= 65
+                    )
+                )
+            }
+
+            // 5. Unusual single expense outlier
+            if (spendingTxs.size >= 3) {
+                val avg = spendingTotal / spendingTxs.size
+                val largest = spendingTxs.maxByOrNull { it.amount }
+                if (largest != null && largest.amount >= avg * 2.0 && largest.amount >= spendingTotal * 0.35) {
+                    val share = kotlin.math.round((largest.amount / spendingTotal) * 100.0).toInt()
+                    val label = largest.note.ifBlank { largest.category }
+                    out.add(
+                        FinancialInsightItem(
+                            message = "Unusual single expense: \"$label\" (${amt(largest.amount)}) made up $share% of monthly spending.",
+                            isWarning = true
+                        )
+                    )
+                }
+            }
+
+            // 6. Month-over-month category spike
+            val prevSpendingByCat = previousTransactions.distinctBy { it.id }
+                .filter { isSpendingCategoryTransaction(it) }
+                .groupBy { it.category }
+                .mapValues { (_, list) -> list.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) } }
+
+            var biggestSpikeCat: String? = null
+            var biggestSpikePct = 0
+            for ((cat, curAmt) in byCat) {
+                val prevAmt = prevSpendingByCat[cat] ?: 0.0
+                if (prevAmt > 0.005 && curAmt - prevAmt >= 500.0) {
+                    val pct = kotlin.math.round(((curAmt - prevAmt) / prevAmt) * 100.0).toInt()
+                    if (pct >= 25 && pct > biggestSpikePct) {
+                        biggestSpikePct = pct
+                        biggestSpikeCat = cat
+                    }
+                }
+            }
+            if (biggestSpikeCat != null) {
+                out.add(
+                    FinancialInsightItem(
+                        message = "$biggestSpikeCat spending jumped +$biggestSpikePct% compared to last month.",
+                        isWarning = true
+                    )
+                )
+            }
+        }
+
+        // 7. Loan EMI & Investment summary context
+        if (summary.totalLoanRepayments > 0.005) {
+            out.add(
+                FinancialInsightItem(
+                    message = "Loan repayments totalled ${amt(summary.totalLoanRepayments)} (${amt(summary.loanPrincipalPaid)} principal + ${amt(summary.loanInterestPaid)} interest).",
+                    isWarning = summary.totalIncome > 0.005 && summary.totalLoanRepayments > summary.totalIncome * 0.5
+                )
+            )
+        }
+        if (summary.investmentContributions > 0.005) {
+            out.add(
+                FinancialInsightItem(
+                    message = "${amt(summary.investmentContributions)} moved to Savings & Investments (tracked separately from expenses).",
+                    isWarning = false
+                )
+            )
+        }
+
+        return out.take(5)
     }
 
     /**
@@ -430,12 +884,88 @@ object FinancialAnalyticsEngine {
     }
 
     /**
-     * Detects potential duplicate entries: same date, same amount (within 0.01),
-     * same direction (income vs expense), and same payment mode / category.
+     * Checks whether a loan EMI for the exact same loan, date, and amount has already been posted.
+     * Used as a strict guard to prevent accidental double-posting of EMIs.
      */
-    fun findPotentialDuplicates(transactions: List<TransactionEntity>): List<DuplicateTransactionGroup> {
-        return transactions
+    fun hasDuplicateLoanEmi(
+        existing: List<TransactionEntity>,
+        loan: LoanEntity,
+        dateYmd: String,
+        amount: Double
+    ): Boolean {
+        val targetDate = dateYmd.trim().take(10)
+        val loanTag = "loan:${loan.id}"
+        return existing.any { tx ->
+            !tx.isIncome &&
+                tx.date.trim().take(10) == targetDate &&
+                abs(tx.amount - amount) < 0.01 &&
+                (
+                    tx.tags.split(",").any { it.trim().equals(loanTag, ignoreCase = true) } ||
+                        (classifyTransaction(tx) == TransactionKind.LOAN_EMI_REPAYMENT &&
+                            loan.name.isNotBlank() &&
+                            tx.note.contains(loan.name, ignoreCase = true))
+                    )
+        }
+    }
+
+    /**
+     * Finds suspected duplicate EMI entries matching the same loan (by tag or name),
+     * same date, and same amount (within 0.01), regardless of payment mode differences.
+     */
+    fun findDuplicateEmiGroups(
+        transactions: List<TransactionEntity>,
+        loans: List<LoanEntity> = emptyList()
+    ): List<DuplicateTransactionGroup> {
+        val emiTxs = transactions
             .distinctBy { it.id }
+            .filter { !it.isIncome && classifyTransaction(it) == TransactionKind.LOAN_EMI_REPAYMENT }
+
+        return emiTxs.groupBy { tx ->
+            val d = tx.date.trim().take(10)
+            val amtCents = kotlin.math.round(tx.amount * 100.0).toLong()
+            val tagId = extractLoanIdFromTags(tx.tags)
+            val matchedLoan = loans.firstOrNull { l -> tagId != null && l.id == tagId }
+                ?: loans.firstOrNull { l -> l.name.isNotBlank() && tx.note.contains(l.name, ignoreCase = true) }
+            val loanKey = when {
+                matchedLoan != null -> "loan:${matchedLoan.id}"
+                tagId != null -> "loan:$tagId"
+                else -> tx.note.trim().lowercase(Locale.US)
+                    .replace("emi", "")
+                    .replace("–", "")
+                    .replace("-", "")
+                    .trim()
+                    .ifBlank { "emi" }
+            }
+            "emi|$d|$amtCents|$loanKey"
+        }
+            .filter { it.value.size >= 2 }
+            .map { (k, list) ->
+                val sorted = list.sortedBy { it.id }
+                DuplicateTransactionGroup(
+                    key = k,
+                    date = sorted.first().date.trim().take(10),
+                    amount = sorted.first().amount,
+                    transactions = sorted
+                )
+            }
+            .sortedByDescending { it.date }
+    }
+
+    /**
+     * Detects potential duplicate entries: same date, same amount (within 0.01),
+     * same direction (income vs expense), and same payment mode / category,
+     * merged with loan-specific EMI duplicate groups (even if payment modes differed).
+     */
+    fun findPotentialDuplicates(
+        transactions: List<TransactionEntity>,
+        loans: List<LoanEntity> = emptyList()
+    ): List<DuplicateTransactionGroup> {
+        val uniqueTxs = transactions.distinctBy { it.id }
+        val emiGroups = findDuplicateEmiGroups(uniqueTxs, loans)
+        val emiTxIds = emiGroups.flatMap { g -> g.transactions.map { it.id } }.toSet()
+
+        val generalGroups = uniqueTxs
+            .filter { it.id !in emiTxIds }
             .groupBy { tx ->
                 val d = tx.date.trim().take(10)
                 val amtCents = kotlin.math.round(tx.amount * 100.0).toLong()
@@ -453,7 +983,8 @@ object FinancialAnalyticsEngine {
                     transactions = sorted
                 )
             }
-            .sortedByDescending { it.date }
+
+        return (emiGroups + generalGroups).sortedByDescending { it.date }
     }
 
     fun findMatchesForCandidate(
@@ -476,10 +1007,11 @@ object FinancialAnalyticsEngine {
 
     fun scanDataQuality(
         transactions: List<TransactionEntity>,
-        accounts: List<AccountEntity>
+        accounts: List<AccountEntity>,
+        loans: List<LoanEntity> = emptyList()
     ): DataQualityReport {
         val uniqueTxs = transactions.distinctBy { it.id }
-        val dups = findPotentialDuplicates(uniqueTxs)
+        val dups = findPotentialDuplicates(uniqueTxs, loans)
         val misInv = uniqueTxs.filter { looksLikeMisclassifiedInvestment(it) }
         val invalid = uniqueTxs.filter {
             it.amount <= 0.0 || it.amount.isNaN() || it.amount.isInfinite() || !MoneyUtils.isValidYmd(it.date.trim().take(10))
@@ -784,5 +1316,31 @@ object FinancialAnalyticsEngine {
                 netCashFlow = MoneyUtils.subMoney(inc, totalOut)
             )
         }
+    }
+
+    /**
+     * Returns true when a category breakdown is clearer as horizontal bars than a donut chart:
+     * 2 or fewer categories, OR any single category accounts for more than 90% of the total.
+     */
+    fun shouldUseBarFallback(sharePcts: List<Double>): Boolean {
+        if (sharePcts.isEmpty()) return false
+        return sharePcts.size <= 2 || (sharePcts.maxOrNull() ?: 0.0) > 90.0
+    }
+
+    /**
+     * Returns the top [limit] largest outflow transactions (excluding income and neutral internal transfers),
+     * sorted by amount descending then date descending.
+     */
+    fun topLargestTransactions(
+        periodTxs: List<TransactionEntity>,
+        limit: Int = 5
+    ): List<TransactionEntity> {
+        if (limit <= 0) return emptyList()
+        return periodTxs
+            .asSequence()
+            .filter { !it.isIncome && classifyTransaction(it) != TransactionKind.INTERNAL_TRANSFER }
+            .sortedWith(compareByDescending<TransactionEntity> { it.amount }.thenByDescending { it.date }.thenByDescending { it.id })
+            .take(limit)
+            .toList()
     }
 }

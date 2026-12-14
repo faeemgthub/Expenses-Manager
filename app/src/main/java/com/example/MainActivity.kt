@@ -292,6 +292,7 @@ private fun ExpenseManagerApp(
     var pendingPdfConfig by remember { mutableStateOf(Triple(FinancialReportType.MONTHLY_SUMMARY, "", "")) }
     var showSpendingFlow by remember { mutableStateOf(false) }
     var showFinancialTools by remember { mutableStateOf(false) }
+    var showFamilyVault by remember { mutableStateOf(false) }
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
@@ -641,7 +642,6 @@ private fun ExpenseManagerApp(
         MainTab.TRANSACTIONS -> Icons.Rounded.ReceiptLong
         MainTab.DEBTS -> Icons.Rounded.CreditCard
         MainTab.INSIGHTS -> Icons.Rounded.DonutLarge
-        MainTab.VAULT -> Icons.Rounded.VerifiedUser
         MainTab.MORE -> Icons.Rounded.Tune
     }
 
@@ -665,7 +665,7 @@ private fun ExpenseManagerApp(
                                 selected = uiState.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = { Icon(tabIcon(tab), contentDescription = tab.title) },
-                                label = { Text(if (tab == MainTab.VAULT) "Family Vault" else tab.title, maxLines = 1) },
+                                label = { Text(tab.title, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = mc.navIndicator,
                                     selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -868,6 +868,10 @@ private fun ExpenseManagerApp(
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.PayCard(card)
                                         },
+                                        onPayInsurance = { ins ->
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.PayInsurance(ins)
+                                        },
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
                                         onScanReceipt = { launchReceiptScanner() },
@@ -966,10 +970,6 @@ private fun ExpenseManagerApp(
                                         onOpenFinancialTools = { showFinancialTools = true },
                                         widgetReportFilter = widgetReportFilter
                                     )
-                                    MainTab.VAULT -> FamilyVaultScreen(
-                                        vaultViewModel = vaultViewModel,
-                                        listState = vaultListState
-                                    )
                                     MainTab.MORE -> MoreScreen(
                                         uiState = uiState,
                                         alerts = alerts,
@@ -1045,7 +1045,7 @@ private fun ExpenseManagerApp(
                                             requestNotificationsIfNeeded()
                                             viewModel.triggerTestRecurringReminder()
                                         },
-                                        onOpenFamilyVault = { viewModel.selectTab(MainTab.VAULT) },
+                                        onOpenFamilyVault = { showFamilyVault = true },
                                         onOpenFinancialTools = { showFinancialTools = true },
                                         onEditTransfer = { tr ->
                                             clearOcrPrefills()
@@ -1240,7 +1240,7 @@ private fun ExpenseManagerApp(
         if (showFinancialTools) {
             FinancialToolsSheet(
                 uiState = uiState,
-                onReclassifyTransaction = viewModel::reclassifyTransaction,
+                onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
                 onEditTransaction = { tx ->
                     showFinancialTools = false
                     clearOcrPrefills()
@@ -1250,6 +1250,8 @@ private fun ExpenseManagerApp(
                     addSheetInitialPm = tx.paymentMode
                     showAddTxSheet = true
                 },
+                onDeleteTransaction = viewModel::deleteTransaction,
+                onDismissDuplicateGroup = viewModel::dismissDuplicateGroup,
                 onAdjustBalances = {
                     showFinancialTools = false
                     showAdjustBalancesSheet = true
@@ -1262,6 +1264,32 @@ private fun ExpenseManagerApp(
                 },
                 onClose = { showFinancialTools = false }
             )
+        }
+
+        // Family Legacy Vault Full-Screen Overlay (single entry point from More screen)
+        if (showFamilyVault) {
+            BackHandler { showFamilyVault = false }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    FamilyVaultScreen(
+                        vaultViewModel = vaultViewModel,
+                        listState = vaultListState,
+                        onBack = { showFamilyVault = false },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                    )
+                }
+            }
         }
 
         // Multi-Template Financial PDF Report Full-Screen Overlay
@@ -1392,6 +1420,7 @@ private fun ExpenseManagerApp(
                                     if (info.commitSha.isNotBlank()) add("Commit ${info.commitSha}")
                                     if (info.versionCode > 0) add("Build ${info.versionCode}")
                                     if (info.signingSha256.isNotBlank()) add("Key ${AppUpdateManager.shortFingerprint(info.signingSha256)}")
+                                    if (info.apkSha256.isNotBlank()) add("SHA-256 ${info.apkSha256.take(12)}…")
                                 }
                                 if (metaParts.isNotEmpty()) {
                                     Text(
@@ -1400,6 +1429,12 @@ private fun ExpenseManagerApp(
                                         color = mc.mutedText
                                     )
                                 }
+                                Text(
+                                    text = "Verified before install: matching app signing key" +
+                                        if (info.apkSha256.isNotBlank()) " & SHA-256 checksum." else ".",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.income
+                                )
                             }
                         }
                     }

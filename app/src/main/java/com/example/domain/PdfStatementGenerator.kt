@@ -189,7 +189,9 @@ object PdfStatementGenerator {
             transfers = state.transfers,
             accounts = state.accounts,
             startYmd = startYmd,
-            endYmd = endYmd
+            endYmd = endYmd,
+            allTransactionsForBalance = state.transactions,
+            loans = state.loans
         )
         val accountSummaries = FinancialAnalyticsEngine.summarizeByAccount(
             accounts = state.accounts,
@@ -218,7 +220,7 @@ object PdfStatementGenerator {
 
         val genTimestamp = MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis())
         val currencyCode = MoneyUtils.currencyCode(state.currency)
-        fun fmt(v: Double): String = MoneyUtils.formatMoney(v, state.currency)
+        fun fmt(v: Double): String = MoneyUtils.formatMoneyExact2(v, state.currency)
 
         // Two-pass rendering so every page gets exact "Page X of Y"
         val pass1 = PdfDocument()
@@ -422,22 +424,22 @@ object PdfStatementGenerator {
             }
             val kpis = listOf(
                 Triple("TOTAL INCOME", fmt(summary.totalIncome), GREEN),
-                Triple("CONSUMPTION EXP.", fmt(summary.consumptionExpenses), RED),
-                Triple("TOTAL CASH OUTFLOW", fmt(summary.totalCashOutflow), ESPRESSO),
-                Triple("NET CASH FLOW", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
+                Triple("REAL EXPENSES", fmt(summary.totalRealExpenses), RED),
+                Triple("LOAN REPAYMENTS", fmt(summary.totalLoanRepayments), COPPER),
+                Triple("NET SAVINGS", (if (summary.savingsAmount >= 0) "+" else "-") + fmt(abs(summary.savingsAmount)), if (summary.savingsAmount >= 0) GREEN else RED)
             )
             kpis.forEachIndexed { i, (lbl, v, col) ->
                 val bx = MARGIN_L + 10f + i * colW
                 text(c, lbl, bx, y + 18f, 7.2f, true, TEXT_MUTED, maxWidth = colW - 14f)
                 text(c, v, bx, y + 37f, 11.5f, true, col, maxWidth = colW - 14f)
                 if (i == 3) {
-                    text(c, "Savings: $savingsStr", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                    text(c, "Savings rate: $savingsStr", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
                 } else if (i == 2) {
-                    text(c, "Closing Bal: ${fmt(summary.closingBalance)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                    text(c, "Principal ${fmt(summary.loanPrincipalPaid)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
                 } else if (i == 1) {
-                    text(c, "Loan EMIs: ${fmt(summary.totalLoanRepayments)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                    text(c, "Incl. interest ${fmt(summary.loanInterestPaid)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
                 } else {
-                    text(c, "Opening Bal: ${fmt(summary.openingBalance)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                    text(c, "Closing Bal: ${fmt(summary.closingBalance)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
                 }
             }
             y += 78f
@@ -448,15 +450,17 @@ object PdfStatementGenerator {
         drawKeyValueTable(
             listOf(
                 Triple("Total Income (${summary.incomeCount} entries)", fmt(summary.totalIncome), GREEN),
-                Triple("Actual Consumption Expenses", fmt(summary.consumptionExpenses), RED),
-                Triple("Loan Repayments — Principal Paid", fmt(summary.loanPrincipalPaid), COPPER),
-                Triple("Loan Repayments — Interest Paid", fmt(summary.loanInterestPaid), AMBER),
-                Triple("Loan Charges & Fees", fmt(summary.loanChargesPaid), TEXT_MUTED),
-                Triple("Investments & Savings Contributions (Excluded from consumption)", fmt(summary.investmentContributions), COPPER_LIGHT),
-                Triple("Insurance Premiums Paid", fmt(summary.insurancePremiums), ESPRESSO),
-                Triple("Credit Card Bill Payments", fmt(summary.creditCardPayments), TEXT_MUTED),
+                Triple("Real Expenses (Consumption + Loan Interest + Insurance)", fmt(summary.totalRealExpenses), RED),
+                Triple("  • Consumption Spending", fmt(summary.consumptionExpenses), RED),
+                Triple("  • Loan Interest Paid (Expense part of EMI)", fmt(summary.loanInterestPaid), AMBER),
+                Triple("  • Insurance Premiums Paid", fmt(summary.insurancePremiums), ESPRESSO),
+                Triple("Loan Repayments — Principal Paid (Debt reduction, not expense)", fmt(summary.loanPrincipalPaid), COPPER),
+                Triple("Loan Repayments — Total EMI (${summary.loanEmiCount} entries)", fmt(summary.totalLoanRepayments), COPPER),
+                Triple("Savings & Investments (${summary.investmentCount} entries, excluded from spending)", fmt(summary.investmentContributions), COPPER_LIGHT),
+                Triple("Credit Card Bill Payments (Liability settlement)", fmt(summary.creditCardPayments), TEXT_MUTED),
                 Triple("Internal Transfers (Neutral to P&L)", fmt(summary.internalTransfers), TEXT_MUTED),
                 Triple("Total Cash Outflow (All non-transfer debits)", fmt(summary.totalCashOutflow), ESPRESSO),
+                Triple("Net Savings (Income - Real Expenses)", (if (summary.savingsAmount >= 0) "+" else "-") + fmt(abs(summary.savingsAmount)), if (summary.savingsAmount >= 0) GREEN else RED),
                 Triple("Net Cash Flow (Income - Total Cash Outflow)", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
             )
         )
@@ -497,13 +501,86 @@ object PdfStatementGenerator {
 
         if (reportType == FinancialReportType.CATEGORY_ANALYSIS || reportType == FinancialReportType.MONTHLY_SUMMARY || reportType == FinancialReportType.EXPENSE_REPORT) {
             val catGroups = periodTxs
-                .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.CONSUMPTION_EXPENSE }
+                .filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) }
                 .groupBy { it.category }
-                .map { (cat, list) -> Triple(cat, list.size, list.sumOf { it.amount }) }
+                .map { (cat, list) -> Triple(cat, list.size, list.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) }) }
                 .sortedByDescending { it.third }
             if (catGroups.isNotEmpty()) {
-                sectionTitle("Consumption Expense Breakdown by Category")
-                val totalCons = max(0.01, summary.consumptionExpenses)
+                sectionTitle("Spending Breakdown by Category (Excludes Loan EMIs & Savings)")
+                val totalCons = max(0.01, catGroups.fold(0.0) { acc, g -> MoneyUtils.addMoney(acc, g.third) })
+
+                // Visual Spending Breakdown Donut Chart + Legend
+                val chartPalette = intArrayOf(
+                    COPPER,
+                    Color.parseColor("#2A7F62"),
+                    Color.parseColor("#3B6FA0"),
+                    AMBER,
+                    Color.parseColor("#7C4D8A"),
+                    Color.parseColor("#C45B4D"),
+                    Color.parseColor("#6B5E57")
+                )
+                val chartSlices: List<Pair<String, Double>> = if (catGroups.size <= 6) {
+                    catGroups.map { it.first to it.third }
+                } else {
+                    val top6 = catGroups.take(6).map { it.first to it.third }
+                    val otherAmt = catGroups.drop(6).fold(0.0) { acc, g -> MoneyUtils.addMoney(acc, g.third) }
+                    top6 + ("Other (${catGroups.size - 6})" to otherAmt)
+                }
+
+                ensureSpace(132f)
+                run {
+                    val c = canvas!!
+                    pFill.color = BG_WARM
+                    c.drawRoundRect(RectF(MARGIN_L, y, MARGIN_R, y + 120f), 8f, 8f, pFill)
+                    pStroke.color = BORDER
+                    pStroke.strokeWidth = 0.7f
+                    c.drawRoundRect(RectF(MARGIN_L, y, MARGIN_R, y + 120f), 8f, 8f, pStroke)
+
+                    val cx = MARGIN_L + 78f
+                    val cy = y + 60f
+                    val outerR = 46f
+                    val innerR = 26f
+                    val oval = RectF(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+
+                    var startAngle = -90f
+                    chartSlices.forEachIndexed { idx, (_, amt) ->
+                        val sweep = ((amt / totalCons) * 360.0).toFloat().coerceAtLeast(1.5f)
+                        pFill.color = chartPalette[idx % chartPalette.size]
+                        c.drawArc(oval, startAngle, sweep, true, pFill)
+                        startAngle += sweep
+                    }
+
+                    // Donut hole + center total
+                    pFill.color = BG_WARM
+                    c.drawCircle(cx, cy, innerR, pFill)
+                    text(c, "SPENT", cx, cy - 3f, 6.8f, true, TEXT_MUTED, Paint.Align.CENTER)
+                    text(c, fmt(totalCons), cx, cy + 9f, 7.6f, true, ESPRESSO, Paint.Align.CENTER, maxWidth = innerR * 1.9f)
+
+                    // Right-side legend
+                    val legendX = MARGIN_L + 150f
+                    var ly = y + 19f
+                    val rowStep = 14.5f
+                    chartSlices.forEachIndexed { idx, (name, amt) ->
+                        val pct = (amt / totalCons) * 100.0
+                        pFill.color = chartPalette[idx % chartPalette.size]
+                        c.drawRoundRect(RectF(legendX, ly - 7f, legendX + 8f, ly + 1f), 2f, 2f, pFill)
+                        text(c, name, legendX + 14f, ly, 8.2f, true, ESPRESSO, maxWidth = 175f)
+                        text(
+                            c,
+                            String.format(Locale.US, "%.1f%%", pct),
+                            MARGIN_R - 108f,
+                            ly,
+                            8f,
+                            false,
+                            TEXT_MUTED,
+                            Paint.Align.RIGHT
+                        )
+                        text(c, fmt(amt), MARGIN_R - 12f, ly, 8.2f, true, ESPRESSO, Paint.Align.RIGHT)
+                        ly += rowStep
+                    }
+                    y += 128f
+                }
+
                 ensureSpace(22f)
                 val c0 = canvas!!
                 pFill.color = BG_HEADER
@@ -564,28 +641,31 @@ object PdfStatementGenerator {
 
         if (reportType == FinancialReportType.NET_WORTH_REPORT) {
             sectionTitle("Net Worth Statement")
-            val liquid = state.accounts.sumOf { it.balance }
-            val goals = state.goals.sumOf { it.savedAmount }
-            val iouLent = state.ious.filter { !it.isSettled && it.isLent }.sumOf { it.amount }
-            val totalAssets = MoneyUtils.round2(liquid + goals + iouLent)
-            val loansTotal = state.loans.sumOf { it.outstanding }
-            val cardsTotal = state.cards.sumOf { it.outstanding }
-            val iouBorrowed = state.ious.filter { !it.isSettled && !it.isLent }.sumOf { it.amount }
-            val totalLiab = MoneyUtils.round2(loansTotal + cardsTotal + iouBorrowed)
-            val nw = MoneyUtils.subMoney(totalAssets, totalLiab)
-            drawKeyValueTable(
-                listOf(
-                    Triple("Liquid Bank & Cash Balances", fmt(liquid), GREEN),
-                    Triple("Savings Goals Accumulated", fmt(goals), GREEN),
-                    Triple("Receivables (Lent IOUs)", fmt(iouLent), GREEN),
-                    Triple("Total Recorded Assets", fmt(totalAssets), GREEN),
-                    Triple("Active Loans Outstanding", fmt(loansTotal), RED),
-                    Triple("Credit Card Dues", fmt(cardsTotal), RED),
-                    Triple("Payables (Borrowed IOUs)", fmt(iouBorrowed), RED),
-                    Triple("Total Recorded Liabilities", fmt(totalLiab), RED),
-                    Triple("NET WORTH (Assets - Liabilities)", (if (nw >= 0) "+" else "-") + fmt(abs(nw)), if (nw >= 0) GREEN else RED)
+            val nwB = state.netWorthBreakdown
+            val rows = mutableListOf(
+                Triple("Liquid Bank & Cash Balances", fmt(nwB.liquidAssets), GREEN),
+                Triple("Savings Goals Accumulated", fmt(nwB.goalsAssets), GREEN),
+                Triple("Receivables (Lent IOUs)", fmt(nwB.receivables), GREEN)
+            )
+            if (nwB.vaultUnlinkedAssets > 0.0) {
+                rows.add(Triple("Vault Investments & Physical Assets", fmt(nwB.vaultUnlinkedAssets), GREEN))
+            }
+            rows.add(Triple("Total Recorded Assets", fmt(nwB.totalAssets), GREEN))
+            rows.add(Triple("Active Loans Outstanding", fmt(nwB.loanLiabilities), RED))
+            rows.add(Triple("Credit Card Dues", fmt(nwB.cardLiabilities), RED))
+            rows.add(Triple("Payables (Borrowed IOUs)", fmt(nwB.payables), RED))
+            if (nwB.vaultUnlinkedLiabilities > 0.0) {
+                rows.add(Triple("Other Vault Liabilities", fmt(nwB.vaultUnlinkedLiabilities), RED))
+            }
+            rows.add(Triple("Total Recorded Liabilities", fmt(nwB.totalLiabilities), RED))
+            rows.add(
+                Triple(
+                    "NET WORTH (Assets - Liabilities)",
+                    (if (nwB.netWorth >= 0) "+" else "-") + fmt(abs(nwB.netWorth)),
+                    if (nwB.netWorth >= 0) GREEN else RED
                 )
             )
+            drawKeyValueTable(rows)
         }
 
         if (yearlyRows.isNotEmpty()) {
@@ -624,6 +704,48 @@ object PdfStatementGenerator {
                 y += 18f
             }
             y += 12f
+        }
+
+        // 3B. LARGEST TRANSACTIONS (TOP 5)
+        if (reportType == FinancialReportType.MONTHLY_SUMMARY ||
+            reportType == FinancialReportType.EXPENSE_REPORT ||
+            reportType == FinancialReportType.CATEGORY_ANALYSIS ||
+            reportType == FinancialReportType.YEARLY_FINANCIAL ||
+            reportType == FinancialReportType.CASH_FLOW_ANALYSIS
+        ) {
+            val topFive = FinancialAnalyticsEngine.topLargestTransactions(periodTxs, limit = 5)
+            if (topFive.isNotEmpty()) {
+                sectionTitle("Largest Transactions (Top ${topFive.size})")
+                ensureSpace(22f)
+                val cTop0 = canvas!!
+                pFill.color = BG_HEADER
+                cTop0.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                text(cTop0, "#", MARGIN_L + 6f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(cTop0, "Date", MARGIN_L + 26f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(cTop0, "Description", MARGIN_L + 92f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(cTop0, "Category / Type", MARGIN_L + 312f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(cTop0, "Amount", MARGIN_R - 6f, y + 12.5f, 7.8f, true, ESPRESSO, Paint.Align.RIGHT)
+                y += 18f
+
+                topFive.forEachIndexed { idx, tx ->
+                    ensureSpace(18f)
+                    val c = canvas!!
+                    pFill.color = if (idx % 2 == 0) Color.WHITE else BG_WARM
+                    c.drawRect(MARGIN_L, y, MARGIN_R, y + 17.5f, pFill)
+                    pStroke.color = BORDER
+                    pStroke.strokeWidth = 0.35f
+                    c.drawLine(MARGIN_L, y + 17.5f, MARGIN_R, y + 17.5f, pStroke)
+                    val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
+                    val catText = if (kind == TransactionKind.CONSUMPTION_EXPENSE) tx.category else "${tx.category} (${kind.label})"
+                    text(c, "${idx + 1}", MARGIN_L + 6f, y + 12f, 8f, true, COPPER)
+                    text(c, MoneyUtils.formatDisplayDate(tx.date), MARGIN_L + 26f, y + 12f, 7.8f, false, TEXT_MUTED)
+                    text(c, tx.note.ifBlank { tx.category }, MARGIN_L + 92f, y + 12f, 8f, true, ESPRESSO, maxWidth = 212f)
+                    text(c, catText, MARGIN_L + 312f, y + 12f, 7.6f, false, TEXT_MUTED, maxWidth = 115f)
+                    text(c, fmt(tx.amount), MARGIN_R - 6f, y + 12f, 8.3f, true, RED, Paint.Align.RIGHT)
+                    y += 17.5f
+                }
+                y += 12f
+            }
         }
 
         // 4. COMPLETE PAGINATED TRANSACTION LEDGER (ZERO TRUNCATION!)

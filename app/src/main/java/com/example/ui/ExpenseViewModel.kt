@@ -8,13 +8,22 @@ import com.example.BuildConfig
 import com.example.data.*
 import com.example.domain.AppUpdateInfo
 import com.example.domain.AppUpdateManager
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.GoogleDriveSyncManager
+import com.example.domain.InsuranceUtils
 import com.example.domain.MoneyUtils
+import com.example.domain.NetWorthBreakdown
+import com.example.domain.PeriodFinancialSummary
 import com.example.domain.RecurringReminderManager
 import com.example.domain.SecurityUtils
 import com.example.domain.TransactionKind
 import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateInstallReceiver
+import com.example.vault.data.VaultAsset
+import com.example.vault.data.VaultBankAccount
+import com.example.vault.data.VaultInvestment
+import com.example.vault.data.VaultLiability
+import com.example.vault.data.VaultRepository
 import com.example.widget.TodaySpendWidgetProvider
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -22,6 +31,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.min
 
 sealed interface UpdateInstallState {
@@ -49,7 +59,6 @@ enum class MainTab(val title: String) {
     TRANSACTIONS("Activity"),
     DEBTS("Accounts"),
     INSIGHTS("Reports"),
-    VAULT("Vault"),
     MORE("More")
 }
 
@@ -75,7 +84,8 @@ enum class TxTypeFilter(val label: String) {
 enum class RecurringItemSource(val label: String) {
     MANUAL("Recurring"),
     LOAN_EMI("Loan EMI"),
-    CREDIT_CARD("Card Due")
+    CREDIT_CARD("Card Due"),
+    INSURANCE("Insurance")
 }
 
 data class RecurringItemStatus(
@@ -89,6 +99,8 @@ data class RecurringItemStatus(
     val entity: RecurringEntity? = null,
     val loan: LoanEntity? = null,
     val card: CreditCardEntity? = null,
+    val insurance: InsuranceEntity? = null,
+    val dueDateYmd: String = "",
     val isPostedForMonth: Boolean,
     val isSkippedForMonth: Boolean,
     val isPendingConfirmation: Boolean,
@@ -102,6 +114,7 @@ data class RecurringMonthSummary(
     val manualRecurringTotal: Double,
     val loanEmiTotal: Double,
     val cardOutstandingTotal: Double,
+    val insuranceDueTotal: Double = 0.0,
     val postedCount: Int,
     val pendingCount: Int,
     val skippedCount: Int,
@@ -152,10 +165,33 @@ data class ExpenseUiState(
     val updateStatusMsg: String = "",
     val updateBannerDismissed: Boolean = false,
     val isSyncingDrive: Boolean = false,
-    val pendingEncryptedDrivePayload: String? = null
+    val pendingEncryptedDrivePayload: String? = null,
+    val vaultBanks: List<VaultBankAccount> = emptyList(),
+    val vaultInvestments: List<VaultInvestment> = emptyList(),
+    val vaultAssets: List<VaultAsset> = emptyList(),
+    val vaultLiabilities: List<VaultLiability> = emptyList(),
+    val netWorthBreakdown: NetWorthBreakdown = NetWorthBreakdown.EMPTY,
+    val dismissedDuplicateKeys: Set<String> = emptySet()
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
+
+    /** Single shared period summary used by Home, Activity, Reports, and PDF. */
+    fun periodSummary(year: Int = viewYear, month: Int = viewMonth): PeriodFinancialSummary {
+        val cal = Calendar.getInstance().apply { set(year, month, 1) }
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val startYmd = MoneyUtils.formatYmd(year, month, 1)
+        val endYmd = MoneyUtils.formatYmd(year, month, maxDay)
+        return FinancialAnalyticsEngine.summarizePeriod(
+            transactions = transactions,
+            transfers = transfers,
+            accounts = accounts,
+            startYmd = startYmd,
+            endYmd = endYmd,
+            allTransactionsForBalance = transactions,
+            loans = loans
+        )
+    }
 
     fun categoryInfo(name: String): CategoryEntity {
         if (name == "Income") return CategoryEntity("Income", "💰", "#16A34A")
@@ -312,7 +348,9 @@ data class ExpenseUiState(
         val postedRecurringTxs = monthItems.filter { !it.isIncome && hasTag(it, "recurring") }
         val postedEmiTxs = monthItems.filter { !it.isIncome && hasTag(it, "emi") }
         val postedCardPayTxs = monthItems.filter { !it.isIncome && hasTag(it, "card-payment") }
+        val postedInsuranceTxs = monthItems.filter { !it.isIncome && (hasTag(it, "insurance") || it.txKind == "INSURANCE_PREMIUM") }
         val monthIncome = monthItems.filter { it.isIncome }.sumOf { it.amount }
+        val viewYmPrefix = String.format(Locale.US, "%04d-%02d", year, month + 1)
 
         // 1. Manual recurring bills, SIPs & subscriptions
         val manualStatuses = recurring.map { r ->
@@ -320,18 +358,20 @@ data class ExpenseUiState(
             val postedForMonth = matchedTx || (viewYm <= curYm && (r.lastPostedYearMonth ?: -1) >= viewYm)
             val skippedForMonth = !postedForMonth && ("${r.id}:$viewYm" in prefs.skippedRecurringKeys)
             val clampedDue = min(r.dayOfMonth.coerceAtLeast(1), maxDayInView)
+            val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
+            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !postedForMonth && !skippedForMonth
 
             val (dueLabel, dueSoon) = when {
-                postedForMonth -> "Done" to false
-                skippedForMonth -> "Skipped" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Confirm?" else "Due day $clampedDue · Confirm?") to true
+                postedForMonth -> "Paid · $dueDateStr" to false
+                skippedForMonth -> "Skipped · $dueDateStr" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(r.dayOfMonth)
-                    info.label to (info.daysUntil <= 3)
+                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
                 }
-                else -> "Day ${r.dayOfMonth}" to false
+                else -> "Due $dueDateStr" to false
             }
             RecurringItemStatus(
                 key = "rec_${r.id}",
@@ -340,8 +380,9 @@ data class ExpenseUiState(
                 amount = r.amount,
                 category = r.category,
                 dayOfMonth = r.dayOfMonth,
-                subtitle = "${r.category} · Day ${r.dayOfMonth}",
+                subtitle = "${r.category} · $dueDateStr",
                 entity = r,
+                dueDateYmd = dueYmd,
                 isPostedForMonth = postedForMonth,
                 isSkippedForMonth = skippedForMonth,
                 isPendingConfirmation = pendingConfirmation,
@@ -363,17 +404,19 @@ data class ExpenseUiState(
             }
             val dueDay = loan.dueDay.coerceIn(1, 31)
             val clampedDue = min(dueDay, maxDayInView)
+            val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
+            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !emiPaidThisMonth && loan.outstanding > 0.0
 
             val (dueLabel, dueSoon) = when {
-                emiPaidThisMonth -> "Paid" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Pay?" else "Due day $clampedDue · Pay?") to true
+                emiPaidThisMonth -> "Paid · $dueDateStr" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(dueDay)
-                    info.label to (info.daysUntil <= 3)
+                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
                 }
-                else -> "Day $dueDay" to false
+                else -> "Due $dueDateStr" to false
             }
             RecurringItemStatus(
                 key = "loan_${loan.id}",
@@ -382,8 +425,9 @@ data class ExpenseUiState(
                 amount = emiAmount,
                 category = "Bills",
                 dayOfMonth = dueDay,
-                subtitle = "Loan EMI · Day $dueDay",
+                subtitle = "Loan EMI · $dueDateStr",
                 loan = loan,
+                dueDateYmd = dueYmd,
                 isPostedForMonth = emiPaidThisMonth,
                 isSkippedForMonth = false,
                 isPendingConfirmation = pendingConfirmation,
@@ -404,17 +448,19 @@ data class ExpenseUiState(
             val displayAmount = if (isFullyPaid) paidCardAmount else remainingDue
             val dueDay = card.dueDay.coerceIn(1, 31)
             val clampedDue = min(dueDay, maxDayInView)
+            val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
+            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !isFullyPaid && remainingDue > 0.01
 
             val (dueLabel, dueSoon) = when {
-                isFullyPaid -> "Paid" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · Pay?" else "Due day $clampedDue · Pay?") to true
+                isFullyPaid -> "Paid · $dueDateStr" to false
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(dueDay)
-                    info.label to (info.daysUntil <= 3)
+                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
                 }
-                else -> "Day $dueDay" to false
+                else -> "Due $dueDateStr" to false
             }
             val last4Suffix = if (card.last4.isNotBlank()) " ••${card.last4}" else ""
             RecurringItemStatus(
@@ -424,8 +470,9 @@ data class ExpenseUiState(
                 amount = displayAmount,
                 category = "Bills",
                 dayOfMonth = dueDay,
-                subtitle = "Card Outstanding · Day $dueDay",
+                subtitle = "Card Due · $dueDateStr",
                 card = card,
+                dueDateYmd = dueYmd,
                 isPostedForMonth = isFullyPaid,
                 isSkippedForMonth = false,
                 isPendingConfirmation = pendingConfirmation,
@@ -434,16 +481,70 @@ data class ExpenseUiState(
             )
         }
 
-        val statuses = (manualStatuses + loanStatuses + cardStatuses)
-            .sortedWith(compareBy<RecurringItemStatus> { it.dayOfMonth }.thenBy { it.source.ordinal })
+        // 4. Automatically included Insurance renewals due in the viewed month (or overdue / within 30 days on current month)
+        val insuranceStatuses = insurances.mapNotNull { ins ->
+            if (ins.premiumAmount <= 0.0 || ins.frequency.equals("One-Time", ignoreCase = true)) return@mapNotNull null
+            val dueYmdRaw = ins.nextDueDate.trim().take(10)
+            val paidInsTx = postedInsuranceTxs.firstOrNull {
+                it.note.contains(ins.name, ignoreCase = true) || hasTag(it, "ins:${ins.id}")
+            }
+            val paidThisMonth = paidInsTx != null
+            val daysUntil = InsuranceUtils.dueInfo(dueYmdRaw, ins.frequency).daysUntil
+            val inViewedMonth = dueYmdRaw.startsWith(viewYmPrefix)
+            val dueSoonOnCurrent = viewYm == curYm && daysUntil != null && daysUntil <= 30
+            if (!inViewedMonth && !dueSoonOnCurrent && !paidThisMonth) return@mapNotNull null
 
-        // Non-recurring expenses: exclude items already accounted for inside recurring, EMI, or credit card outstandings
+            val effectiveDueYmd = if (dueYmdRaw.length == 10) dueYmdRaw else (paidInsTx?.date?.trim()?.take(10) ?: MoneyUtils.formatYmd(year, month, 1))
+            val dueDateStr = MoneyUtils.formatDisplayDate(effectiveDueYmd)
+            val dueDayNum = effectiveDueYmd.takeLast(2).toIntOrNull()?.coerceIn(1, 31) ?: 1
+            val isOverdueOrToday = !paidThisMonth && daysUntil != null && daysUntil <= 0
+            val (dueLabel, dueSoon) = when {
+                paidThisMonth -> "Paid · $dueDateStr" to false
+                isOverdueOrToday -> (if (daysUntil == 0) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
+                daysUntil != null -> "Due $dueDateStr (in ${daysUntil}d)" to (daysUntil <= 15)
+                else -> "Due $dueDateStr" to false
+            }
+            RecurringItemStatus(
+                key = "ins_${ins.id}",
+                source = RecurringItemSource.INSURANCE,
+                name = "${ins.name} Renewal",
+                amount = if (paidThisMonth) paidInsTx!!.amount else ins.premiumAmount,
+                category = "Bills",
+                dayOfMonth = dueDayNum,
+                subtitle = "${ins.type} Insurance · $dueDateStr",
+                insurance = ins,
+                dueDateYmd = effectiveDueYmd,
+                isPostedForMonth = paidThisMonth,
+                isSkippedForMonth = false,
+                isPendingConfirmation = isOverdueOrToday,
+                dueLabel = dueLabel,
+                isDueSoon = dueSoon
+            )
+        }
+
+        // Unpaid items ALWAYS first (soonest/overdue due date first), then Paid, then Skipped
+        val statuses = (manualStatuses + loanStatuses + cardStatuses + insuranceStatuses)
+            .sortedWith(
+                compareBy<RecurringItemStatus> {
+                    when {
+                        !it.isPostedForMonth && !it.isSkippedForMonth -> 0
+                        it.isPostedForMonth -> 1
+                        else -> 2
+                    }
+                }
+                    .thenBy { it.dueDateYmd.ifBlank { "9999-99-99" } }
+                    .thenBy { it.dayOfMonth }
+                    .thenBy { it.source.ordinal }
+            )
+
+        // Non-recurring expenses: exclude items already accounted for inside recurring, EMI, insurance, or credit card outstandings
         val activeCardKeys = cardStatuses.mapNotNull { it.card?.id }.map { "c:$it" }.toSet()
         val nonRecurringSpent = monthItems.filter { tx ->
             !tx.isIncome &&
                 !hasTag(tx, "recurring") &&
                 !hasTag(tx, "emi") &&
                 !hasTag(tx, "card-payment") &&
+                !hasTag(tx, "insurance") &&
                 tx.paymentMode !in activeCardKeys
         }.sumOf { it.amount }
 
@@ -457,7 +558,10 @@ data class ExpenseUiState(
         val cardOutstandingTotal = activeStatuses
             .filter { it.source == RecurringItemSource.CREDIT_CARD }
             .sumOf { it.amount }
-        val totalRecurring = manualRecurringTotal + loanEmiTotal + cardOutstandingTotal
+        val insuranceDueTotal = activeStatuses
+            .filter { it.source == RecurringItemSource.INSURANCE }
+            .sumOf { it.amount }
+        val totalRecurring = MoneyUtils.round2(manualRecurringTotal + loanEmiTotal + cardOutstandingTotal + insuranceDueTotal)
 
         val postedCount = statuses.count { it.isPostedForMonth }
         val pendingCount = statuses.count { it.isPendingConfirmation }
@@ -507,6 +611,7 @@ data class ExpenseUiState(
             manualRecurringTotal = manualRecurringTotal,
             loanEmiTotal = loanEmiTotal,
             cardOutstandingTotal = cardOutstandingTotal,
+            insuranceDueTotal = insuranceDueTotal,
             postedCount = postedCount,
             pendingCount = pendingCount,
             skippedCount = skippedCount,
@@ -532,6 +637,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val db = ExpenseDatabase.getInstance(application)
     private val prefsRepo = PreferencesRepository(application)
     private val repo = ExpenseRepository(db.expenseDao(), prefsRepo, db)
+    private val vaultRepo = VaultRepository(db.vaultDao(), db)
 
     private val _selectedTab = MutableStateFlow(MainTab.SPEND)
     private val _viewYearMonth = MutableStateFlow(MoneyUtils.currentYearMonth())
@@ -541,6 +647,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _isLocked = MutableStateFlow(false)
     private val _pinError = MutableStateFlow("")
     private val _isInitialized = MutableStateFlow(false)
+    private val _dismissedDuplicateKeys = MutableStateFlow<Set<String>>(emptySet())
 
     private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
     private val _isCheckingUpdate = MutableStateFlow(false)
@@ -667,12 +774,42 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private data class VaultNetWorthBundle(
+        val banks: List<VaultBankAccount>,
+        val investments: List<VaultInvestment>,
+        val assets: List<VaultAsset>,
+        val liabilities: List<VaultLiability>,
+        val dismissedDupKeys: Set<String>
+    )
+
+    private val vaultNetWorthFlow: Flow<VaultNetWorthBundle> = combine(
+        vaultRepo.bankAccountsFlow,
+        vaultRepo.investmentsFlow,
+        vaultRepo.assetsFlow,
+        vaultRepo.liabilitiesFlow,
+        _dismissedDuplicateKeys
+    ) { vb, vi, va, vl, dd ->
+        VaultNetWorthBundle(vb, vi, va, vl, dd)
+    }
+
     val uiState: StateFlow<ExpenseUiState> = combine(
         dbBundleFlow,
         repo.preferences,
         uiLocalFlow,
-        syncUpdateFlow
-    ) { db, prefs, local, su ->
+        syncUpdateFlow,
+        vaultNetWorthFlow
+    ) { db, prefs, local, su, vn ->
+        val nwBreakdown = FinancialAnalyticsEngine.computeNetWorth(
+            accounts = db.accounts,
+            goals = db.goals,
+            ious = db.ious,
+            loans = db.loans,
+            cards = db.cards,
+            vaultBanks = vn.banks,
+            vaultInvestments = vn.investments,
+            vaultAssets = vn.assets,
+            vaultLiabilities = vn.liabilities
+        )
         ExpenseUiState(
             selectedTab = local.tab,
             viewYear = local.ym.first,
@@ -704,7 +841,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             updateStatusMsg = su.updateStatusMsg,
             updateBannerDismissed = su.updateBannerDismissed,
             isSyncingDrive = su.isSyncingDrive,
-            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload
+            pendingEncryptedDrivePayload = su.pendingEncryptedDrivePayload,
+            vaultBanks = vn.banks,
+            vaultInvestments = vn.investments,
+            vaultAssets = vn.assets,
+            vaultLiabilities = vn.liabilities,
+            netWorthBreakdown = nwBreakdown,
+            dismissedDuplicateKeys = vn.dismissedDupKeys
         )
     }.stateIn(
         scope = viewModelScope,
@@ -731,7 +874,33 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
         startAutoDriveSyncObserver()
         startWidgetRefreshObserver()
+        startMonthlyNetWorthSnapshotObserver()
         observeInstallEvents()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startMonthlyNetWorthSnapshotObserver() {
+        viewModelScope.launch {
+            uiState
+                .filter { it.isInitialized }
+                .map { it.netWorthBreakdown }
+                .distinctUntilChanged()
+                .debounce(1500L)
+                .collect {
+                    val s = uiState.value
+                    if (s.accounts.isNotEmpty() || s.loans.isNotEmpty() || s.cards.isNotEmpty() || s.vaultAssets.isNotEmpty()) {
+                        runCatching {
+                            repo.recordNetWorthSnapshot(
+                                dateYmd = MoneyUtils.todayYmd(),
+                                vaultBanks = s.vaultBanks,
+                                vaultInvestments = s.vaultInvestments,
+                                vaultAssets = s.vaultAssets,
+                                vaultLiabilities = s.vaultLiabilities
+                            )
+                        }
+                    }
+                }
+        }
     }
 
     private fun observeInstallEvents() {
@@ -1020,16 +1189,32 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun reclassifyTransaction(tx: TransactionEntity, newKind: TransactionKind) {
+    fun reclassifyTransaction(
+        tx: TransactionEntity,
+        newKind: TransactionKind,
+        newCategory: String? = null
+    ) {
         viewModelScope.launch {
-            repo.reclassifyTransaction(tx, newKind)
-            showToast("Reclassified as ${newKind.label}")
+            repo.reclassifyTransaction(tx, newKind, newCategory)
+            showToast("Updated as ${newKind.label}")
         }
+    }
+
+    fun dismissDuplicateGroup(groupKey: String) {
+        _dismissedDuplicateKeys.value = _dismissedDuplicateKeys.value + groupKey
+        showToast("Marked entries as intentional — kept both")
     }
 
     fun recordNetWorthSnapshot() {
         viewModelScope.launch {
-            repo.recordNetWorthSnapshot(MoneyUtils.todayYmd())
+            val s = uiState.value
+            repo.recordNetWorthSnapshot(
+                dateYmd = MoneyUtils.todayYmd(),
+                vaultBanks = s.vaultBanks,
+                vaultInvestments = s.vaultInvestments,
+                vaultAssets = s.vaultAssets,
+                vaultLiabilities = s.vaultLiabilities
+            )
             showToast("Net worth snapshot saved")
         }
     }
@@ -1088,8 +1273,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         paidFromAccountKey: String = ""
     ) {
         viewModelScope.launch {
-            repo.payLoanEmi(loan, emiAmount, extraPrepayment, date, paidFromAccountKey)
-            showToast("EMI recorded")
+            val posted = repo.payLoanEmi(loan, emiAmount, extraPrepayment, date, paidFromAccountKey)
+            if (posted) {
+                showToast("EMI recorded")
+            } else {
+                val dateLbl = MoneyUtils.formatDisplayDate(date.ifBlank { MoneyUtils.todayYmd() })
+                showToast("Duplicate blocked: ${loan.name} EMI for $dateLbl is already recorded")
+            }
         }
     }
 
@@ -1455,9 +1645,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        val normalized = AppUpdateManager.normalizeRepoSlug(trimmed)
-        if (normalized == null) {
-            onError("Enter a valid GitHub repo like username/expense-manager.")
+        val allowedOwner = AppUpdateManager.allowedRepoOwner(uiState.value.prefs.githubRepo)
+        val validated = AppUpdateManager.validateAllowedRepo(trimmed, allowedOwner)
+        val normalized = validated.getOrElse { err ->
+            onError(err.message ?: "Enter a valid GitHub repo like username/expense-manager.")
             return
         }
         viewModelScope.launch {
@@ -1477,8 +1668,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Downloads the GitHub Release APK directly inside the app, verifies its signing key and
-     * versionCode BEFORE invoking PackageInstaller, and installs in-place (bypassing Chrome).
+     * Downloads the GitHub Release APK directly inside the app, verifies its SHA-256 checksum,
+     * signing key, and versionCode BEFORE invoking PackageInstaller, and installs in-place.
      */
     fun downloadAndInstallUpdate(info: AppUpdateInfo) {
         if (_updateInstallState.value is UpdateInstallState.Downloading ||
@@ -1512,7 +1703,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            verifyAndTriggerInstall(apkFile)
+            verifyAndTriggerInstall(apkFile, info)
         }
     }
 
@@ -1526,7 +1717,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 )
                 return@launch
             }
-            verifyAndTriggerInstall(file)
+            verifyAndTriggerInstall(file, _updateInfo.value)
         }
     }
 
@@ -1536,40 +1727,72 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             showToast("APK not found; download again")
             return
         }
+        val inspection = AppUpdateManager.inspectDownloadedApk(getApplication(), file)
+        if (inspection == null || !inspection.packageMatches || !inspection.signatureMatches) {
+            showToast("Blocked: APK signature verification failed")
+            return
+        }
         if (!AppUpdateManager.openApkWithSystemInstaller(getApplication(), file)) {
             showToast("Could not launch system installer")
         }
     }
 
-    private suspend fun verifyAndTriggerInstall(apkFile: File) {
+    private suspend fun verifyAndTriggerInstall(apkFile: File, expectedInfo: AppUpdateInfo? = null) {
         val app = getApplication<Application>()
         _updateInstallState.value = UpdateInstallState.Verifying
+
+        // 1. Verify published APK SHA-256 file checksum if available in manifest / release asset / notes
+        val expectedFileSha = expectedInfo?.apkSha256.orEmpty()
+        if (expectedFileSha.isNotBlank() && !AppUpdateManager.verifyFileSha256(apkFile, expectedFileSha)) {
+            apkFile.delete()
+            _updateInstallState.value = UpdateInstallState.Failed(
+                title = "Checksum verification failed",
+                message = "The downloaded APK does not match the release SHA-256 checksum and was deleted for your safety.",
+                apkPath = null
+            )
+            return
+        }
+
+        // 2. Fail closed if APK cannot be parsed or signing certificate cannot be verified
         val inspection = AppUpdateManager.inspectDownloadedApk(app, apkFile)
-        if (inspection != null) {
-            if (!inspection.packageMatches) {
-                _updateInstallState.value = UpdateInstallState.Failed(
-                    title = "Package ID mismatch",
-                    message = "This APK has package '${inspection.packageName}' instead of '${app.packageName}'.",
-                    apkPath = apkFile.absolutePath
-                )
-                return
-            }
-            if (!inspection.signatureMatches) {
-                _updateInstallState.value = UpdateInstallState.SignatureMismatch(
-                    installedKey = AppUpdateManager.shortFingerprint(inspection.installedSha256),
-                    apkKey = AppUpdateManager.shortFingerprint(inspection.apkSha256),
-                    apkPath = apkFile.absolutePath
-                )
-                return
-            }
-            if (inspection.isDowngrade) {
-                _updateInstallState.value = UpdateInstallState.Failed(
-                    title = "Version downgrade",
-                    message = "Installed build (${inspection.installedVersionCode}) is newer than this APK (${inspection.apkVersionCode}). Push a new commit to GitHub to build a higher version.",
-                    apkPath = apkFile.absolutePath
-                )
-                return
-            }
+        if (inspection == null) {
+            apkFile.delete()
+            _updateInstallState.value = UpdateInstallState.Failed(
+                title = "Invalid APK package",
+                message = "Could not verify the downloaded APK package or signature. Installation blocked.",
+                apkPath = null
+            )
+            return
+        }
+
+        if (!inspection.packageMatches) {
+            apkFile.delete()
+            _updateInstallState.value = UpdateInstallState.Failed(
+                title = "Package ID mismatch",
+                message = "This APK has package '${inspection.packageName}' instead of '${app.packageName}'.",
+                apkPath = null
+            )
+            return
+        }
+        val expectedSigningSha = expectedInfo?.signingSha256.orEmpty()
+        val manifestSigOk = expectedSigningSha.isBlank() ||
+            inspection.apkSha256.equals(expectedSigningSha, ignoreCase = true)
+        if (!inspection.signatureMatches || !manifestSigOk) {
+            apkFile.delete()
+            _updateInstallState.value = UpdateInstallState.SignatureMismatch(
+                installedKey = AppUpdateManager.shortFingerprint(inspection.installedSha256),
+                apkKey = AppUpdateManager.shortFingerprint(inspection.apkSha256),
+                apkPath = ""
+            )
+            return
+        }
+        if (inspection.isDowngrade) {
+            _updateInstallState.value = UpdateInstallState.Failed(
+                title = "Version downgrade",
+                message = "Installed build (${inspection.installedVersionCode}) is newer than this APK (${inspection.apkVersionCode}). Push a new commit to GitHub to build a higher version.",
+                apkPath = apkFile.absolutePath
+            )
+            return
         }
 
         if (!AppUpdateManager.canRequestPackageInstalls(app)) {

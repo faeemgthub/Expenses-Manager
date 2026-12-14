@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +45,7 @@ fun VaultLockGate(
     onSetupPasscode: (String, Boolean) -> Unit,
     onUnlockPasscode: (String, (Boolean) -> Unit) -> Unit,
     onUnlockBiometricSuccess: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -77,7 +79,17 @@ fun VaultLockGate(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Spacer(modifier = Modifier.height(8.dp))
+        if (onBack != null) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                TextButton(onClick = onBack, modifier = Modifier.testTag("vault_lock_back_btn")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Back")
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
         // Executive Copper Shield Emblem
         Box(

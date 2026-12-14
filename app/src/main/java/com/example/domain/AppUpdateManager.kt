@@ -39,7 +39,8 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val releasePageUrl: String,
     val hasUpdate: Boolean,
-    val signingSha256: String = ""
+    val signingSha256: String = "",
+    val apkSha256: String = ""
 )
 
 data class ApkInspection(
@@ -90,6 +91,64 @@ object AppUpdateManager {
         if (parts.size < 2) return null
         val slug = "${parts[0]}/${parts[1]}"
         return if (REPO_SLUG_REGEX.matches(slug)) slug else null
+    }
+
+    /**
+     * Resolves the trusted repository owner for app updates.
+     * Uses BuildConfig.GITHUB_REPO owner when configured, otherwise pins to the already-configured repo owner.
+     */
+    fun allowedRepoOwner(currentConfiguredRepo: String, defaultRepo: String = BuildConfig.GITHUB_REPO): String {
+        val defSlug = normalizeRepoSlug(defaultRepo)
+        if (defSlug != null) return defSlug.substringBefore('/')
+        val curSlug = normalizeRepoSlug(currentConfiguredRepo)
+        return curSlug?.substringBefore('/').orEmpty()
+    }
+
+    /**
+     * Validates that a configured repository slug belongs to the allowed owner (when pinned),
+     * preventing accidental or malicious redirection to arbitrary third-party repositories.
+     */
+    fun validateAllowedRepo(raw: String, allowedOwner: String): Result<String> {
+        val slug = normalizeRepoSlug(raw)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid GitHub repo like username/expense-manager."))
+        if (allowedOwner.isNotBlank()) {
+            val owner = slug.substringBefore('/')
+            if (!owner.equals(allowedOwner, ignoreCase = true)) {
+                return Result.failure(
+                    SecurityException("Only repositories owned by '$allowedOwner' are allowed for in-app updates.")
+                )
+            }
+        }
+        return Result.success(slug)
+    }
+
+    /** Extracts a 64-character hex SHA-256 digest from release notes or .sha256 text files. */
+    fun extractSha256FromText(text: String): String {
+        if (text.isBlank()) return ""
+        val match = Regex("""\b([0-9A-Fa-f]{64})\b""").find(text)
+        return match?.groupValues?.get(1)?.uppercase().orEmpty()
+    }
+
+    /** Computes the SHA-256 hex digest of a downloaded APK file. */
+    fun computeFileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val r = input.read(buf)
+                if (r <= 0) break
+                md.update(buf, 0, r)
+            }
+        }
+        return md.digest().joinToString("") { "%02X".format(it) }
+    }
+
+    /** Verifies a downloaded file against an expected 64-hex SHA-256 checksum (constant-time comparison). */
+    fun verifyFileSha256(file: File, expectedSha256: String): Boolean {
+        val expected = expectedSha256.trim().replace(":", "").uppercase()
+        if (expected.length != 64 || !expected.all { it in '0'..'9' || it in 'A'..'F' }) return false
+        val actual = try { computeFileSha256(file) } catch (_: Exception) { return false }
+        return MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
     }
 
     fun isSafeGitHubUrl(url: String): Boolean {
@@ -172,7 +231,8 @@ object AppUpdateManager {
             val installedVer = getInstalledVersionCode(context)
             val installedSha = getInstalledSignatureSha256(context)
             val apkSha = extractSha256(archiveInfo)
-            val sigMatches = installedSha.isBlank() || apkSha.isBlank() ||
+            // Fail closed: both signing certificates MUST be readable and match exactly
+            val sigMatches = installedSha.isNotBlank() && apkSha.isNotBlank() &&
                 installedSha.equals(apkSha, ignoreCase = true)
 
             ApkInspection(
@@ -222,6 +282,7 @@ object AppUpdateManager {
 
                 var apkUrl = htmlUrl
                 var manifestUrl: String? = null
+                var checksumUrl: String? = null
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val a = assets.optJSONObject(i) ?: continue
@@ -231,6 +292,8 @@ object AppUpdateManager {
                             apkUrl = dl
                         } else if (name.equals("update-manifest.json", ignoreCase = true) && isSafeGitHubUrl(dl)) {
                             manifestUrl = dl
+                        } else if ((name.endsWith(".sha256", ignoreCase = true) || name.equals("SHA256SUMS", ignoreCase = true)) && isSafeGitHubUrl(dl)) {
+                            checksumUrl = dl
                         }
                     }
                 }
@@ -241,6 +304,7 @@ object AppUpdateManager {
                 var remoteNotes = relNotes
                 var remotePublished = relPublished
                 var remoteSigningSha256 = ""
+                var remoteApkSha256 = extractSha256FromText(relNotes)
 
                 if (manifestUrl != null) {
                     try {
@@ -257,6 +321,8 @@ object AppUpdateManager {
                                     remoteVersionName = mJson.optString("versionName", remoteVersionName)
                                     remoteSha = mJson.optString("commitSha", "")
                                     remoteSigningSha256 = mJson.optString("signingSha256", "")
+                                    val mApkSha = mJson.optString("apkSha256", "").trim()
+                                    if (mApkSha.length == 64) remoteApkSha256 = mApkSha.uppercase()
                                     val msg = mJson.optString("commitMessage", "").trim()
                                     if (msg.isNotEmpty()) remoteNotes = msg
                                     remotePublished = mJson.optString("publishedAt", remotePublished)
@@ -265,6 +331,25 @@ object AppUpdateManager {
                         }
                     } catch (_: Exception) {
                         // Fall back cleanly to GitHub release metadata
+                    }
+                }
+
+                if (remoteApkSha256.isBlank() && checksumUrl != null) {
+                    try {
+                        val cReq = Request.Builder()
+                            .url(checksumUrl)
+                            .header("User-Agent", "ExpenseManager-Android/${BuildConfig.VERSION_NAME}")
+                            .build()
+                        client.newCall(cReq).execute().use { cResp ->
+                            if (cResp.isSuccessful) {
+                                val cStr = cResp.body?.string().orEmpty()
+                                if (cStr.length in 64..4096) {
+                                    remoteApkSha256 = extractSha256FromText(cStr)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Optional checksum sidecar
                     }
                 }
 
@@ -292,7 +377,8 @@ object AppUpdateManager {
                         downloadUrl = safeDownload,
                         releasePageUrl = safePage,
                         hasUpdate = isNewer,
-                        signingSha256 = remoteSigningSha256
+                        signingSha256 = remoteSigningSha256,
+                        apkSha256 = remoteApkSha256
                     )
                 )
             }

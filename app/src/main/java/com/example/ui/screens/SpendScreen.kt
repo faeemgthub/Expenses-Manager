@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CreditCardEntity
+import com.example.data.InsuranceEntity
 import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
@@ -84,6 +85,7 @@ fun SpendScreen(
     onDeleteRecurring: (Long) -> Unit,
     onPayLoan: (LoanEntity) -> Unit,
     onPayCard: (CreditCardEntity) -> Unit,
+    onPayInsurance: (InsuranceEntity) -> Unit = {},
     onAdjustBalances: () -> Unit,
     onGoToTransactions: () -> Unit = {},
     onScanReceipt: () -> Unit = {},
@@ -111,30 +113,28 @@ fun SpendScreen(
 
     val bankCashSplit = remember(uiState.accounts) { MoneyUtils.splitBankAndCash(uiState.accounts) }
     val totalLiquid = bankCashSplit.total
-    val periodSummary = remember(monthItems, uiState.transfers, uiState.accounts, uiState.viewYear, uiState.viewMonth) {
-        val cal = Calendar.getInstance().apply { set(uiState.viewYear, uiState.viewMonth, 1) }
-        FinancialAnalyticsEngine.summarizePeriod(
-            transactions = monthItems,
-            transfers = uiState.transfers,
-            accounts = uiState.accounts,
-            startYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1),
-            endYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
-        )
+    val periodSummary = remember(monthItems, uiState.transfers, uiState.accounts, uiState.loans, uiState.viewYear, uiState.viewMonth) {
+        uiState.periodSummary()
     }
-    val dataQuality = remember(uiState.transactions, uiState.accounts) {
-        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
+        val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
+        raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
     }
     val monthIncome = periodSummary.totalIncome
-    val monthExpense = periodSummary.consumptionExpenses
+    val monthExpense = periodSummary.totalRealExpenses
     val monthIncomeCount = periodSummary.incomeCount
     val monthExpenseCount = periodSummary.expenseCount
-    val monthNet = periodSummary.netCashFlow
-    val prevMonthExpense = remember(prevMonthItems) { prevMonthItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
+    val monthNet = periodSummary.savingsAmount
+    val prevMonthExpense = remember(prevMonthItems, uiState.transfers, uiState.accounts, uiState.loans, uiState.viewYear, uiState.viewMonth) {
+        val (py, pm) = MoneyUtils.prevYearMonth(uiState.viewYear, uiState.viewMonth)
+        uiState.periodSummary(py, pm).totalRealExpenses
+    }
 
     val recurringSummary = remember(
         uiState.recurring,
         uiState.loans,
         uiState.cards,
+        uiState.insurances,
         uiState.transactions,
         uiState.accounts,
         uiState.prefs.monthlyBudget,
@@ -173,9 +173,9 @@ fun SpendScreen(
     }
 
     val topCategory = remember(monthItems, uiState.categories) {
-        monthItems.filter { MoneyUtils.isOperatingExpense(it) }
+        monthItems.filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) }
             .groupBy { it.category }
-            .mapValues { e -> e.value.sumOf { it.amount } }
+            .mapValues { e -> e.value.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) } }
             .maxByOrNull { it.value }
     }
 
@@ -197,22 +197,19 @@ fun SpendScreen(
     val monthShort = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
 
     val upcomingCommitments = remember(recurringSummary.items) {
-        recurringSummary.items
-            .filter { !it.isSkippedForMonth }
-            .sortedWith(
-                compareBy<RecurringItemStatus> { it.isPostedForMonth }
-                    .thenByDescending { it.isPendingConfirmation }
-                    .thenBy { it.dayOfMonth }
-            )
+        // Already sorted unpaid-first by earliest dueDateYmd in recurringMonthSummary()
+        recurringSummary.items.filter { !it.isSkippedForMonth }
     }
+
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
 
     LazyColumn(
         state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("home_screen_list"),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // ============================================================
         // A. MINIMAL TOP APP BAR
@@ -519,16 +516,20 @@ fun SpendScreen(
                             }
                         }
 
-                        Text(
-                            text = MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances),
+                        AdaptiveMoneyText(
+                            amount = totalLiquid,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
                             style = MoneyTextStyles.heroWhole.copy(
                                 fontSize = 36.sp,
                                 lineHeight = 40.sp,
                                 letterSpacing = (-1.1).sp
                             ),
                             color = if (totalLiquid < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            compactThreshold = 10_000_000.0,
+                            labelForDialog = "Available Liquid Balance",
+                            minFontSize = 20.sp,
+                            enableExactDialog = false,
                             modifier = Modifier.testTag("home_available_balance")
                         )
 
@@ -572,20 +573,17 @@ fun SpendScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = MoneyUtils.displayMoney(
-                                                bankCashSplit.bankTotal,
-                                                uiState.currency,
-                                                uiState.hideBalances,
-                                                compact = abs(bankCashSplit.bankTotal) >= 1_000_000.0
-                                            ),
+                                        AdaptiveMoneyText(
+                                            amount = bankCashSplit.bankTotal,
+                                            currency = uiState.currency,
+                                            hideBalances = uiState.hideBalances,
                                             style = MoneyTextStyles.rowAmount.copy(
                                                 fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             ),
                                             color = if (bankCashSplit.bankTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            compactThreshold = 100_000.0,
+                                            labelForDialog = "Bank Balance"
                                         )
                                     }
                                 }
@@ -626,20 +624,17 @@ fun SpendScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = MoneyUtils.displayMoney(
-                                                bankCashSplit.cashTotal,
-                                                uiState.currency,
-                                                uiState.hideBalances,
-                                                compact = abs(bankCashSplit.cashTotal) >= 1_000_000.0
-                                            ),
+                                        AdaptiveMoneyText(
+                                            amount = bankCashSplit.cashTotal,
+                                            currency = uiState.currency,
+                                            hideBalances = uiState.hideBalances,
                                             style = MoneyTextStyles.rowAmount.copy(
                                                 fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             ),
                                             color = if (bankCashSplit.cashTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            compactThreshold = 100_000.0,
+                                            labelForDialog = "Cash Balance"
                                         )
                                     }
                                 }
@@ -718,45 +713,60 @@ fun SpendScreen(
         }
 
         // ============================================================
-        // C. TWO COMPACT EQUAL-WIDTH SUMMARY CARDS (INCOME & EXPENSES)
+        // C. SINGLE COMPACT HORIZONTAL INCOME & EXPENSES ROW
         // ============================================================
         item(key = "home_income_expense_row") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                FintechFlowSummaryCard(
-                    label = "Income",
-                    amount = MoneyUtils.displayMoney(monthIncome, uiState.currency, uiState.hideBalances, compact = abs(monthIncome) >= 100000),
-                    subtitle = "$monthIncomeCount ${if (monthIncomeCount == 1) "credit" else "credits"}",
-                    icon = Icons.Rounded.ArrowDownward,
-                    accentColor = mc.income,
-                    onClick = { cashflowSheetDirection = CashflowSheetKind.INCOMING },
+            FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_income_card")
-                )
-                FintechFlowSummaryCard(
-                    label = "Expenses",
-                    amount = MoneyUtils.displayMoney(monthExpense, uiState.currency, uiState.hideBalances, compact = abs(monthExpense) >= 100000),
-                    subtitle = "$monthExpenseCount ${if (monthExpenseCount == 1) "debit" else "debits"}",
-                    icon = Icons.Rounded.ArrowUpward,
-                    accentColor = mc.danger,
-                    onClick = { cashflowSheetDirection = CashflowSheetKind.OUTGOING },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_expense_card")
-                )
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactFlowHalf(
+                        label = "Income",
+                        amount = monthIncome,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
+                        subtitle = "$monthIncomeCount ${if (monthIncomeCount == 1) "credit" else "credits"}",
+                        icon = Icons.Rounded.ArrowDownward,
+                        accentColor = mc.income,
+                        onClick = { cashflowSheetDirection = CashflowSheetKind.INCOMING },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_income_card")
+                    )
+                    VerticalDivider(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 12.dp),
+                        thickness = 0.8.dp,
+                        color = mc.dividerLine.copy(alpha = 0.7f)
+                    )
+                    CompactFlowHalf(
+                        label = "Expenses",
+                        amount = monthExpense,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
+                        subtitle = "$monthExpenseCount ${if (monthExpenseCount == 1) "debit" else "debits"}",
+                        icon = Icons.Rounded.ArrowUpward,
+                        accentColor = mc.danger,
+                        onClick = { cashflowSheetDirection = CashflowSheetKind.OUTGOING },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_expense_card")
+                    )
+                }
             }
         }
 
         // ============================================================
-        // D. CLEAN 4-COLUMN QUICK ACTION ROW
+        // D. CLEAN 4-COLUMN QUICK ACTION ROW (ZERO CLIPPING)
         // ============================================================
         item(key = "home_quick_actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 HomeQuickActionTile(
                     icon = Icons.Rounded.RemoveCircleOutline,
@@ -894,7 +904,7 @@ fun SpendScreen(
                 FintechSectionHeader(
                     title = "Upcoming Commitments",
                     subtitle = if (upcomingCommitments.isEmpty()) {
-                        "Bills, EMIs & card dues"
+                        "Bills, EMIs, cards & insurance renewals"
                     } else {
                         "${MoneyUtils.displayMoney(recurringSummary.upcomingAmount, uiState.currency, uiState.hideBalances)} left · ${recurringSummary.postedCount}/${recurringSummary.items.size} paid"
                     },
@@ -932,7 +942,7 @@ fun SpendScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Track rent, SIPs, EMIs & bills",
+                                    text = "Track rent, SIPs, EMIs & renewals",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -968,6 +978,7 @@ fun SpendScreen(
                                         }
                                         RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
                                         RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                                        RecurringItemSource.INSURANCE -> item.insurance?.let(onPayInsurance)
                                     }
                                 }
                             )
@@ -978,15 +989,22 @@ fun SpendScreen(
         }
 
         // ============================================================
-        // G. FINANCIAL INSIGHT (CONCISE 1–2 ROW MODULE)
+        // G. FINANCIAL INSIGHT (CONCISE 2-LINE WRAPPED MODULE)
         // ============================================================
         item(key = "home_insight_section") {
+            val topInsight = remember(periodSummary, monthItems, prevMonthItems, uiState.prefs.monthlyBudget, uiState.currency, uiState.hideBalances) {
+                FinancialAnalyticsEngine.generatePeriodInsights(
+                    summary = periodSummary,
+                    periodTransactions = monthItems,
+                    previousTransactions = prevMonthItems,
+                    monthlyBudget = uiState.prefs.monthlyBudget,
+                    currency = uiState.currency,
+                    hideBalances = uiState.hideBalances
+                ).firstOrNull()
+            }
             val topSharePct = if (monthExpense > 0.0 && topCategory != null) {
                 ((topCategory.value / monthExpense) * 100.0).roundToInt()
             } else 0
-            val momDiffPct = if (prevMonthExpense > 0.0 && monthExpense > 0.0) {
-                (((monthExpense - prevMonthExpense) / prevMonthExpense) * 100.0).roundToInt()
-            } else null
 
             FintechCard(
                 contentPadding = 0.dp,
@@ -997,21 +1015,15 @@ fun SpendScreen(
             ) {
                 FintechSettingsRow(
                     icon = Icons.Rounded.AutoGraph,
-                    iconTint = MaterialTheme.colorScheme.primary,
+                    iconTint = if (topInsight?.isWarning == true) mc.danger else MaterialTheme.colorScheme.primary,
                     title = if (topCategory != null) {
                         "Top spend: ${topCategory.key} ($topSharePct%)"
                     } else {
                         "Financial Insights"
                     },
-                    subtitle = when {
-                        momDiffPct != null && momDiffPct > 5 -> "Spending is up $momDiffPct% vs last month"
-                        momDiffPct != null && momDiffPct < -5 -> "Spending is down ${abs(momDiffPct)}% vs last month"
-                        monthIncome > 0.0 -> {
-                            val rate = ((monthNet / monthIncome) * 100.0).roundToInt()
-                            "Savings rate is $rate% this month · View full report"
-                        }
-                        else -> "Explore category breakdown, trends & net worth"
-                    },
+                    subtitle = topInsight?.message ?: "Explore category breakdown, trends & net worth",
+                    titleMaxLines = 2,
+                    subtitleMaxLines = 2,
                     showChevron = true,
                     onClick = onGoToReports
                 )
@@ -1168,6 +1180,7 @@ fun SpendScreen(
                                         RecurringItemSource.MANUAL -> item.entity?.let(onEditRecurring)
                                         RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
                                         RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                                        RecurringItemSource.INSURANCE -> item.insurance?.let(onPayInsurance)
                                     }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1178,6 +1191,7 @@ fun SpendScreen(
                                 RecurringItemSource.MANUAL -> MaterialTheme.colorScheme.primary
                                 RecurringItemSource.LOAN_EMI -> mc.warning
                                 RecurringItemSource.CREDIT_CARD -> mc.danger
+                                RecurringItemSource.INSURANCE -> mc.income
                             }
                             Box(
                                 modifier = Modifier
@@ -1191,6 +1205,7 @@ fun SpendScreen(
                                         RecurringItemSource.MANUAL -> Icons.Rounded.EventRepeat
                                         RecurringItemSource.LOAN_EMI -> Icons.Rounded.AccountBalance
                                         RecurringItemSource.CREDIT_CARD -> Icons.Rounded.CreditCard
+                                        RecurringItemSource.INSURANCE -> Icons.Rounded.VerifiedUser
                                     },
                                     contentDescription = null,
                                     tint = badgeTint,
@@ -1206,7 +1221,7 @@ fun SpendScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${item.subtitle} · ${item.dueLabel}",
+                                    text = item.dueLabel,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (item.isPendingConfirmation) mc.warning else mc.mutedText,
                                     maxLines = 1,
@@ -1238,6 +1253,7 @@ fun SpendScreen(
                                                 RecurringItemSource.MANUAL -> item.entity?.let(onConfirmRecurring)
                                                 RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
                                                 RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                                                RecurringItemSource.INSURANCE -> item.insurance?.let(onPayInsurance)
                                             }
                                         }
                                     )
@@ -1259,9 +1275,11 @@ fun SpendScreen(
 }
 
 @Composable
-private fun FintechFlowSummaryCard(
+private fun CompactFlowHalf(
     label: String,
-    amount: String,
+    amount: Double,
+    currency: String,
+    hideBalances: Boolean,
     subtitle: String,
     icon: ImageVector,
     accentColor: Color,
@@ -1269,58 +1287,52 @@ private fun FintechFlowSummaryCard(
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
-    FintechCard(
-        contentPadding = 16.dp,
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
             .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accentColor.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accentColor.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = icon,
                 contentDescription = null,
-                tint = mc.mutedText.copy(alpha = 0.6f),
-                modifier = Modifier.size(18.dp)
+                tint = accentColor,
+                modifier = Modifier.size(17.dp)
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = mc.mutedText
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = amount,
-            style = MoneyTextStyles.metricTileAmount.copy(fontSize = 20.sp),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = mc.mutedText
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = mc.mutedText,
+                maxLines = 1
+            )
+            AdaptiveMoneyText(
+                amount = amount,
+                currency = currency,
+                hideBalances = hideBalances,
+                style = MoneyTextStyles.metricTileAmount.copy(fontSize = 16.5.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                compactThreshold = 100_000.0,
+                labelForDialog = "Monthly $label",
+                enableExactDialog = false
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = mc.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1333,17 +1345,18 @@ private fun HomeQuickActionTile(
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
+    var labelFontSize by remember(label) { mutableStateOf(11.5.sp) }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Surface(
-            modifier = Modifier.size(54.dp),
-            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.size(48.dp),
+            shape = RoundedCornerShape(16.dp),
             color = mc.cardBackground,
             border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.78f))
         ) {
@@ -1352,17 +1365,26 @@ private fun HomeQuickActionTile(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = labelFontSize,
+                letterSpacing = (-0.2).sp
+            ),
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            onTextLayout = { res ->
+                if (res.didOverflowWidth && labelFontSize.value > 9.5f) {
+                    labelFontSize = (labelFontSize.value - 0.8f).coerceAtLeast(9.5f).sp
+                }
+            }
         )
     }
 }
@@ -1404,13 +1426,14 @@ private fun CommitmentHorizontalCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val explicitDate = if (item.dueDateYmd.isNotBlank()) MoneyUtils.formatDisplayDate(item.dueDateYmd) else "Day ${item.dayOfMonth}"
                 Surface(
                     shape = CircleShape,
                     color = statusColor.copy(alpha = 0.15f)
                 ) {
                     Text(
-                        text = if (item.isPostedForMonth) "Paid" else "Day ${item.dayOfMonth}",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = if (item.isPostedForMonth) "Paid" else explicitDate,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = statusColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1421,6 +1444,7 @@ private fun CommitmentHorizontalCard(
                         RecurringItemSource.MANUAL -> Icons.Rounded.EventRepeat
                         RecurringItemSource.LOAN_EMI -> Icons.Rounded.AccountBalance
                         RecurringItemSource.CREDIT_CARD -> Icons.Rounded.CreditCard
+                        RecurringItemSource.INSURANCE -> Icons.Rounded.VerifiedUser
                     },
                     contentDescription = null,
                     tint = mc.mutedText,
@@ -1446,11 +1470,7 @@ private fun CommitmentHorizontalCard(
             )
 
             Text(
-                text = when {
-                    item.isPostedForMonth -> "Completed"
-                    item.isPendingConfirmation -> "Tap to confirm"
-                    else -> item.dueLabel
-                },
+                text = item.dueLabel,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (item.isPendingConfirmation) FontWeight.Bold else FontWeight.Medium,
                 color = if (item.isPendingConfirmation) mc.warning else mc.mutedText,

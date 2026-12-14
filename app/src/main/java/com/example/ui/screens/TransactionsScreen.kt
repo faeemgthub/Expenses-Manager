@@ -251,15 +251,22 @@ fun TransactionsScreen(
         groupTransfersByDate(filteredTransfers)
     }
 
-    val summaryIncome = remember(filteredTransactions) {
-        filteredTransactions.filter { it.isIncome }.sumOf { it.amount }
+    val activitySummary = remember(filteredTransactions, filteredTransfers, uiState.accounts, uiState.loans) {
+        FinancialAnalyticsEngine.summarizePeriod(
+            transactions = filteredTransactions,
+            transfers = filteredTransfers,
+            accounts = uiState.accounts,
+            startYmd = "0000-01-01",
+            endYmd = "9999-12-31",
+            allTransactionsForBalance = uiState.transactions,
+            loans = uiState.loans
+        )
     }
-    val summaryExpense = remember(filteredTransactions) {
-        filteredTransactions.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
-    }
-    val summaryNet = MoneyUtils.subMoney(summaryIncome, summaryExpense)
+    val summaryIncome = activitySummary.totalIncome
+    val summaryExpense = activitySummary.totalRealExpenses
+    val summaryNet = activitySummary.savingsAmount
     val summaryTransfer = remember(filteredTransfers) {
-        filteredTransfers.sumOf { it.amount }
+        filteredTransfers.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) }
     }
 
     val selectedTxObjects = remember(selectedIds, filteredTransactions) {
@@ -348,12 +355,13 @@ fun TransactionsScreen(
             }
         }
 
+        val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("activity_list"),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // ============================================================
@@ -1029,7 +1037,7 @@ private fun SwipeableTimelineRow(
         confirmValueChange = { value ->
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
-                    onEdit()
+                    onDuplicate()
                     false
                 }
                 SwipeToDismissBoxValue.EndToStart -> {
@@ -1068,8 +1076,8 @@ private fun SwipeableTimelineRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = Color.White)
-                        Text("Edit", color = Color.White, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = Color.White)
+                        Text("Duplicate", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 } else if (dir == SwipeToDismissBoxValue.EndToStart) {
                     Row(
@@ -1167,22 +1175,6 @@ private fun SwipeableTimelineRow(
                 color = amountColor,
                 maxLines = 1
             )
-
-            if (!isMultiSelect) {
-                IconButton(
-                    onClick = onDuplicate,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .testTag("duplicate_tx_${tx.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Duplicate transaction",
-                        tint = mc.mutedText.copy(alpha = 0.7f),
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
         }
     }
 }

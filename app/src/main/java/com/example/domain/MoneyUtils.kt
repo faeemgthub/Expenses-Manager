@@ -22,6 +22,8 @@ import kotlin.math.min
 import kotlin.math.round
 
 object MoneyUtils {
+    const val CATEGORY_SAVINGS_INVESTMENTS = "Savings & Investments"
+
     val DEFAULT_CATEGORIES = listOf(
         CategoryEntity("Food", "🍽️", "#F97316", 0.0, 0),
         CategoryEntity("Transport", "🚌", "#3B82F6", 0.0, 1),
@@ -29,7 +31,8 @@ object MoneyUtils {
         CategoryEntity("Bills", "💡", "#EAB308", 0.0, 3),
         CategoryEntity("Health", "💊", "#10B981", 0.0, 4),
         CategoryEntity("Fun", "🎬", "#8B5CF6", 0.0, 5),
-        CategoryEntity("Other", "📦", "#64748B", 0.0, 6)
+        CategoryEntity("Other", "📦", "#64748B", 0.0, 6),
+        CategoryEntity(CATEGORY_SAVINGS_INVESTMENTS, "📈", "#0EA5E9", 0.0, 7)
     )
 
     val CATEGORY_COLORS = listOf(
@@ -102,6 +105,19 @@ object MoneyUtils {
         val fracPart = if (dotIdx >= 0) plain.substring(dotIdx + 1).trimEnd('0') else ""
         val intStr = formatGroupedInteger(intPart, currency)
         return if (fracPart.isEmpty()) "$sign$currency$intStr" else "$sign$currency$intStr.$fracPart"
+    }
+
+    /** Formats monetary amounts with exactly two decimal places everywhere (e.g., ₹448.60, ₹4,644.93). */
+    fun formatMoneyExact2(amount: Double, currency: String): String {
+        val safe = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount
+        val bd = BigDecimal.valueOf(abs(safe)).setScale(2, RoundingMode.HALF_UP)
+        val sign = if (safe < 0.0 && bd.signum() > 0) "-" else ""
+        val plain = bd.toPlainString()
+        val parts = plain.split(".")
+        val intPart = parts[0].toLongOrNull() ?: 0L
+        val fracPart = parts.getOrElse(1) { "00" }.padEnd(2, '0').take(2)
+        val intStr = formatGroupedInteger(intPart, currency)
+        return "$sign$currency$intStr.$fracPart"
     }
 
     fun formatBigParts(amount: Double, currency: String): Triple<String, String, String> {

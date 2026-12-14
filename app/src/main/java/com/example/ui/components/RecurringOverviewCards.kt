@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -765,6 +766,7 @@ fun RecurringTransactionsCard(
                                             RecurringItemSource.MANUAL -> firstPending.entity?.let(onConfirmRecurring)
                                             RecurringItemSource.LOAN_EMI -> firstPending.loan?.let(onPayLoan)
                                             RecurringItemSource.CREDIT_CARD -> firstPending.card?.let(onPayCard)
+                                            RecurringItemSource.INSURANCE -> Unit
                                         }
                                     }
                                     .testTag("banner_confirm_recurring_btn"),
@@ -834,6 +836,7 @@ fun RecurringTransactionsCard(
                             RecurringItemSource.MANUAL -> item.entity?.let(onEditRecurring)
                             RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
                             RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                            RecurringItemSource.INSURANCE -> Unit
                         }
                     },
                     onActionClick = {
@@ -841,6 +844,7 @@ fun RecurringTransactionsCard(
                             RecurringItemSource.MANUAL -> item.entity?.let(onConfirmRecurring)
                             RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
                             RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                            RecurringItemSource.INSURANCE -> Unit
                         }
                     },
                     onUnskipClick = { item.entity?.let { onUnskipRecurring(it.id) } },
@@ -1011,6 +1015,22 @@ private fun RecurringItemRow(
                     Text(text = cat.emoji, fontSize = 18.sp)
                 }
             }
+            RecurringItemSource.INSURANCE -> {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(mc.income.copy(alpha = if (mc.isDark) 0.24f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = "Insurance Renewal",
+                        tint = mc.income,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1124,6 +1144,7 @@ private fun RecurringItemRow(
                         RecurringItemSource.MANUAL -> if (item.isPendingConfirmation) "✓ Confirm" else "✓ Done"
                         RecurringItemSource.LOAN_EMI -> "Pay EMI"
                         RecurringItemSource.CREDIT_CARD -> "Pay Bill"
+                        RecurringItemSource.INSURANCE -> "Pay Premium"
                     }
                     val actionColor = when {
                         item.isPendingConfirmation -> mc.income

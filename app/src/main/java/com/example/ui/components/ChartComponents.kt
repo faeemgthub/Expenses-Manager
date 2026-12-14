@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.AccountEntity
 import com.example.data.CreditCardEntity
 import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
 import com.example.ui.theme.LocalMoneyColors
@@ -82,12 +83,14 @@ fun buildCategoryBreakdown(
     uiState: ExpenseUiState,
     isIncome: Boolean = false
 ): List<CategoryBreakdownItem> {
-    val filtered = transactions.filter { if (isIncome) it.isIncome else MoneyUtils.isOperatingExpense(it) }
-    val grandTotal = filtered.sumOf { it.amount }
+    val filtered = transactions.filter {
+        if (isIncome) it.isIncome else FinancialAnalyticsEngine.isSpendingCategoryTransaction(it)
+    }
+    val grandTotal = filtered.fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
     if (grandTotal <= 0.0) return emptyList()
     return filtered.groupBy { it.category }
         .map { (catName, list) ->
-            val sum = list.sumOf { it.amount }
+            val sum = list.fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
             val info = uiState.categoryInfo(catName)
             val subMap = list.groupBy { tx ->
                 tx.note.trim().ifBlank { catName }

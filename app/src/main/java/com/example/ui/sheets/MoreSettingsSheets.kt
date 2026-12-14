@@ -931,9 +931,16 @@ fun MoreSettingsSheetHost(
                 is MoreSheetState.EditGitHubRepo -> {
                     var repoInput by remember { mutableStateOf(uiState.prefs.githubRepo) }
                     var err by remember { mutableStateOf("") }
+                    val allowedOwner = remember(uiState.prefs.githubRepo) {
+                        com.example.domain.AppUpdateManager.allowedRepoOwner(uiState.prefs.githubRepo)
+                    }
                     Text("GitHub Repository", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "When you push changes to this repository, GitHub Actions builds a new APK and the app notifies you to update.",
+                        text = if (allowedOwner.isNotBlank()) {
+                            "For your security, updates are restricted to repositories owned by '$allowedOwner', and every APK's signing key and SHA-256 checksum are verified before install."
+                        } else {
+                            "When you push changes to your repository, GitHub Actions builds a signed APK and the app verifies its signature and checksum before installing."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
@@ -941,7 +948,7 @@ fun MoreSettingsSheetHost(
                         value = repoInput,
                         onValueChange = { repoInput = it; err = "" },
                         label = "Repository (username/repo-name)",
-                        placeholder = "yourname/expense-manager"
+                        placeholder = if (allowedOwner.isNotBlank()) "$allowedOwner/expense-manager" else "yourname/expense-manager"
                     )
                     if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                     PrimaryActionButton("Save & Check Updates", onClick = {

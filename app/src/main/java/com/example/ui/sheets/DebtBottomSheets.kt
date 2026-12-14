@@ -7,8 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,6 +49,7 @@ fun DebtBottomSheetHost(
     onSaveAccount: (Long?, String, Double) -> Unit,
     onSaveAccountFull: ((AccountEntity) -> Unit)? = null,
     onSaveLoan: (LoanEntity) -> Unit,
+    onDeleteLoan: (Long) -> Unit = {},
     onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
     onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double) -> Unit)? = null,
     onSaveCard: (CreditCardEntity) -> Unit,
@@ -404,6 +407,7 @@ fun DebtBottomSheetHost(
                 var startDate by remember { mutableStateOf(o?.startDate ?: "") }
                 var maturityDate by remember { mutableStateOf(o?.maturityDate ?: "") }
                 var err by remember { mutableStateOf("") }
+                var showDeleteConfirm by remember { mutableStateOf(false) }
 
                 Text(if (o != null) "Edit loan" else "Add loan", style = MaterialTheme.typography.headlineSmall)
                 MoneyTextField(name, { name = it }, "Loan name", placeholder = "Home loan")
@@ -455,6 +459,46 @@ fun DebtBottomSheetHost(
                         )
                     }
                 })
+                if (o != null) {
+                    OutlinedButton(
+                        onClick = { showDeleteConfirm = true },
+                        border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = mc.danger),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_loan_delete_btn")
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete Loan", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (showDeleteConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showDeleteConfirm = false },
+                            title = { Text("Delete ${o.name}?") },
+                            text = {
+                                Text("This removes the loan record from Accounts. Past EMI transactions in your ledger will be kept intact.")
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showDeleteConfirm = false
+                                        onDeleteLoan(o.id)
+                                    },
+                                    modifier = Modifier.testTag("confirm_delete_loan_btn")
+                                ) {
+                                    Text("Delete", color = mc.danger, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showDeleteConfirm = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
+                }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.EditCard -> {

@@ -139,40 +139,34 @@ fun DebtsScreen(
     val toPay = unsettledIous.filter { !it.isLent }.sumOf { it.amount }
     val netIou = MoneyUtils.subMoney(toReceive, toPay)
 
-    val totalLiquid = uiState.accounts.sumOf { it.balance }
-    val totalGoalsSaved = uiState.goals.sumOf { it.savedAmount }
-    val totalAssets = MoneyUtils.round2(totalLiquid + totalGoalsSaved + toReceive)
-    val totalLiabilities = MoneyUtils.round2(totalLoans + totalCards + toPay)
-    val netWorth = MoneyUtils.subMoney(totalAssets, totalLiabilities)
+    val nwBreakdown = uiState.netWorthBreakdown
+    val totalLiquid = nwBreakdown.liquidAssets
+    val totalGoalsSaved = nwBreakdown.goalsAssets
+    val totalAssets = nwBreakdown.totalAssets
+    val totalLiabilities = nwBreakdown.totalLiabilities
+    val netWorth = nwBreakdown.netWorth
 
-    val netWorthSparkline = remember(netWorth, uiState.transactions, uiState.viewYear, uiState.viewMonth) {
-        val pts = DoubleArray(6)
-        var running = netWorth
-        for (i in 5 downTo 0) {
-            pts[i] = running
-            val cal = Calendar.getInstance().apply {
-                set(uiState.viewYear, uiState.viewMonth, 1)
-                add(Calendar.MONTH, -(5 - i))
-            }
-            val key = MoneyUtils.yearMonthKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH))
-            var inc = 0.0
-            var exp = 0.0
-            uiState.transactions.forEach { tx ->
-                if (tx.date.startsWith(key)) {
-                    if (tx.isIncome) inc += tx.amount else exp += tx.amount
-                }
-            }
-            running = MoneyUtils.subMoney(running, inc - exp)
-        }
-        pts.toList()
+    val nwTrend = remember(netWorth, uiState.netWorthSnapshots, uiState.transactions, uiState.viewYear, uiState.viewMonth) {
+        com.example.domain.FinancialAnalyticsEngine.buildNetWorthTrend(
+            currentNetWorth = netWorth,
+            snapshots = uiState.netWorthSnapshots,
+            transactions = uiState.transactions,
+            viewYear = uiState.viewYear,
+            viewMonth = uiState.viewMonth
+        )
     }
+    val netWorthSparkline = remember(nwTrend) {
+        if (nwTrend.hasEnoughHistory) nwTrend.points.map { it.second } else emptyList()
+    }
+
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
 
     LazyColumn(
         state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("accounts_screen_list"),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // ============================================================
@@ -269,12 +263,15 @@ fun DebtsScreen(
                                     color = mc.mutedText
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = MoneyUtils.displayMoney(netWorth, uiState.currency, uiState.hideBalances),
+                                AdaptiveMoneyText(
+                                    amount = netWorth,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
                                     style = MoneyTextStyles.heroWhole.copy(fontSize = 32.sp, lineHeight = 36.sp),
                                     color = if (netWorth < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    compactThreshold = 10_000_000.0,
+                                    labelForDialog = "Net Worth",
+                                    minFontSize = 18.sp,
                                     modifier = Modifier.testTag("accounts_net_worth_amount")
                                 )
                             }
@@ -325,18 +322,26 @@ fun DebtsScreen(
                         ) {
                             Column {
                                 Text("Assets", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                                Text(
-                                    text = MoneyUtils.displayMoney(totalAssets, uiState.currency, uiState.hideBalances),
+                                AdaptiveMoneyText(
+                                    amount = totalAssets,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
                                     style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
-                                    color = mc.income
+                                    color = mc.income,
+                                    compactThreshold = 1_000_000.0,
+                                    labelForDialog = "Total Assets"
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("Liabilities", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                                Text(
-                                    text = MoneyUtils.displayMoney(totalLiabilities, uiState.currency, uiState.hideBalances),
+                                AdaptiveMoneyText(
+                                    amount = totalLiabilities,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
                                     style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
-                                    color = if (totalLiabilities > 0.0) mc.danger else mc.mutedText
+                                    color = if (totalLiabilities > 0.0) mc.danger else mc.mutedText,
+                                    compactThreshold = 1_000_000.0,
+                                    labelForDialog = "Total Liabilities"
                                 )
                             }
                         }
@@ -451,19 +456,25 @@ fun DebtsScreen(
                 ) {
                     LiabilityStatCol(
                         label = "Loans",
-                        amount = MoneyUtils.displayMoney(totalLoans, uiState.currency, uiState.hideBalances, compact = abs(totalLoans) >= 100000),
+                        amount = totalLoans,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         color = if (totalLoans > 0.0) mc.danger else mc.mutedText,
                         modifier = Modifier.weight(1f)
                     )
                     LiabilityStatCol(
                         label = "Credit Cards",
-                        amount = MoneyUtils.displayMoney(totalCards, uiState.currency, uiState.hideBalances, compact = abs(totalCards) >= 100000),
+                        amount = totalCards,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         color = if (totalCards > 0.0) mc.warning else mc.mutedText,
                         modifier = Modifier.weight(1f)
                     )
                     LiabilityStatCol(
                         label = "Borrowed IOUs",
-                        amount = MoneyUtils.displayMoney(toPay, uiState.currency, uiState.hideBalances, compact = abs(toPay) >= 100000),
+                        amount = toPay,
+                        currency = uiState.currency,
+                        hideBalances = uiState.hideBalances,
                         color = if (toPay > 0.0) mc.danger else mc.mutedText,
                         modifier = Modifier.weight(1f)
                     )
@@ -502,19 +513,10 @@ fun DebtsScreen(
                     breakdown = bd,
                     currency = uiState.currency,
                     hideBalances = uiState.hideBalances,
-                    isDeleteArmed = armedDeleteId == loan.id,
                     onPayEmi = { onOpenSheet(DebtSheetState.PayEmi(loan)) },
                     onPrepay = { onOpenSheet(DebtSheetState.LoanDetail(loan.id)) },
                     onDetails = { onOpenSheet(DebtSheetState.LoanDetail(loan.id)) },
-                    onEdit = { onOpenSheet(DebtSheetState.EditLoan(loan)) },
-                    onDeleteClick = {
-                        if (armedDeleteId == loan.id) {
-                            armedDeleteId = null
-                            onDeleteLoan(loan.id)
-                        } else {
-                            armedDeleteId = loan.id
-                        }
-                    }
+                    onEdit = { onOpenSheet(DebtSheetState.EditLoan(loan)) }
                 )
             }
         }
@@ -546,34 +548,25 @@ fun DebtsScreen(
                         ) {
                             LiabilityStatCol(
                                 label = "Total Cover",
-                                amount = MoneyUtils.displayMoney(
-                                    insSummary.totalCoverage,
-                                    uiState.currency,
-                                    uiState.hideBalances,
-                                    compact = abs(insSummary.totalCoverage) >= 100000
-                                ),
+                                amount = insSummary.totalCoverage,
+                                currency = uiState.currency,
+                                hideBalances = uiState.hideBalances,
                                 color = mc.income,
                                 modifier = Modifier.weight(1f)
                             )
                             LiabilityStatCol(
                                 label = "Annual Prem.",
-                                amount = MoneyUtils.displayMoney(
-                                    insSummary.annualPremium,
-                                    uiState.currency,
-                                    uiState.hideBalances,
-                                    compact = abs(insSummary.annualPremium) >= 100000
-                                ),
+                                amount = insSummary.annualPremium,
+                                currency = uiState.currency,
+                                hideBalances = uiState.hideBalances,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
                             LiabilityStatCol(
                                 label = "Monthly Eq.",
-                                amount = MoneyUtils.displayMoney(
-                                    insSummary.monthlyEquivalent,
-                                    uiState.currency,
-                                    uiState.hideBalances,
-                                    compact = abs(insSummary.monthlyEquivalent) >= 100000
-                                ),
+                                amount = insSummary.monthlyEquivalent,
+                                currency = uiState.currency,
+                                hideBalances = uiState.hideBalances,
                                 color = if (insSummary.dueSoonCount > 0) mc.warning else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
@@ -717,20 +710,26 @@ fun DebtsScreen(
                     ) {
                         LiabilityStatCol(
                             label = "To receive",
-                            amount = MoneyUtils.displayMoney(toReceive, uiState.currency, uiState.hideBalances, compact = abs(toReceive) >= 100000),
+                            amount = toReceive,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
                             color = mc.income,
                             modifier = Modifier.weight(1f)
                         )
                         LiabilityStatCol(
                             label = "To pay",
-                            amount = MoneyUtils.displayMoney(toPay, uiState.currency, uiState.hideBalances, compact = abs(toPay) >= 100000),
+                            amount = toPay,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
                             color = if (toPay > 0.0) mc.danger else mc.mutedText,
                             modifier = Modifier.weight(1f)
                         )
                         LiabilityStatCol(
                             label = "Net",
-                            amount = (if (netIou >= 0.0) "+" else "−") +
-                                MoneyUtils.displayMoney(abs(netIou), uiState.currency, uiState.hideBalances, compact = abs(netIou) >= 100000),
+                            amount = netIou,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
+                            signedPrefix = true,
                             color = if (netIou >= 0.0) mc.income else mc.danger,
                             modifier = Modifier.weight(1f)
                         )
@@ -837,6 +836,7 @@ fun DebtsScreen(
                 onSaveAccount = { id, name, bal -> onSaveAccount(id, name, bal); onDismissSheet() },
                 onSaveAccountFull = onSaveAccountFull?.let { cb -> { acc -> cb(acc); onDismissSheet() } },
                 onSaveLoan = { onSaveLoan(it); onDismissSheet() },
+                onDeleteLoan = { id -> onDeleteLoan(id); onDismissSheet() },
                 onPayEmi = { loan, emi, extra, dt, fromAcc -> onPayEmi(loan, emi, extra, dt, fromAcc); onDismissSheet() },
                 onPayEmiDetailed = onPayEmiDetailed?.let { cb ->
                     { loan, emi, extra, dt, fromAcc, ch, ins ->
@@ -863,9 +863,12 @@ fun DebtsScreen(
 @Composable
 private fun LiabilityStatCol(
     label: String,
-    amount: String,
+    amount: Double,
+    currency: String,
+    hideBalances: Boolean,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    signedPrefix: Boolean = false
 ) {
     val mc = LocalMoneyColors.current
     Column(
@@ -879,12 +882,15 @@ private fun LiabilityStatCol(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = amount,
+        AdaptiveMoneyText(
+            amount = amount,
+            currency = currency,
+            hideBalances = hideBalances,
             style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
             color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            compactThreshold = 100_000.0,
+            signedPrefix = signedPrefix,
+            labelForDialog = label
         )
     }
 }
@@ -895,12 +901,10 @@ private fun FintechLoanCard(
     breakdown: LoanBreakdown?,
     currency: String,
     hideBalances: Boolean,
-    isDeleteArmed: Boolean,
     onPayEmi: () -> Unit,
     onPrepay: () -> Unit,
     onDetails: () -> Unit,
-    onEdit: () -> Unit,
-    onDeleteClick: () -> Unit
+    onEdit: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
     val isPaidOff = loan.outstanding <= 0.01
@@ -953,17 +957,6 @@ private fun FintechLoanCard(
                     }
                 }
             }
-            IconButton(
-                onClick = onDeleteClick,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = if (isDeleteArmed) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
-                    contentDescription = if (isDeleteArmed) "Confirm delete loan" else "Delete loan",
-                    tint = if (isDeleteArmed) mc.danger else mc.mutedText.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -982,25 +975,32 @@ private fun FintechLoanCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = MoneyUtils.displayMoney(loan.outstanding, currency, hideBalances),
-                    style = MoneyTextStyles.kpiAmount.copy(fontSize = 24.sp),
+                AdaptiveMoneyText(
+                    amount = loan.outstanding,
+                    currency = currency,
+                    hideBalances = hideBalances,
+                    style = MoneyTextStyles.kpiAmount.copy(fontSize = 22.sp),
                     color = if (isPaidOff) mc.income else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    compactThreshold = 100_000.0,
+                    labelForDialog = "${loan.name} — Remaining Principal",
+                    minFontSize = 15.sp
                 )
             }
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = "EMI ${MoneyUtils.displayMoney(loan.emi, currency, hideBalances)}/mo",
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Bold,
+                AdaptiveMoneyText(
+                    amount = loan.emi,
+                    currency = currency,
+                    hideBalances = hideBalances,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary,
+                    compactThreshold = 100_000.0,
+                    prefix = "EMI ",
+                    suffix = "/mo",
                     textAlign = TextAlign.End,
-                    maxLines = 1
+                    labelForDialog = "${loan.name} — Monthly EMI"
                 )
                 if (isPaidOff) {
                     Text(
@@ -1236,10 +1236,14 @@ private fun ExpandableFintechCreditCard(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = MoneyUtils.displayMoney(card.outstanding, currency, hideBalances),
+                AdaptiveMoneyText(
+                    amount = card.outstanding,
+                    currency = currency,
+                    hideBalances = hideBalances,
                     style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
-                    color = if (card.outstanding > 0.0) mc.danger else mc.income
+                    color = if (card.outstanding > 0.0) mc.danger else mc.income,
+                    compactThreshold = 100_000.0,
+                    labelForDialog = "${card.name} — Outstanding Due"
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
