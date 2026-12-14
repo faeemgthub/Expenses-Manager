@@ -484,6 +484,8 @@ fun FamilyVaultScreen(
             members = state.members,
             expenseAccounts = state.expenseAccounts,
             defaultMemberId = defaultMemberId,
+            savedNominees = state.savedNomineeProfiles,
+            currency = state.currency,
             onDismiss = { activeEditor = null },
             onSave = { acc ->
                 vaultViewModel.saveBankAccount(acc)
@@ -495,6 +497,7 @@ fun FamilyVaultScreen(
             members = state.members,
             allCategories = state.allInvestmentCategories,
             defaultMemberId = defaultMemberId,
+            savedNominees = state.savedNomineeProfiles,
             onDismiss = { activeEditor = null },
             onSave = { inv, isCustom ->
                 vaultViewModel.saveInvestment(inv, isCustom)
@@ -505,6 +508,7 @@ fun FamilyVaultScreen(
             existing = editor.existing,
             members = state.members,
             defaultMemberId = defaultMemberId,
+            savedNominees = state.savedNomineeProfiles,
             onDismiss = { activeEditor = null },
             onSave = { ins ->
                 vaultViewModel.saveInsurance(ins)
@@ -515,6 +519,7 @@ fun FamilyVaultScreen(
             existing = editor.existing,
             members = state.members,
             defaultMemberId = defaultMemberId,
+            savedNominees = state.savedNomineeProfiles,
             onDismiss = { activeEditor = null },
             onSave = { asset ->
                 vaultViewModel.saveAsset(asset)
@@ -627,6 +632,7 @@ fun FamilyVaultScreen(
             target = target,
             existing = existingNominee,
             existingForRecord = recordNominees,
+            savedNominees = state.savedNomineeProfiles,
             onDismiss = { editNomineeRequest = null },
             onSave = { saved ->
                 vaultViewModel.saveNominee(

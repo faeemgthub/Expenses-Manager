@@ -316,9 +316,12 @@ fun AdjustBalancesSheetContent(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val isMatched = abs(r.difference) < 0.01
+                                val statusLabel = if (isMatched) "MATCHED" else "ADJUSTED"
+                                val reconDate = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date(r.createdAt))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${r.accountName} · ${MoneyUtils.formatDisplayDate(r.dateYmd)}",
+                                        text = "${r.accountName} · $reconDate",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -329,10 +332,10 @@ fun AdjustBalancesSheetContent(
                                     Text(desc, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                                 }
                                 Text(
-                                    text = r.status,
+                                    text = statusLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (r.status == "MATCHED") mc.income else mc.warning
+                                    color = if (isMatched) mc.income else mc.warning
                                 )
                             }
                         }

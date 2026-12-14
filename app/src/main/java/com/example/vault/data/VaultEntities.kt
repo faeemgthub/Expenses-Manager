@@ -194,6 +194,8 @@ data class VaultBankAccountEntity(
     val internetBankingUrl: String = "",
     val branchContactEnc: String = "",
     val approxBalance: Double = 0.0,
+    val investmentAmount: Double = 0.0,
+    val maturityAmount: Double = 0.0,
     val maturityDate: String = "",
     val documentId: Long? = null,
     val notes: String = "",

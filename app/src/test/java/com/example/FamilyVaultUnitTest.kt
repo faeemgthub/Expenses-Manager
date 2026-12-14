@@ -272,4 +272,131 @@ class FamilyVaultUnitTest {
         w("trailer\n<< /Size ${offsets.size + 1} /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n")
         return out.toByteArray()
     }
+
+    @Test
+    fun fixedDepositAmountsCountInSummaryAndMaturityCalendar() {
+        val fd = VaultBankAccount(
+            id = 501L,
+            memberId = 1L,
+            bankName = "SBI",
+            accountType = "Fixed Deposit",
+            approxBalance = 0.0, // Not manually typed; should fall back to investmentAmount
+            investmentAmount = 500_000.0,
+            maturityAmount = 575_000.0,
+            maturityDate = "2027-06-15",
+            nomineeName = "Meera Sharma",
+            verificationStatus = VaultVerificationStatus.VERIFIED
+        )
+        val summary = VaultSummaryCalculator.computeSummary(
+            members = listOf(VaultMember(1L, "Aarav Sharma", "Self")),
+            bankAccounts = listOf(fd),
+            investments = emptyList(),
+            insurances = emptyList(),
+            assets = emptyList(),
+            liabilities = emptyList(),
+            documents = emptyList(),
+            contacts = emptyList()
+        )
+        assertEquals(500_000.0, summary.totalBankDeposits, 0.01)
+        assertEquals(500_000.0, summary.totalFinancialAssets, 0.01)
+        assertEquals(500_000.0, summary.verifiedAssetsTotal, 0.01)
+        assertEquals(575_000.0, fd.maturityAmount, 0.01)
+    }
+
+    @Test
+    fun nomineeMemoryDeduplicatesMergesAndAutoFillsCorrectly() {
+        val dedicated = listOf(
+            VaultNominee(
+                id = 1L,
+                recordType = VaultNomineeRecordType.BANK,
+                recordId = 10L,
+                memberId = 1L,
+                fullName = "Meera Sharma",
+                relationship = "Spouse",
+                dateOfBirth = "1990-05-12",
+                contact = "9876543210",
+                address = "12 MG Road, Pune",
+                verifiedDate = "2026-10-01",
+                updatedAt = 2000L
+            ),
+            VaultNominee(
+                id = 2L,
+                recordType = VaultNomineeRecordType.BANK,
+                recordId = 11L,
+                memberId = 1L,
+                fullName = "Not Applicable",
+                status = VaultNomineeStatus.NOT_APPLICABLE,
+                updatedAt = 3000L
+            )
+        )
+        val banks = listOf(
+            VaultBankAccount(
+                id = 10L,
+                memberId = 1L,
+                bankName = "HDFC",
+                nomineeName = "meera sharma", // Same person, different case
+                nomineeRelationship = "Spouse",
+                nomineeContact = "9876543210",
+                nomineeVerifiedDate = "2026-12-01",
+                updatedAt = 5000L
+            ),
+            VaultBankAccount(
+                id = 12L,
+                memberId = 1L,
+                bankName = "SBI",
+                nomineeName = "Rohan Sharma",
+                nomineeRelationship = "Son",
+                nomineeContact = "9123456789",
+                updatedAt = 4000L
+            ),
+            VaultBankAccount(
+                id = 13L,
+                memberId = 1L,
+                bankName = "ICICI",
+                nomineeName = "Meera Sharma (50%), Rohan Sharma (50%)", // Concatenated summary must be skipped
+                updatedAt = 6000L
+            )
+        )
+        val members = listOf(
+            VaultMember(1L, "Aarav Sharma", "Self", mobile = "9999999999"),
+            VaultMember(2L, "Rajesh Sharma", "Father", dateOfBirth = "1960-01-20", mobile = "9888888888")
+        )
+
+        val profiles = VaultNomineeMemory.collectSavedProfiles(
+            nominees = dedicated,
+            bankAccounts = banks,
+            investments = emptyList(),
+            insurances = emptyList(),
+            assets = emptyList(),
+            members = members
+        )
+
+        // Should have Meera (most recent past nominee), Rohan (second past nominee), Rajesh (non-Self family member)
+        // Must NOT contain "Not Applicable", concatenated summary string, or "Self"
+        assertEquals(3, profiles.size)
+        assertEquals("Meera Sharma", profiles[0].fullName)
+        assertEquals("1990-05-12", profiles[0].dateOfBirth) // Preserved from dedicated nominee
+        assertEquals("12 MG Road, Pune", profiles[0].address)
+        assertEquals("2026-12-01", profiles[0].verifiedDate) // Latest verified date merged
+        assertTrue(profiles[0].fromPastNominee)
+
+        assertEquals("Rohan Sharma", profiles[1].fullName)
+        assertTrue(profiles[1].fromPastNominee)
+
+        assertEquals("Rajesh Sharma", profiles[2].fullName)
+        assertFalse(profiles[2].fromPastNominee)
+
+        // Default auto-fill returns most recently used past nominee
+        val firstAuto = VaultNomineeMemory.defaultAutoFill(profiles)
+        assertEquals("Meera Sharma", firstAuto?.fullName)
+
+        // When Meera is already assigned on a record, auto-fill moves to next past nominee (Rohan)
+        val secondAuto = VaultNomineeMemory.defaultAutoFill(profiles, excludeNames = setOf("Meera Sharma"))
+        assertEquals("Rohan Sharma", secondAuto?.fullName)
+
+        // When all past nominees are already assigned, auto-fill returns null (never auto-fills unused family profiles)
+        val noneAuto = VaultNomineeMemory.defaultAutoFill(profiles, excludeNames = setOf("Meera Sharma", "Rohan Sharma"))
+        assertNull(noneAuto)
+    }
 }
+

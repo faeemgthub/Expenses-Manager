@@ -817,7 +817,7 @@ fun LoanDetailSheetContent(
         val loanPayments = remember(transactions, loan.id, loan.name) {
             transactions.filter { tx ->
                 !tx.isIncome && (
-                    FinancialAnalyticsEngine.extractLoanId(tx.tags) == loan.id ||
+                    tx.tags.split(",").any { it.trim().equals("loan:${loan.id}", ignoreCase = true) } ||
                         (tx.note.contains(loan.name, ignoreCase = true) &&
                             (tx.tags.contains("emi", ignoreCase = true) ||
                                 tx.tags.contains("prepayment", ignoreCase = true) ||
@@ -825,8 +825,10 @@ fun LoanDetailSheetContent(
                     )
             }.sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
         }
-        val hasLoanMeta = loan.disbursedAmount > 0.0 || loan.startDate.isNotBlank() ||
-            loan.maturityDate.isNotBlank() || loan.principalPaid > 0.0 || loan.interestPaid > 0.0
+        val loggedPrincipal = remember(loanPayments) { loanPayments.sumOf { it.principalPart } }
+        val loggedInterest = remember(loanPayments) { loanPayments.sumOf { it.interestPart } }
+        val hasLoanMeta = loan.lender.isNotBlank() || loan.originalAmount > 0.0 || loan.startDate.isNotBlank() ||
+            loan.maturityDate.isNotBlank() || loggedPrincipal > 0.0 || loggedInterest > 0.0
         if (hasLoanMeta || loanPayments.isNotEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -843,9 +845,16 @@ fun LoanDetailSheetContent(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    if (loan.disbursedAmount > 0.0) {
+                    if (loan.lender.isNotBlank()) {
                         Text(
-                            text = "Disbursed: ${MoneyUtils.displayMoney(loan.disbursedAmount, currency, hideBalances)}",
+                            text = "Lender: ${loan.lender}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    if (loan.originalAmount > 0.0) {
+                        Text(
+                            text = "Sanctioned / Original: ${MoneyUtils.displayMoney(loan.originalAmount, currency, hideBalances)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = mc.mutedText
                         )
@@ -857,9 +866,9 @@ fun LoanDetailSheetContent(
                         }.joinToString(" · ")
                         Text(dates, style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
                     }
-                    if (loan.principalPaid > 0.0 || loan.interestPaid > 0.0) {
+                    if (loggedPrincipal > 0.0 || loggedInterest > 0.0) {
                         Text(
-                            text = "Logged Paid: Principal ${MoneyUtils.displayMoney(loan.principalPaid, currency, hideBalances)} · Interest ${MoneyUtils.displayMoney(loan.interestPaid, currency, hideBalances)}",
+                            text = "Logged Paid: Principal ${MoneyUtils.displayMoney(loggedPrincipal, currency, hideBalances)} · Interest ${MoneyUtils.displayMoney(loggedInterest, currency, hideBalances)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = mc.income,
                             fontWeight = FontWeight.SemiBold

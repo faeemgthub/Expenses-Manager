@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -25,6 +26,7 @@ import com.example.ui.components.DatePickerField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.data.*
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,10 +174,15 @@ fun VaultBankAccountEditorSheet(
     members: List<VaultMember>,
     expenseAccounts: List<AccountEntity>,
     defaultMemberId: Long,
+    savedNominees: List<SavedNomineeProfile> = emptyList(),
+    currency: String = "₹",
     onDismiss: () -> Unit,
     onSave: (VaultBankAccount) -> Unit
 ) {
     val mc = LocalMoneyColors.current
+    val autoFillNominee = remember(existing, savedNominees) {
+        if (existing == null) VaultNomineeMemory.defaultAutoFill(savedNominees) else null
+    }
     var memberId by remember { mutableStateOf(existing?.memberId ?: defaultMemberId) }
     var linkedExpAccId by remember { mutableStateOf(existing?.linkedExpenseAccountId) }
     var bankName by remember { mutableStateOf(existing?.bankName ?: "") }
@@ -185,17 +192,22 @@ fun VaultBankAccountEditorSheet(
     var accountNumber by remember { mutableStateOf(existing?.accountNumber ?: "") }
     var ifsc by remember { mutableStateOf(existing?.ifsc ?: "") }
     var jointHolder by remember { mutableStateOf(existing?.jointHolder ?: "") }
-    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: "") }
-    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: "") }
-    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact ?: "") }
-    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: "") }
+    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: autoFillNominee?.fullName.orEmpty()) }
+    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: autoFillNominee?.relationship.orEmpty()) }
+    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact ?: autoFillNominee?.contact.orEmpty()) }
+    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: autoFillNominee?.verifiedDate.orEmpty()) }
+    var nomineeAutoFilled by remember { mutableStateOf(autoFillNominee != null) }
     var webUrl by remember { mutableStateOf(existing?.internetBankingUrl ?: "") }
     var branchContact by remember { mutableStateOf(existing?.branchContact ?: "") }
-    var balanceText by remember { mutableStateOf(existing?.approxBalance?.takeIf { it > 0 }?.toString() ?: "") }
+    var balanceText by remember { mutableStateOf(existing?.approxBalance?.takeIf { it > 0 }?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var investmentAmountText by remember { mutableStateOf(existing?.investmentAmount?.takeIf { it > 0 }?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var maturityAmountText by remember { mutableStateOf(existing?.maturityAmount?.takeIf { it > 0 }?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var maturityDate by remember { mutableStateOf(existing?.maturityDate ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     var status by remember { mutableStateOf(existing?.verificationStatus ?: VaultVerificationStatus.ESTIMATE) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val isDeposit = accountType.contains("Deposit", ignoreCase = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = mc.cardBackground) {
         Column(
@@ -219,7 +231,7 @@ fun VaultBankAccountEditorSheet(
             VaultMemberPickerRow(members, memberId, { memberId = it })
             VaultChipSelector("Account Type", VaultConstants.BANK_ACCOUNT_TYPES, accountType) { accountType = it }
 
-            if (expenseAccounts.isNotEmpty()) {
+            if (expenseAccounts.isNotEmpty() && !isDeposit) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Sync Balance with Expense Manager Account (Optional)", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -245,25 +257,117 @@ fun VaultBankAccountEditorSheet(
             VaultFormField(accountNumber, { accountNumber = it }, "Account / FD / Locker Number (Encrypted at rest)")
             VaultFormField(ifsc, { ifsc = it.uppercase() }, "IFSC Code", placeholder = "e.g., HDFC0000123")
             VaultFormField(jointHolder, { jointHolder = it }, "Joint Account Holder (Optional)")
-            VaultFormField(balanceText, { balanceText = it }, "Approximate Current Balance", keyboardType = KeyboardType.Decimal)
-            if (accountType.contains("Deposit", ignoreCase = true)) {
+
+            if (isDeposit) {
+                HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+                Text(
+                    text = if (accountType.contains("Fixed", ignoreCase = true)) "Fixed Deposit Amounts & Maturity" else "Recurring Deposit Amounts & Maturity",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                VaultFormField(
+                    value = investmentAmountText,
+                    onValueChange = { raw ->
+                        val clean = raw.filter { it.isDigit() || it == '.' }
+                        if (clean.count { it == '.' } <= 1) {
+                            investmentAmountText = clean
+                            errorMsg = null
+                        }
+                    },
+                    label = "Investment / Principal Amount ($currency)",
+                    placeholder = "e.g., 500000",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("vault_fd_investment_amount")
+                )
+                VaultFormField(
+                    value = maturityAmountText,
+                    onValueChange = { raw ->
+                        val clean = raw.filter { it.isDigit() || it == '.' }
+                        if (clean.count { it == '.' } <= 1) {
+                            maturityAmountText = clean
+                            errorMsg = null
+                        }
+                    },
+                    label = "Maturity Amount ($currency)",
+                    placeholder = "e.g., 575000",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("vault_fd_maturity_amount")
+                )
+                val parsedInv = investmentAmountText.toDoubleOrNull() ?: 0.0
+                val parsedMat = maturityAmountText.toDoubleOrNull() ?: 0.0
+                if (parsedInv > 0.0 && parsedMat > parsedInv) {
+                    val gain = MoneyUtils.subMoney(parsedMat, parsedInv)
+                    val pct = (gain / parsedInv) * 100.0
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = mc.income.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, mc.income.copy(alpha = 0.30f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Expected Interest Gain",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mc.income,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "+${MoneyUtils.formatMoney(gain, currency)} (${String.format(Locale.US, "%.1f%%", pct)})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mc.income,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 DatePickerField(
                     label = "FD / RD Maturity Date",
                     dateYmd = maturityDate,
                     onDateSelected = { maturityDate = it },
                     placeholder = "Select date (DD-MM-YYYY)"
                 )
+                VaultFormField(
+                    value = balanceText,
+                    onValueChange = { balanceText = it },
+                    label = "Current Value (Optional — defaults to Investment Amount)",
+                    keyboardType = KeyboardType.Decimal
+                )
+            } else {
+                VaultFormField(balanceText, { balanceText = it }, "Approximate Current Balance", keyboardType = KeyboardType.Decimal)
             }
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             Text("Nominee Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
-            VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
-            VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact", keyboardType = KeyboardType.Phone)
+            VaultSavedNomineePicker(
+                profiles = savedNominees,
+                selectedName = nomineeName,
+                wasAutoFilled = nomineeAutoFilled,
+                onSelectProfile = { profile ->
+                    nomineeName = profile.fullName
+                    nomineeRel = profile.relationship
+                    nomineeContact = profile.contact
+                    if (profile.verifiedDate.isNotBlank()) nomineeVerified = profile.verifiedDate
+                    nomineeAutoFilled = false
+                },
+                onClear = {
+                    nomineeName = ""
+                    nomineeRel = ""
+                    nomineeContact = ""
+                    nomineeVerified = ""
+                    nomineeAutoFilled = false
+                }
+            )
+            VaultFormField(nomineeName, { nomineeName = it; nomineeAutoFilled = false }, "Nominee Name")
+            VaultFormField(nomineeRel, { nomineeRel = it; nomineeAutoFilled = false }, "Nominee Relationship")
+            VaultFormField(nomineeContact, { nomineeContact = it; nomineeAutoFilled = false }, "Nominee Contact", keyboardType = KeyboardType.Phone)
             DatePickerField(
                 label = "Nomination Last Verified Date",
                 dateYmd = nomineeVerified,
-                onDateSelected = { nomineeVerified = it },
+                onDateSelected = { nomineeVerified = it; nomineeAutoFilled = false },
                 maxDateYmd = MoneyUtils.todayYmd(),
                 placeholder = "Select date (DD-MM-YYYY)"
             )
@@ -283,11 +387,19 @@ fun VaultBankAccountEditorSheet(
                         errorMsg = "Enter bank name"
                         return@PrimaryActionButton
                     }
+                    val invAmt = if (isDeposit) (investmentAmountText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
+                    val matAmt = if (isDeposit) (maturityAmountText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
+                    val enteredBalance = balanceText.toDoubleOrNull()
+                    val resolvedBalance = when {
+                        enteredBalance != null && enteredBalance > 0.0 -> enteredBalance
+                        isDeposit && invAmt > 0.0 -> invAmt
+                        else -> enteredBalance ?: 0.0
+                    }
                     onSave(
                         VaultBankAccount(
                             id = existing?.id ?: 0L,
                             memberId = memberId,
-                            linkedExpenseAccountId = linkedExpAccId,
+                            linkedExpenseAccountId = if (isDeposit) null else linkedExpAccId,
                             bankName = bankName,
                             branch = branch,
                             accountHolder = holder,
@@ -301,7 +413,9 @@ fun VaultBankAccountEditorSheet(
                             nomineeVerifiedDate = nomineeVerified,
                             internetBankingUrl = webUrl,
                             branchContact = branchContact,
-                            approxBalance = balanceText.toDoubleOrNull() ?: 0.0,
+                            approxBalance = resolvedBalance,
+                            investmentAmount = invAmt,
+                            maturityAmount = matAmt,
                             maturityDate = maturityDate,
                             notes = notes,
                             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
@@ -323,10 +437,14 @@ fun VaultInvestmentEditorSheet(
     members: List<VaultMember>,
     allCategories: List<String>,
     defaultMemberId: Long,
+    savedNominees: List<SavedNomineeProfile> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (VaultInvestment, Boolean) -> Unit
 ) {
     val mc = LocalMoneyColors.current
+    val autoFillNominee = remember(existing, savedNominees) {
+        if (existing == null) VaultNomineeMemory.defaultAutoFill(savedNominees) else null
+    }
     var memberId by remember { mutableStateOf(existing?.memberId ?: defaultMemberId) }
     var category by remember { mutableStateOf(existing?.category ?: "Mutual Funds") }
     var customCategory by remember { mutableStateOf("") }
@@ -337,10 +455,11 @@ fun VaultInvestmentEditorSheet(
     var secondaryId by remember { mutableStateOf(existing?.secondaryId ?: "") }
     var holder by remember { mutableStateOf(existing?.holderName ?: "") }
     var jointHolder by remember { mutableStateOf(existing?.jointHolder ?: "") }
-    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: "") }
-    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: "") }
-    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact ?: "") }
-    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: "") }
+    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: autoFillNominee?.fullName.orEmpty()) }
+    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: autoFillNominee?.relationship.orEmpty()) }
+    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact ?: autoFillNominee?.contact.orEmpty()) }
+    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: autoFillNominee?.verifiedDate.orEmpty()) }
+    var nomineeAutoFilled by remember { mutableStateOf(autoFillNominee != null) }
     var valueText by remember { mutableStateOf(existing?.approxValue?.takeIf { it > 0 }?.toString() ?: "") }
     var statementDate by remember { mutableStateOf(existing?.statementDate ?: "") }
     var maturityDate by remember { mutableStateOf(existing?.maturityDate ?: "") }
@@ -410,13 +529,32 @@ fun VaultInvestmentEditorSheet(
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             Text("Nominee & Support", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
-            VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
-            VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact")
+            VaultSavedNomineePicker(
+                profiles = savedNominees,
+                selectedName = nomineeName,
+                wasAutoFilled = nomineeAutoFilled,
+                onSelectProfile = { profile ->
+                    nomineeName = profile.fullName
+                    nomineeRel = profile.relationship
+                    nomineeContact = profile.contact
+                    if (profile.verifiedDate.isNotBlank()) nomineeVerified = profile.verifiedDate
+                    nomineeAutoFilled = false
+                },
+                onClear = {
+                    nomineeName = ""
+                    nomineeRel = ""
+                    nomineeContact = ""
+                    nomineeVerified = ""
+                    nomineeAutoFilled = false
+                }
+            )
+            VaultFormField(nomineeName, { nomineeName = it; nomineeAutoFilled = false }, "Nominee Name")
+            VaultFormField(nomineeRel, { nomineeRel = it; nomineeAutoFilled = false }, "Nominee Relationship")
+            VaultFormField(nomineeContact, { nomineeContact = it; nomineeAutoFilled = false }, "Nominee Contact")
             DatePickerField(
                 label = "Nomination Verified Date",
                 dateYmd = nomineeVerified,
-                onDateSelected = { nomineeVerified = it },
+                onDateSelected = { nomineeVerified = it; nomineeAutoFilled = false },
                 maxDateYmd = MoneyUtils.todayYmd(),
                 placeholder = "Select date (DD-MM-YYYY)"
             )
@@ -476,10 +614,16 @@ fun VaultInsuranceEditorSheet(
     existing: VaultInsurance?,
     members: List<VaultMember>,
     defaultMemberId: Long,
+    savedNominees: List<SavedNomineeProfile> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (VaultInsurance) -> Unit
 ) {
     val mc = LocalMoneyColors.current
+    val autoFillNominee = remember(existing, savedNominees) {
+        if (existing == null || (existing.isFromExpenseManager && existing.nomineeName.isBlank())) {
+            VaultNomineeMemory.defaultAutoFill(savedNominees)
+        } else null
+    }
     var memberId by remember { mutableStateOf(existing?.memberId ?: defaultMemberId) }
     var section by remember { mutableStateOf(existing?.section ?: "Term Life") }
     var insurer by remember { mutableStateOf(existing?.insurer ?: "") }
@@ -493,10 +637,11 @@ fun VaultInsuranceEditorSheet(
     var frequency by remember { mutableStateOf(existing?.premiumFrequency ?: "Yearly") }
     var nextDue by remember { mutableStateOf(existing?.nextPremiumDueDate ?: "") }
     var expiry by remember { mutableStateOf(existing?.policyExpiryDate ?: "") }
-    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: "") }
-    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: "") }
-    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact ?: "") }
-    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: "") }
+    var nomineeName by remember { mutableStateOf(existing?.nomineeName?.ifBlank { null } ?: autoFillNominee?.fullName.orEmpty()) }
+    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship?.ifBlank { null } ?: autoFillNominee?.relationship.orEmpty()) }
+    var nomineeContact by remember { mutableStateOf(existing?.nomineeContact?.ifBlank { null } ?: autoFillNominee?.contact.orEmpty()) }
+    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate?.ifBlank { null } ?: autoFillNominee?.verifiedDate.orEmpty()) }
+    var nomineeAutoFilled by remember { mutableStateOf(autoFillNominee != null) }
     var beneficiary by remember { mutableStateOf(existing?.beneficiaryDetails ?: "") }
     var tpa by remember { mutableStateOf(existing?.cashlessNetworkOrTpa ?: "") }
     var agentContact by remember { mutableStateOf(existing?.agentContact ?: "") }
@@ -557,13 +702,32 @@ fun VaultInsuranceEditorSheet(
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             Text("Nominee & Claim Assistance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
-            VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
-            VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact")
+            VaultSavedNomineePicker(
+                profiles = savedNominees,
+                selectedName = nomineeName,
+                wasAutoFilled = nomineeAutoFilled,
+                onSelectProfile = { profile ->
+                    nomineeName = profile.fullName
+                    nomineeRel = profile.relationship
+                    nomineeContact = profile.contact
+                    if (profile.verifiedDate.isNotBlank()) nomineeVerified = profile.verifiedDate
+                    nomineeAutoFilled = false
+                },
+                onClear = {
+                    nomineeName = ""
+                    nomineeRel = ""
+                    nomineeContact = ""
+                    nomineeVerified = ""
+                    nomineeAutoFilled = false
+                }
+            )
+            VaultFormField(nomineeName, { nomineeName = it; nomineeAutoFilled = false }, "Nominee Name")
+            VaultFormField(nomineeRel, { nomineeRel = it; nomineeAutoFilled = false }, "Nominee Relationship")
+            VaultFormField(nomineeContact, { nomineeContact = it; nomineeAutoFilled = false }, "Nominee Contact")
             DatePickerField(
                 label = "Nominee Verified Date",
                 dateYmd = nomineeVerified,
-                onDateSelected = { nomineeVerified = it },
+                onDateSelected = { nomineeVerified = it; nomineeAutoFilled = false },
                 maxDateYmd = MoneyUtils.todayYmd(),
                 placeholder = "Select date (DD-MM-YYYY)"
             )

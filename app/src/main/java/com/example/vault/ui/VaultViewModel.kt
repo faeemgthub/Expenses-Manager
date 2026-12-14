@@ -66,6 +66,7 @@ data class VaultUiState(
     val instructions: List<VaultInstruction> = emptyList(),
     val trustedContacts: List<VaultTrustedContact> = emptyList(),
     val nominees: List<VaultNominee> = emptyList(),
+    val savedNomineeProfiles: List<SavedNomineeProfile> = emptyList(),
     val auditLogs: List<VaultAuditLog> = emptyList(),
     val expenseAccounts: List<AccountEntity> = emptyList(),
     val expenseLoans: List<LoanEntity> = emptyList(),
@@ -262,6 +263,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             instructions = sec.instructions,
             trustedContacts = sec.trusted,
             nominees = sec.nominees,
+            savedNomineeProfiles = VaultNomineeMemory.collectSavedProfiles(
+                nominees = sec.nominees,
+                bankAccounts = resolvedBanks,
+                investments = core.investments,
+                insurances = mergedInsurances,
+                assets = core.assets,
+                members = core.members
+            ),
             auditLogs = sec.audits,
             expenseAccounts = exp.accounts,
             expenseLoans = exp.loans,

@@ -1095,7 +1095,7 @@ private fun SwipeableTimelineRow(
             }
             val pm = uiState.paymentModeName(tx.paymentMode)
             if (pm.isNotBlank()) append(" · $pm")
-            if (tx.attachmentPath.isNotBlank()) append(" · 📎")
+            if (tx.receiptUri.isNotBlank()) append(" · 📎")
             if (tx.tags.isNotBlank()) {
                 val tagText = tx.tags.split(Regex("""\s*,\s*"""))
                     .filter { it.isNotBlank() && !it.startsWith("card:") && !it.startsWith("loan:") }
@@ -1335,9 +1335,9 @@ private fun TransactionDetailAuditSheet(
                 if (tx.chargesPart > 0.0) {
                     DetailRow("Loan Charges", MoneyUtils.formatMoney(tx.chargesPart, uiState.currency))
                 }
-                if (tx.attachmentPath.isNotBlank()) {
-                    val file = File(tx.attachmentPath)
-                    DetailRow("Receipt", if (file.exists()) file.name else "Attached")
+                if (tx.receiptUri.isNotBlank()) {
+                    val receiptLabel = tx.receiptUri.substringAfterLast('/').ifBlank { "Attached" }
+                    DetailRow("Receipt", receiptLabel)
                 }
                 val createdLabel = if (tx.createdAt > 0L) tsFmt.format(Date(tx.createdAt)) else tsFmt.format(Date(tx.id))
                 DetailRow("Created", createdLabel)

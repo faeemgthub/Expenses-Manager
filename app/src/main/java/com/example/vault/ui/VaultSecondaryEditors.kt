@@ -30,10 +30,14 @@ fun VaultAssetEditorSheet(
     existing: VaultAsset?,
     members: List<VaultMember>,
     defaultMemberId: Long,
+    savedNominees: List<SavedNomineeProfile> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (VaultAsset) -> Unit
 ) {
     val mc = LocalMoneyColors.current
+    val autoFillNominee = remember(existing, savedNominees) {
+        if (existing == null) VaultNomineeMemory.defaultAutoFill(savedNominees) else null
+    }
     var memberId by remember { mutableStateOf(existing?.memberId ?: defaultMemberId) }
     var assetType by remember { mutableStateOf(existing?.assetType ?: "Residential Property") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
@@ -43,9 +47,10 @@ fun VaultAssetEditorSheet(
     var approxValueText by remember { mutableStateOf(existing?.approxValue?.takeIf { it > 0 }?.toString() ?: "") }
     var docRef by remember { mutableStateOf(existing?.documentRef ?: "") }
     var storageLoc by remember { mutableStateOf(existing?.storageLocation ?: "") }
-    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: "") }
-    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: "") }
-    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: "") }
+    var nomineeName by remember { mutableStateOf(existing?.nomineeName ?: autoFillNominee?.fullName.orEmpty()) }
+    var nomineeRel by remember { mutableStateOf(existing?.nomineeRelationship ?: autoFillNominee?.relationship.orEmpty()) }
+    var nomineeVerified by remember { mutableStateOf(existing?.nomineeVerifiedDate ?: autoFillNominee?.verifiedDate.orEmpty()) }
+    var nomineeAutoFilled by remember { mutableStateOf(autoFillNominee != null) }
     var successionNotes by remember { mutableStateOf(existing?.successionNotes ?: "") }
     var contact by remember { mutableStateOf(existing?.importantContact ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
@@ -77,12 +82,29 @@ fun VaultAssetEditorSheet(
             VaultFormField(approxValueText, { approxValueText = it }, "Approximate Value", keyboardType = KeyboardType.Decimal)
             VaultFormField(docRef, { docRef = it }, "Registry / Document Reference")
             VaultFormField(storageLoc, { storageLoc = it }, "Physical Storage Location", placeholder = "e.g., Home Safe / Bank Locker #42")
-            VaultFormField(nomineeName, { nomineeName = it }, "Nominee (if applicable)")
-            VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
+            VaultSavedNomineePicker(
+                profiles = savedNominees,
+                selectedName = nomineeName,
+                wasAutoFilled = nomineeAutoFilled,
+                onSelectProfile = { profile ->
+                    nomineeName = profile.fullName
+                    nomineeRel = profile.relationship
+                    if (profile.verifiedDate.isNotBlank()) nomineeVerified = profile.verifiedDate
+                    nomineeAutoFilled = false
+                },
+                onClear = {
+                    nomineeName = ""
+                    nomineeRel = ""
+                    nomineeVerified = ""
+                    nomineeAutoFilled = false
+                }
+            )
+            VaultFormField(nomineeName, { nomineeName = it; nomineeAutoFilled = false }, "Nominee (if applicable)")
+            VaultFormField(nomineeRel, { nomineeRel = it; nomineeAutoFilled = false }, "Nominee Relationship")
             DatePickerField(
                 label = "Nomination Verified Date",
                 dateYmd = nomineeVerified,
-                onDateSelected = { nomineeVerified = it },
+                onDateSelected = { nomineeVerified = it; nomineeAutoFilled = false },
                 maxDateYmd = MoneyUtils.todayYmd(),
                 placeholder = "Select date (DD-MM-YYYY)"
             )

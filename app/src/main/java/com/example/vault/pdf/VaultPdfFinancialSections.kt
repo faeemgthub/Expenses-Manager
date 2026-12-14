@@ -513,7 +513,10 @@ internal object VaultPdfFinancialSections {
             )
         } else {
             d.deposits.forEach { dep ->
-                val (balDisplay, balSource) = formatBalanceWithHonestSource(dep.approxBalance, dep.verificationStatus, dep.linkedExpenseAccountId != null, d.currency)
+                val effectiveVal = if (dep.approxBalance > 0.0) dep.approxBalance else dep.investmentAmount
+                val (balDisplay, balSource) = formatBalanceWithHonestSource(effectiveVal, dep.verificationStatus, dep.linkedExpenseAccountId != null, d.currency)
+                val invDisplay = if (dep.investmentAmount > 0.0) VaultDossierDataBuilder.formatCurrency(dep.investmentAmount, d.currency) else NOT_PROVIDED
+                val matDisplay = if (dep.maturityAmount > 0.0) VaultDossierDataBuilder.formatCurrency(dep.maturityAmount, d.currency) else NOT_PROVIDED
                 val fields = listOf(
                     "Bank / Institution" to fullValueOrNotProvided(dep.bankName),
                     "Branch" to fullValueOrNotProvided(dep.branch),
@@ -521,6 +524,8 @@ internal object VaultPdfFinancialSections {
                     "Joint Holder" to fullValueOrNotProvided(dep.jointHolder, NOT_APPLICABLE),
                     "Full Deposit / Account Number" to fullValueOrNotProvided(dep.accountNumber, dep.maskedAccountNumber),
                     "IFSC Code" to fullValueOrNotProvided(dep.ifsc),
+                    "Investment / Principal Amount" to invDisplay,
+                    "Maturity Amount" to matDisplay,
                     "Current / Recorded Value" to balDisplay,
                     "Balance Source" to balSource,
                     "Maturity Date (DD-MM-YYYY)" to safeFormatDate(dep.maturityDate),

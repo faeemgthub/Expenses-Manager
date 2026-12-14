@@ -178,12 +178,25 @@ fun VaultBanksSection(
                     else -> "Missing — tap + Add Nominee"
                 }
 
+                val isDeposit = b.accountType.contains("Deposit", ignoreCase = true)
+                val effectiveDisplayVal = when {
+                    b.approxBalance > 0.0 -> b.approxBalance
+                    b.investmentAmount > 0.0 -> b.investmentAmount
+                    else -> 0.0
+                }
+                val depositSubtitlePart = if (isDeposit && b.maturityAmount > 0.0) {
+                    " · Matures ${MoneyUtils.displayMoney(b.maturityAmount, state.currency, state.hideBalances, compact = true)}"
+                } else ""
+                val expectedGainStr = if (isDeposit && b.investmentAmount > 0.0 && b.maturityAmount > b.investmentAmount) {
+                    "+${MoneyUtils.displayMoney(MoneyUtils.subMoney(b.maturityAmount, b.investmentAmount), state.currency, state.hideBalances)}"
+                } else ""
+
                 VaultExpandableRecordCard(
                     icon = Icons.Rounded.AccountBalance,
                     accent = MaterialTheme.colorScheme.primary,
                     title = "${b.bankName} · ${b.accountType}",
-                    subtitle = "$holder${if (accNo.isNotBlank()) " · $accNo" else ""}${if (b.branch.isNotBlank()) " · ${b.branch}" else ""}",
-                    primaryValue = MoneyUtils.displayMoney(b.approxBalance, state.currency, state.hideBalances),
+                    subtitle = "$holder${if (accNo.isNotBlank()) " · $accNo" else ""}${if (b.branch.isNotBlank()) " · ${b.branch}" else ""}$depositSubtitlePart",
+                    primaryValue = MoneyUtils.displayMoney(effectiveDisplayVal, state.currency, state.hideBalances),
                     verificationStatus = b.verificationStatus,
                     lastVerifiedAt = b.lastVerifiedAt,
                     missingNominee = effectiveNomStatus == VaultNomineeStatus.MISSING,
@@ -194,10 +207,13 @@ fun VaultBanksSection(
                         "IFSC Code" to b.ifsc,
                         "Branch" to b.branch,
                         "Joint Holder" to b.jointHolder,
+                        "Investment Amount" to if (isDeposit && b.investmentAmount > 0.0) MoneyUtils.displayMoney(b.investmentAmount, state.currency, state.hideBalances) else "",
+                        "Maturity Amount" to if (isDeposit && b.maturityAmount > 0.0) MoneyUtils.displayMoney(b.maturityAmount, state.currency, state.hideBalances) else "",
+                        "Expected Interest Gain" to expectedGainStr,
+                        "Maturity Date" to MoneyUtils.formatDisplayDate(b.maturityDate),
                         "Nominee" to nomineeSummary,
                         "Nominee Contact" to b.nomineeContact,
                         "Nominee Verified" to MoneyUtils.formatDisplayDate(b.nomineeVerifiedDate),
-                        "Maturity Date" to MoneyUtils.formatDisplayDate(b.maturityDate),
                         "Branch Contact" to b.branchContact,
                         "Net Banking Portal" to b.internetBankingUrl,
                         "Notes" to b.notes

@@ -251,7 +251,11 @@ object VaultSummaryCalculator {
         var estimatedAssets = 0.0
 
         filteredBanks.forEach { b ->
-            val v = b.approxBalance.coerceAtLeast(0.0)
+            val v = when {
+                b.approxBalance > 0.0 -> b.approxBalance
+                b.investmentAmount > 0.0 -> b.investmentAmount
+                else -> 0.0
+            }
             totalBank = MoneyUtils.addMoney(totalBank, v)
             if (b.verificationStatus == VaultVerificationStatus.VERIFIED) {
                 verifiedAssets = MoneyUtils.addMoney(verifiedAssets, v)

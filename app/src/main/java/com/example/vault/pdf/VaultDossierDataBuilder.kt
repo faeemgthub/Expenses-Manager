@@ -638,7 +638,14 @@ object VaultDossierDataBuilder {
                         category = dep.accountType,
                         title = "${dep.bankName} — ${fullValueOrNotProvided(dep.accountNumber, dep.maskedAccountNumber)}",
                         holder = dep.accountHolder.ifBlank { memberMap[dep.memberId]?.fullName ?: NOT_PROVIDED },
-                        amountDisplay = formatCurrency(dep.approxBalance, cur),
+                        amountDisplay = formatCurrency(
+                            when {
+                                dep.maturityAmount > 0.0 -> dep.maturityAmount
+                                dep.approxBalance > 0.0 -> dep.approxBalance
+                                else -> dep.investmentAmount
+                            },
+                            cur
+                        ),
                         statusLabel = maturityStatusText(days),
                         isOverdue = days != null && days < 0,
                         isUpcomingSoon = days != null && days in 0..45

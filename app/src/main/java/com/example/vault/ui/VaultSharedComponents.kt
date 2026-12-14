@@ -29,6 +29,7 @@ import com.example.ui.components.FintechCard
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
+import com.example.vault.data.SavedNomineeProfile
 import com.example.vault.data.VaultMember
 import com.example.vault.data.VaultVerificationStatus
 import com.example.vault.domain.VaultSummaryCalculator
@@ -568,3 +569,119 @@ fun VaultVerificationSelector(
         }
     }
 }
+
+/**
+ * Reusable quick-pick strip showing automatically remembered nominees from previously saved
+ * Vault records (and family member profiles) so users don't have to re-type nominee details
+ * for every bank account, FD, investment, insurance policy, or asset.
+ */
+@Composable
+fun VaultSavedNomineePicker(
+    profiles: List<SavedNomineeProfile>,
+    selectedName: String,
+    wasAutoFilled: Boolean,
+    onSelectProfile: (SavedNomineeProfile) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (profiles.isEmpty()) return
+    val mc = LocalMoneyColors.current
+    val normalizedSelected = selectedName.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("vault_saved_nominee_picker")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (wasAutoFilled) "Nominee Auto-Filled from Memory" else "Saved Nominees (Tap to Fill)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selectedName.isNotBlank()) {
+                    TextButton(
+                        onClick = onClear,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("vault_nominee_memory_clear_btn")
+                    ) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mc.mutedText
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                profiles.forEachIndexed { idx, profile ->
+                    val isSelected = normalizedSelected.isNotEmpty() && profile.normalizedKey == normalizedSelected
+                    val chipText = buildString {
+                        append(profile.fullName)
+                        if (profile.relationship.isNotBlank()) {
+                            append(" · ")
+                            append(profile.relationship)
+                        }
+                    }
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectProfile(profile) },
+                        leadingIcon = if (isSelected) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                        } else {
+                            {
+                                Icon(
+                                    imageVector = if (profile.fromPastNominee) Icons.Rounded.History else Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        },
+                        label = { Text(chipText, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("vault_saved_nominee_chip_$idx")
+                    )
+                }
+            }
+        }
+    }
+}
+

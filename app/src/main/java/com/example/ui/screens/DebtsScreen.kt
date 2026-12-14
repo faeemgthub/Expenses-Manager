@@ -389,9 +389,9 @@ fun DebtsScreen(
                         val isCash = isCashAccount(acc)
                         val accSub = buildList {
                             add(acc.accountType.ifBlank { if (isCash) "Cash wallet" else "Bank account" })
-                            if (acc.accountIdentifier.isNotBlank()) add(acc.accountIdentifier)
+                            if (acc.institutionName.isNotBlank()) add(acc.institutionName)
+                            if (acc.accountLast4.isNotBlank()) add("••${acc.accountLast4}")
                             if (acc.lastReconciledAt > 0L) add("Reconciled ${reconDateFmt.format(java.util.Date(acc.lastReconciledAt))}")
-                            if (acc.status.equals("Inactive", ignoreCase = true)) add("Inactive")
                         }.joinToString(" · ")
                         FintechSettingsRow(
                             icon = if (isCash) Icons.Rounded.Payments else Icons.Rounded.AccountBalance,

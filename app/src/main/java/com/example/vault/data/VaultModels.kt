@@ -44,6 +44,8 @@ data class VaultBankAccount(
     val internetBankingUrl: String = "",
     val branchContact: String = "",
     val approxBalance: Double = 0.0,
+    val investmentAmount: Double = 0.0,
+    val maturityAmount: Double = 0.0,
     val maturityDate: String = "",
     val documentId: Long? = null,
     val notes: String = "",
@@ -356,4 +358,272 @@ object VaultNomineeValidator {
         return if (legacyNomineeName.isNotBlank()) VaultNomineeStatus.RECORDED else VaultNomineeStatus.MISSING
     }
 }
+
+/**
+ * Automatically remembered nominee profile assembled from previously entered nominees
+ * across Bank Accounts, Fixed Deposits, Investments, Insurance Policies, Assets, and
+ * dedicated Nominee records (plus Family Member profiles as secondary suggestions).
+ * Keeps zero plaintext copies outside the encrypted Vault database.
+ */
+data class SavedNomineeProfile(
+    val fullName: String,
+    val relationship: String = "",
+    val dateOfBirth: String = "",
+    val contact: String = "",
+    val address: String = "",
+    val isMinor: Boolean = false,
+    val guardianName: String = "",
+    val guardianRelationship: String = "",
+    val guardianContact: String = "",
+    val verifiedDate: String = "",
+    val usageCount: Int = 1,
+    val lastUsedAt: Long = 0L,
+    val fromPastNominee: Boolean = true
+) {
+    val normalizedKey: String
+        get() = fullName.trim().lowercase().replace(Regex("\\s+"), " ")
+}
+
+/**
+ * Pure-JVM automatic nominee memory collector.
+ * Deduplicates by normalized full name, merges richest non-blank details across records,
+ * and ranks previously saved nominees first by recency and frequency so users never have
+ * to re-type the same nominee details for every account.
+ */
+object VaultNomineeMemory {
+
+    private data class MutableProfile(
+        var fullName: String,
+        var relationship: String = "",
+        var dateOfBirth: String = "",
+        var contact: String = "",
+        var address: String = "",
+        var isMinor: Boolean = false,
+        var guardianName: String = "",
+        var guardianRelationship: String = "",
+        var guardianContact: String = "",
+        var verifiedDate: String = "",
+        var usageCount: Int = 0,
+        var lastUsedAt: Long = 0L,
+        var fromPastNominee: Boolean = false
+    )
+
+    private fun isValidNomineeName(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        if (clean.equals("Not Applicable", ignoreCase = true)) return false
+        if (clean.equals("N/A", ignoreCase = true)) return false
+        // Skip multi-nominee concatenated summary strings like "A (50%), B (50%)"
+        if (clean.contains("%)") && clean.contains(",")) return false
+        return true
+    }
+
+    fun collectSavedProfiles(
+        nominees: List<VaultNominee>,
+        bankAccounts: List<VaultBankAccount>,
+        investments: List<VaultInvestment>,
+        insurances: List<VaultInsurance>,
+        assets: List<VaultAsset>,
+        members: List<VaultMember> = emptyList()
+    ): List<SavedNomineeProfile> {
+        val map = linkedMapOf<String, MutableProfile>()
+
+        fun absorb(
+            name: String,
+            relationship: String = "",
+            dob: String = "",
+            contact: String = "",
+            address: String = "",
+            isMinor: Boolean = false,
+            guardianName: String = "",
+            guardianRelationship: String = "",
+            guardianContact: String = "",
+            verifiedDate: String = "",
+            timestamp: Long = 0L,
+            isPastNominee: Boolean = true
+        ) {
+            if (!isValidNomineeName(name)) return
+            val cleanName = name.trim()
+            val key = cleanName.lowercase().replace(Regex("\\s+"), " ")
+            val existing = map[key]
+            if (existing == null) {
+                map[key] = MutableProfile(
+                    fullName = cleanName,
+                    relationship = relationship.trim(),
+                    dateOfBirth = dob.trim(),
+                    contact = contact.trim(),
+                    address = address.trim(),
+                    isMinor = isMinor,
+                    guardianName = guardianName.trim(),
+                    guardianRelationship = guardianRelationship.trim(),
+                    guardianContact = guardianContact.trim(),
+                    verifiedDate = verifiedDate.trim(),
+                    usageCount = if (isPastNominee) 1 else 0,
+                    lastUsedAt = if (isPastNominee) timestamp else 0L,
+                    fromPastNominee = isPastNominee
+                )
+            } else {
+                val newer = timestamp >= existing.lastUsedAt
+                if (isPastNominee) {
+                    existing.usageCount += 1
+                    existing.fromPastNominee = true
+                    if (timestamp > existing.lastUsedAt) existing.lastUsedAt = timestamp
+                }
+                if (relationship.isNotBlank() && (existing.relationship.isBlank() || (isPastNominee && newer))) {
+                    existing.relationship = relationship.trim()
+                }
+                if (dob.isNotBlank() && (existing.dateOfBirth.isBlank() || (isPastNominee && newer))) {
+                    existing.dateOfBirth = dob.trim()
+                }
+                if (contact.isNotBlank() && (existing.contact.isBlank() || (isPastNominee && newer))) {
+                    existing.contact = contact.trim()
+                }
+                if (address.isNotBlank() && (existing.address.isBlank() || (isPastNominee && newer))) {
+                    existing.address = address.trim()
+                }
+                if (isMinor && (!existing.isMinor || (isPastNominee && newer))) {
+                    existing.isMinor = true
+                    if (guardianName.isNotBlank()) existing.guardianName = guardianName.trim()
+                    if (guardianRelationship.isNotBlank()) existing.guardianRelationship = guardianRelationship.trim()
+                    if (guardianContact.isNotBlank()) existing.guardianContact = guardianContact.trim()
+                }
+                if (verifiedDate.isNotBlank() && verifiedDate > existing.verifiedDate) {
+                    existing.verifiedDate = verifiedDate.trim()
+                }
+            }
+        }
+
+        // 1. Dedicated multi-nominee records (richest details: DOB, address, guardian, contact)
+        nominees
+            .filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+            .sortedBy { it.updatedAt }
+            .forEach { n ->
+                absorb(
+                    name = n.fullName,
+                    relationship = n.relationship,
+                    dob = n.dateOfBirth,
+                    contact = n.contact,
+                    address = n.address,
+                    isMinor = n.isMinor,
+                    guardianName = n.guardianName,
+                    guardianRelationship = n.guardianRelationship,
+                    guardianContact = n.guardianContact,
+                    verifiedDate = n.verifiedDate,
+                    timestamp = n.updatedAt,
+                    isPastNominee = true
+                )
+            }
+
+        // 2. Inline nominee entries on Banks / Fixed Deposits
+        bankAccounts.sortedBy { it.updatedAt }.forEach { b ->
+            absorb(
+                name = b.nomineeName,
+                relationship = b.nomineeRelationship,
+                contact = b.nomineeContact,
+                verifiedDate = b.nomineeVerifiedDate,
+                timestamp = b.updatedAt,
+                isPastNominee = true
+            )
+        }
+
+        // 3. Inline nominee entries on Investments
+        investments.sortedBy { it.updatedAt }.forEach { inv ->
+            absorb(
+                name = inv.nomineeName,
+                relationship = inv.nomineeRelationship,
+                contact = inv.nomineeContact,
+                verifiedDate = inv.nomineeVerifiedDate,
+                timestamp = inv.updatedAt,
+                isPastNominee = true
+            )
+        }
+
+        // 4. Inline nominee entries on Insurance Policies
+        insurances.sortedBy { it.updatedAt }.forEach { ins ->
+            absorb(
+                name = ins.nomineeName,
+                relationship = ins.nomineeRelationship,
+                contact = ins.nomineeContact,
+                verifiedDate = ins.nomineeVerifiedDate,
+                timestamp = ins.updatedAt,
+                isPastNominee = true
+            )
+        }
+
+        // 5. Inline nominee entries on Property & Assets
+        assets.sortedBy { it.updatedAt }.forEach { a ->
+            absorb(
+                name = a.nomineeName,
+                relationship = a.nomineeRelationship,
+                verifiedDate = a.nomineeVerifiedDate,
+                timestamp = a.updatedAt,
+                isPastNominee = true
+            )
+        }
+
+        // 6. Enrich existing nominees (and add non-Self family profiles as secondary one-tap suggestions)
+        members.forEach { m ->
+            val rel = if (m.relationship.equals("Self", ignoreCase = true)) "" else m.relationship
+            val bestContact = m.mobile.ifBlank { m.email }
+            val key = m.fullName.trim().lowercase().replace(Regex("\\s+"), " ")
+            if (map.containsKey(key)) {
+                // Only fill missing DOB/contact/address on an already-saved nominee without inflating usageCount
+                absorb(
+                    name = m.fullName,
+                    relationship = rel,
+                    dob = m.dateOfBirth,
+                    contact = bestContact,
+                    address = m.address,
+                    timestamp = 0L,
+                    isPastNominee = false
+                )
+            } else if (!m.relationship.equals("Self", ignoreCase = true)) {
+                absorb(
+                    name = m.fullName,
+                    relationship = rel,
+                    dob = m.dateOfBirth,
+                    contact = bestContact,
+                    address = m.address,
+                    timestamp = 0L,
+                    isPastNominee = false
+                )
+            }
+        }
+
+        return map.values
+            .map { p ->
+                SavedNomineeProfile(
+                    fullName = p.fullName,
+                    relationship = p.relationship,
+                    dateOfBirth = p.dateOfBirth,
+                    contact = p.contact,
+                    address = p.address,
+                    isMinor = p.isMinor,
+                    guardianName = p.guardianName,
+                    guardianRelationship = p.guardianRelationship,
+                    guardianContact = p.guardianContact,
+                    verifiedDate = p.verifiedDate,
+                    usageCount = p.usageCount,
+                    lastUsedAt = p.lastUsedAt,
+                    fromPastNominee = p.fromPastNominee
+                )
+            }
+            .sortedWith(
+                compareByDescending<SavedNomineeProfile> { it.fromPastNominee }
+                    .thenByDescending { it.lastUsedAt }
+                    .thenByDescending { it.usageCount }
+                    .thenBy { it.fullName.lowercase() }
+            )
+    }
+
+    /** Returns the best default nominee to auto-fill on a new record (only from previously saved nominees). */
+    fun defaultAutoFill(
+        profiles: List<SavedNomineeProfile>,
+        excludeNames: Set<String> = emptySet()
+    ): SavedNomineeProfile? {
+        val excluded = excludeNames.map { it.trim().lowercase().replace(Regex("\\s+"), " ") }.toSet()
+        return profiles.firstOrNull { it.fromPastNominee && it.normalizedKey !in excluded }
+    }
+}
+
 

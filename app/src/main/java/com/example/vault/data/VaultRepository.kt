@@ -139,6 +139,8 @@ class VaultRepository(
                 internetBankingUrl = account.internetBankingUrl.trim(),
                 branchContactEnc = VaultSecurityManager.encryptField(account.branchContact),
                 approxBalance = account.approxBalance,
+                investmentAmount = account.investmentAmount,
+                maturityAmount = account.maturityAmount,
                 maturityDate = account.maturityDate.trim(),
                 documentId = account.documentId,
                 notes = account.notes.trim(),
@@ -664,6 +666,7 @@ class VaultRepository(
                         put("nomineeRelationship", b.nomineeRelationship); put("nomineeContact", b.nomineeContact)
                         put("nomineeVerifiedDate", b.nomineeVerifiedDate); put("internetBankingUrl", b.internetBankingUrl)
                         put("branchContact", b.branchContact); put("approxBalance", b.approxBalance)
+                        put("investmentAmount", b.investmentAmount); put("maturityAmount", b.maturityAmount)
                         put("maturityDate", b.maturityDate); put("notes", b.notes)
                         put("createdAt", b.createdAt); put("updatedAt", b.updatedAt)
                         put("lastVerifiedAt", b.lastVerifiedAt); put("verificationStatus", b.verificationStatus)
@@ -872,6 +875,8 @@ class VaultRepository(
                         internetBankingUrl = o.optString("internetBankingUrl"),
                         branchContact = o.optString("branchContact"),
                         approxBalance = o.optDouble("approxBalance", 0.0),
+                        investmentAmount = o.optDouble("investmentAmount", 0.0),
+                        maturityAmount = o.optDouble("maturityAmount", 0.0),
                         maturityDate = o.optString("maturityDate"),
                         notes = o.optString("notes"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
@@ -1167,6 +1172,8 @@ class VaultRepository(
         internetBankingUrl = internetBankingUrl,
         branchContact = VaultSecurityManager.decryptField(branchContactEnc),
         approxBalance = approxBalance,
+        investmentAmount = investmentAmount,
+        maturityAmount = maturityAmount,
         maturityDate = maturityDate,
         documentId = documentId,
         notes = notes,

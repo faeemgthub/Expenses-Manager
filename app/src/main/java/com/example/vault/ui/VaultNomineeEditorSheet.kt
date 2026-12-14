@@ -52,6 +52,7 @@ fun VaultNomineeEditorSheet(
     target: NomineeTargetContext,
     existing: VaultNominee?,
     existingForRecord: List<VaultNominee>,
+    savedNominees: List<SavedNomineeProfile> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (VaultNominee) -> Unit,
     onDelete: ((VaultNominee) -> Unit)? = null
@@ -68,26 +69,61 @@ fun VaultNomineeEditorSheet(
         MoneyUtils.round2((100.0 - otherActiveSum).coerceIn(0.0, 100.0))
     }
 
+    val autoFillNominee = remember(existing, existingForRecord, savedNominees) {
+        if (existing == null) {
+            val alreadyOnRecord = existingForRecord
+                .filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                .map { it.fullName }
+                .toSet()
+            VaultNomineeMemory.defaultAutoFill(savedNominees, excludeNames = alreadyOnRecord)
+        } else null
+    }
+
     var status by remember(existing) {
         mutableStateOf(existing?.status ?: VaultNomineeStatus.RECORDED)
     }
-    var fullName by remember(existing) { mutableStateOf(existing?.fullName.orEmpty()) }
-    var relationship by remember(existing) { mutableStateOf(existing?.relationship?.ifBlank { "Spouse" } ?: "Spouse") }
-    var dateOfBirth by remember(existing) { mutableStateOf(existing?.dateOfBirth.orEmpty()) }
-    var contact by remember(existing) { mutableStateOf(existing?.contact.orEmpty()) }
-    var address by remember(existing) { mutableStateOf(existing?.address.orEmpty()) }
+    var fullName by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.fullName ?: autoFillNominee?.fullName.orEmpty())
+    }
+    var relationship by remember(existing, autoFillNominee) {
+        mutableStateOf(
+            existing?.relationship?.ifBlank { "Spouse" }
+                ?: autoFillNominee?.relationship?.ifBlank { "Spouse" }
+                ?: "Spouse"
+        )
+    }
+    var dateOfBirth by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.dateOfBirth ?: autoFillNominee?.dateOfBirth.orEmpty())
+    }
+    var contact by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.contact ?: autoFillNominee?.contact.orEmpty())
+    }
+    var address by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.address ?: autoFillNominee?.address.orEmpty())
+    }
     var allocationStr by remember(existing, remainingPct) {
         val defaultPct = existing?.allocationPercent ?: if (remainingPct > 0.0) remainingPct else 100.0
         mutableStateOf(
             if (defaultPct % 1.0 == 0.0) defaultPct.toInt().toString() else defaultPct.toString()
         )
     }
-    var isMinor by remember(existing) { mutableStateOf(existing?.isMinor ?: false) }
-    var guardianName by remember(existing) { mutableStateOf(existing?.guardianName.orEmpty()) }
-    var guardianRelationship by remember(existing) { mutableStateOf(existing?.guardianRelationship.orEmpty()) }
-    var guardianContact by remember(existing) { mutableStateOf(existing?.guardianContact.orEmpty()) }
-    var verifiedDate by remember(existing) { mutableStateOf(existing?.verifiedDate.orEmpty()) }
+    var isMinor by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.isMinor ?: autoFillNominee?.isMinor ?: false)
+    }
+    var guardianName by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.guardianName ?: autoFillNominee?.guardianName.orEmpty())
+    }
+    var guardianRelationship by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.guardianRelationship ?: autoFillNominee?.guardianRelationship.orEmpty())
+    }
+    var guardianContact by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.guardianContact ?: autoFillNominee?.guardianContact.orEmpty())
+    }
+    var verifiedDate by remember(existing, autoFillNominee) {
+        mutableStateOf(existing?.verifiedDate ?: autoFillNominee?.verifiedDate.orEmpty())
+    }
     var notes by remember(existing) { mutableStateOf(existing?.notes.orEmpty()) }
+    var nomineeAutoFilled by remember(existing, autoFillNominee) { mutableStateOf(autoFillNominee != null) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -220,9 +256,42 @@ fun VaultNomineeEditorSheet(
                     minLines = 2
                 )
             } else {
+                VaultSavedNomineePicker(
+                    profiles = savedNominees,
+                    selectedName = fullName,
+                    wasAutoFilled = nomineeAutoFilled,
+                    onSelectProfile = { profile ->
+                        fullName = profile.fullName
+                        if (profile.relationship.isNotBlank()) relationship = profile.relationship
+                        dateOfBirth = profile.dateOfBirth
+                        contact = profile.contact
+                        address = profile.address
+                        isMinor = profile.isMinor
+                        guardianName = profile.guardianName
+                        guardianRelationship = profile.guardianRelationship
+                        guardianContact = profile.guardianContact
+                        if (profile.verifiedDate.isNotBlank()) verifiedDate = profile.verifiedDate
+                        nomineeAutoFilled = false
+                        validationError = null
+                    },
+                    onClear = {
+                        fullName = ""
+                        relationship = "Spouse"
+                        dateOfBirth = ""
+                        contact = ""
+                        address = ""
+                        isMinor = false
+                        guardianName = ""
+                        guardianRelationship = ""
+                        guardianContact = ""
+                        verifiedDate = ""
+                        nomineeAutoFilled = false
+                        validationError = null
+                    }
+                )
                 OutlinedTextField(
                     value = fullName,
-                    onValueChange = { fullName = it; validationError = null },
+                    onValueChange = { fullName = it; nomineeAutoFilled = false; validationError = null },
                     label = { Text("Nominee Full Name *") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
