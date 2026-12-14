@@ -51,8 +51,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
+import com.example.data.TransferEntity
 import com.example.domain.AppUpdateManager
 import com.example.domain.BatteryOptimizationHelper
+import com.example.domain.FinancialReportType
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
 import com.example.domain.ReceiptOcrHelper
@@ -276,6 +278,7 @@ private fun ExpenseManagerApp(
     // Active sheets & overlays
     var showAddTxSheet by remember { mutableStateOf(false) }
     var editingTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var editingTransfer by remember { mutableStateOf<TransferEntity?>(null) }
     var addSheetInitialMode by remember { mutableStateOf(AddSheetMode.EXPENSE) }
     var addSheetInitialPm by remember { mutableStateOf<String?>(null) }
     var ocrAmountPrefill by remember { mutableStateOf("") }
@@ -286,7 +289,9 @@ private fun ExpenseManagerApp(
     var debtSheet by remember { mutableStateOf<DebtSheetState?>(null) }
     var exportPayload by remember { mutableStateOf<ExportPayload?>(null) }
     var pdfReportTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pendingPdfConfig by remember { mutableStateOf(Triple(FinancialReportType.MONTHLY_SUMMARY, "", "")) }
     var showSpendingFlow by remember { mutableStateOf(false) }
+    var showFinancialTools by remember { mutableStateOf(false) }
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
     var editingRecurring by remember { mutableStateOf<RecurringEntity?>(null) }
@@ -593,15 +598,25 @@ private fun ExpenseManagerApp(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         val target = pdfReportTarget ?: return@rememberLauncherForActivityResult
+        val (rType, rStart, rEnd) = pendingPdfConfig
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 try {
                     context.contentResolver.openFileDescriptor(uri, "w")?.use { pfd ->
                         FileOutputStream(pfd.fileDescriptor).use { out ->
-                            PdfStatementGenerator.writePdfToStream(context, uiState, target.first, target.second, out)
+                            PdfStatementGenerator.writePdfToStream(
+                                context = context,
+                                state = uiState,
+                                year = target.first,
+                                month = target.second,
+                                output = out,
+                                reportType = rType,
+                                customStartYmd = rStart,
+                                customEndYmd = rEnd
+                            )
                         }
                     }
-                    viewModel.showToast("Saved Report-${MoneyUtils.yearMonthKey(target.first, target.second)}.pdf")
+                    viewModel.showToast("Saved ${rType.title} PDF")
                 } catch (_: Exception) {
                     viewModel.showToast("Could not save PDF")
                 }
@@ -856,6 +871,7 @@ private fun ExpenseManagerApp(
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
                                         onScanReceipt = { launchReceiptScanner() },
+                                        onOpenFinancialTools = { showFinancialTools = true },
                                         openCommitmentsTrigger = openCommitmentsTrigger
                                     )
                                     MainTab.TRANSACTIONS -> TransactionsScreen(
@@ -947,6 +963,7 @@ private fun ExpenseManagerApp(
                                         onAddFundsToGoal = viewModel::addFundsToGoal,
                                         onDeleteGoal = viewModel::deleteGoal,
                                         onShowToast = viewModel::showToast,
+                                        onOpenFinancialTools = { showFinancialTools = true },
                                         widgetReportFilter = widgetReportFilter
                                     )
                                     MainTab.VAULT -> FamilyVaultScreen(
@@ -1028,7 +1045,16 @@ private fun ExpenseManagerApp(
                                             requestNotificationsIfNeeded()
                                             viewModel.triggerTestRecurringReminder()
                                         },
-                                        onOpenFamilyVault = { viewModel.selectTab(MainTab.VAULT) }
+                                        onOpenFamilyVault = { viewModel.selectTab(MainTab.VAULT) },
+                                        onOpenFinancialTools = { showFinancialTools = true },
+                                        onEditTransfer = { tr ->
+                                            clearOcrPrefills()
+                                            editingTx = null
+                                            editingTransfer = tr
+                                            addSheetInitialMode = AddSheetMode.TRANSFER
+                                            showAddTxSheet = true
+                                        },
+                                        onVerifyBackup = viewModel::verifyEncryptedBackup
                                     )
                                 }
                             }
@@ -1042,13 +1068,17 @@ private fun ExpenseManagerApp(
         if (showAddTxSheet) {
             val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
-                onDismissRequest = { showAddTxSheet = false },
+                onDismissRequest = {
+                    editingTransfer = null
+                    showAddTxSheet = false
+                },
                 sheetState = addSheetState,
                 containerColor = mc.cardBackground
             ) {
                 AddEditTransactionSheetContent(
                     uiState = uiState,
                     editing = editingTx,
+                    editingTransfer = editingTransfer,
                     initialMode = addSheetInitialMode,
                     initialPaymentMode = addSheetInitialPm,
                     initialAmount = ocrAmountPrefill,
@@ -1056,6 +1086,7 @@ private fun ExpenseManagerApp(
                     initialDate = ocrDatePrefill,
                     initialCategory = ocrCategoryPrefill,
                     onScanReceipt = {
+                        editingTransfer = null
                         showAddTxSheet = false
                         launchReceiptScanner()
                     },
@@ -1064,14 +1095,17 @@ private fun ExpenseManagerApp(
                     onDuplicateTransaction = viewModel::duplicateTransaction,
                     onDeleteTransaction = viewModel::deleteTransaction,
                     onSaveTransfer = viewModel::recordTransfer,
+                    onEditTransfer = viewModel::editTransfer,
                     onSaveSplit = viewModel::saveSplit,
                     onQuickAddCard = {
+                        editingTransfer = null
                         showAddTxSheet = false
                         viewModel.selectTab(MainTab.DEBTS)
                         debtSheet = DebtSheetState.EditCard(null)
                     },
                     onDismiss = {
                         clearOcrPrefills()
+                        editingTransfer = null
                         showAddTxSheet = false
                     }
                 )
@@ -1202,13 +1236,42 @@ private fun ExpenseManagerApp(
             )
         }
 
-        // Monthly PDF Report Full-Screen Overlay
+        // Interactive Financial Planning & Data Quality Tools Hub
+        if (showFinancialTools) {
+            FinancialToolsSheet(
+                uiState = uiState,
+                onReclassifyTransaction = viewModel::reclassifyTransaction,
+                onEditTransaction = { tx ->
+                    showFinancialTools = false
+                    clearOcrPrefills()
+                    editingTransfer = null
+                    editingTx = tx
+                    addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                    addSheetInitialPm = tx.paymentMode
+                    showAddTxSheet = true
+                },
+                onAdjustBalances = {
+                    showFinancialTools = false
+                    showAdjustBalancesSheet = true
+                },
+                onRecordNetWorthSnapshot = viewModel::recordNetWorthSnapshot,
+                onOpenYearlyPdf = { targetYear ->
+                    showFinancialTools = false
+                    pendingPdfConfig = Triple(FinancialReportType.YEARLY_FINANCIAL, "$targetYear-01-01", "$targetYear-12-31")
+                    pdfReportTarget = targetYear to 0
+                },
+                onClose = { showFinancialTools = false }
+            )
+        }
+
+        // Multi-Template Financial PDF Report Full-Screen Overlay
         pdfReportTarget?.let { (ry, rm) ->
             PdfReportScreen(
                 uiState = uiState,
                 year = ry,
                 month = rm,
                 onSavePdf = {
+                    pendingPdfConfig = Triple(FinancialReportType.MONTHLY_SUMMARY, "", "")
                     pdfSaverLauncher.launch("Report-${MoneyUtils.yearMonthKey(ry, rm)}.pdf")
                 },
                 onSharePdf = {
@@ -1221,6 +1284,23 @@ private fun ExpenseManagerApp(
                 },
                 onPrintPdf = {
                     PdfStatementGenerator.printStatement(context, uiState, ry, rm)
+                },
+                onSaveConfiguredPdf = { reportType, startYmd, endYmd ->
+                    pendingPdfConfig = Triple(reportType, startYmd, endYmd)
+                    val slug = reportType.name.lowercase().replace("_", "-")
+                    val suffix = if (reportType == FinancialReportType.YEARLY_FINANCIAL) "$ry" else MoneyUtils.yearMonthKey(ry, rm)
+                    pdfSaverLauncher.launch("Report-$slug-$suffix.pdf")
+                },
+                onShareConfiguredPdf = { reportType, startYmd, endYmd ->
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) {
+                            PdfStatementGenerator.generatePdfFile(context, uiState, ry, rm, reportType, startYmd, endYmd)
+                        }
+                        shareBinaryFile(context, file, "application/pdf")
+                    }
+                },
+                onPrintConfiguredPdf = { reportType, startYmd, endYmd ->
+                    PdfStatementGenerator.printStatement(context, uiState, ry, rm, reportType, startYmd, endYmd)
                 },
                 onClose = { pdfReportTarget = null }
             )

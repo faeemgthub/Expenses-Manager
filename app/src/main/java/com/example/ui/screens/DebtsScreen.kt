@@ -90,9 +90,11 @@ fun DebtsScreen(
     onEditTransaction: (TransactionEntity) -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onSaveAccount: (Long?, String, Double) -> Unit,
+    onSaveAccountFull: ((com.example.data.AccountEntity) -> Unit)? = null,
     onSaveLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (Long) -> Unit,
     onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
+    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double) -> Unit)? = null,
     onSaveCard: (CreditCardEntity) -> Unit,
     onDeleteCard: (Long) -> Unit,
     onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
@@ -381,14 +383,21 @@ fun DebtsScreen(
                 )
 
                 FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                    val reconDateFmt = remember { java.text.SimpleDateFormat("dd-MM-yyyy", Locale.US) }
                     displayedAccounts.forEachIndexed { idx, acc ->
                         if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
                         val isCash = isCashAccount(acc)
+                        val accSub = buildList {
+                            add(acc.accountType.ifBlank { if (isCash) "Cash wallet" else "Bank account" })
+                            if (acc.accountIdentifier.isNotBlank()) add(acc.accountIdentifier)
+                            if (acc.lastReconciledAt > 0L) add("Reconciled ${reconDateFmt.format(java.util.Date(acc.lastReconciledAt))}")
+                            if (acc.status.equals("Inactive", ignoreCase = true)) add("Inactive")
+                        }.joinToString(" · ")
                         FintechSettingsRow(
                             icon = if (isCash) Icons.Rounded.Payments else Icons.Rounded.AccountBalance,
                             iconTint = if (isCash) mc.income else MaterialTheme.colorScheme.primary,
                             title = acc.name,
-                            subtitle = if (isCash) "Cash wallet" else "Bank account",
+                            subtitle = accSub,
                             trailingText = MoneyUtils.displayMoney(acc.balance, uiState.currency, uiState.hideBalances),
                             trailingTextColor = if (acc.balance < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
                             onClick = { onOpenSheet(DebtSheetState.EditAccount(acc)) },
@@ -826,8 +835,15 @@ fun DebtsScreen(
                 },
                 onDeleteTransaction = onDeleteTransaction,
                 onSaveAccount = { id, name, bal -> onSaveAccount(id, name, bal); onDismissSheet() },
+                onSaveAccountFull = onSaveAccountFull?.let { cb -> { acc -> cb(acc); onDismissSheet() } },
                 onSaveLoan = { onSaveLoan(it); onDismissSheet() },
                 onPayEmi = { loan, emi, extra, dt, fromAcc -> onPayEmi(loan, emi, extra, dt, fromAcc); onDismissSheet() },
+                onPayEmiDetailed = onPayEmiDetailed?.let { cb ->
+                    { loan, emi, extra, dt, fromAcc, ch, ins ->
+                        cb(loan, emi, extra, dt, fromAcc, ch, ins)
+                        onDismissSheet()
+                    }
+                },
                 onSaveCard = { onSaveCard(it); onDismissSheet() },
                 onPayCard = { card, amt, log, fromAcc, dt -> onPayCard(card, amt, log, fromAcc, dt); onDismissSheet() },
                 onAddCardOutstanding = { card, amt, note, cat, dt, recTx ->

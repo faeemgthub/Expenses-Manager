@@ -1,0 +1,841 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.MoneyUtils
+import com.example.domain.TransactionKind
+import com.example.ui.ExpenseUiState
+import com.example.ui.components.*
+import com.example.ui.theme.LocalMoneyColors
+import com.example.ui.theme.MoneyTextStyles
+import com.example.ui.theme.OutfitDisplay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+enum class FinancialToolTab(val label: String) {
+    DATA_QUALITY("Data Quality"),
+    CALENDAR("Calendar"),
+    EMERGENCY("Emergency Fund"),
+    DEBT_FREE("Debt-Free"),
+    MERCHANTS("Merchants"),
+    YEARLY("Yearly"),
+    NET_WORTH("Net Worth"),
+    RECONCILIATIONS("Reconciliations")
+}
+
+/**
+ * Unified Planning & Audit Tools Hub covering all Part 10 advanced financial tools:
+ * Data Quality & Duplicate Centre, Financial Calendar, Emergency Fund Tracker,
+ * Debt-Free Avalanche vs Snowball Calculator, Merchant Analysis, Yearly Comparison,
+ * Net Worth History, and Account Reconciliation History.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FinancialToolsSheet(
+    uiState: ExpenseUiState,
+    initialTab: FinancialToolTab = FinancialToolTab.DATA_QUALITY,
+    onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit,
+    onEditTransaction: (TransactionEntity) -> Unit,
+    onAdjustBalances: () -> Unit,
+    onRecordNetWorthSnapshot: () -> Unit,
+    onOpenYearlyPdf: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    BackHandler(onBack = onClose)
+    val mc = LocalMoneyColors.current
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var targetEmergencyMonths by remember { mutableIntStateOf(6) }
+    var extraMonthlyDebtPayment by remember { mutableStateOf("5000") }
+    var selectedYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
+
+    val dataQuality = remember(uiState.transactions, uiState.accounts) {
+        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    }
+    val calendarEvents = remember(
+        uiState.loans, uiState.cards, uiState.recurring, uiState.insurances,
+        uiState.transactions, uiState.viewYear, uiState.viewMonth
+    ) {
+        FinancialAnalyticsEngine.computeFinancialCalendarEvents(
+            loans = uiState.loans,
+            cards = uiState.cards,
+            recurring = uiState.recurring,
+            insurances = uiState.insurances,
+            transactions = uiState.transactions,
+            year = uiState.viewYear,
+            month = uiState.viewMonth
+        )
+    }
+    val emergencyStatus = remember(uiState.accounts, uiState.transactions, targetEmergencyMonths) {
+        FinancialAnalyticsEngine.computeEmergencyFundStatus(
+            accounts = uiState.accounts,
+            transactions = uiState.transactions,
+            targetMonths = targetEmergencyMonths
+        )
+    }
+    val extraDebtAmt = extraMonthlyDebtPayment.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val debtPlan = remember(uiState.loans, uiState.cards, extraDebtAmt) {
+        FinancialAnalyticsEngine.computeDebtFreePlan(
+            loans = uiState.loans,
+            cards = uiState.cards,
+            extraMonthlyPayment = extraDebtAmt
+        )
+    }
+    val merchantRows = remember(uiState.transactions) {
+        FinancialAnalyticsEngine.computeMerchantAnalysis(uiState.transactions)
+    }
+    val yearlyRows = remember(uiState.transactions, selectedYear) {
+        FinancialAnalyticsEngine.computeYearlyComparison(uiState.transactions, selectedYear)
+    }
+
+    val totalLiquid = remember(uiState.accounts) { uiState.accounts.sumOf { it.balance } }
+    val totalInvestmentsRecorded = remember(uiState.transactions) {
+        uiState.transactions
+            .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INVESTMENT_CONTRIBUTION }
+            .sumOf { it.amount }
+    }
+    val totalLiabilities = remember(uiState.loans, uiState.cards) {
+        uiState.loans.sumOf { it.outstanding } + uiState.cards.sumOf { it.outstanding }
+    }
+    val currentNetWorth = totalLiquid + totalInvestmentsRecorded - totalLiabilities
+    val timestampFmt = remember { SimpleDateFormat("dd-MM-yyyy, HH:mm", Locale.getDefault()) }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Financial Planning & Audit Tools",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Text(
+                                text = "100% on-device analytics · exact ledger data",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("financial_tools_close")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Horizontal Tab Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FinancialToolTab.entries.forEach { tab ->
+                        val active = selectedTab == tab
+                        val badgeCount = if (tab == FinancialToolTab.DATA_QUALITY) dataQuality.totalIssues else 0
+                        FilterChip(
+                            selected = active,
+                            onClick = { selectedTab = tab },
+                            label = {
+                                Text(
+                                    text = if (badgeCount > 0) "${tab.label} ($badgeCount)" else tab.label,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier.testTag("tool_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (selectedTab) {
+                        FinancialToolTab.DATA_QUALITY -> {
+                            item(key = "dq_summary") {
+                                FintechCard(
+                                    contentPadding = 16.dp,
+                                    cornerRadius = 20.dp,
+                                    borderColor = if (dataQuality.totalIssues == 0) mc.income.copy(alpha = 0.4f) else mc.warning.copy(alpha = 0.45f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (dataQuality.totalIssues == 0) Icons.Rounded.Verified else Icons.Rounded.HealthAndSafety,
+                                            contentDescription = null,
+                                            tint = if (dataQuality.totalIssues == 0) mc.income else mc.warning,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (dataQuality.totalIssues == 0) "Ledger looks clean!" else "${dataQuality.totalIssues} item(s) to review",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "Duplicates, misclassified investments, invalid records & unreconciled accounts. Nothing is ever auto-deleted.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = mc.mutedText
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (dataQuality.duplicateGroups.isNotEmpty()) {
+                                item(key = "dq_dup_header") {
+                                    FintechSectionHeader(
+                                        title = "Possible Duplicate Transactions (${dataQuality.duplicateGroups.size})",
+                                        subtitle = "Same date, amount & account — tap any entry to inspect or edit"
+                                    )
+                                }
+                                items(dataQuality.duplicateGroups, key = { it.key }) { group ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, borderColor = mc.warning.copy(alpha = 0.35f)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${group.transactions.size}× ${MoneyUtils.displayMoney(group.amount, uiState.currency, uiState.hideBalances)}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = mc.warning
+                                                )
+                                                Text(
+                                                    text = MoneyUtils.formatDisplayDate(group.date),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            group.transactions.forEach { tx ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(mc.surfacePill)
+                                                        .clickable { onEditTransaction(tx) }
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = tx.note.ifBlank { tx.category },
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${tx.category} · ${uiState.paymentModeName(tx.paymentMode)}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = mc.mutedText
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "Inspect",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (dataQuality.misclassifiedInvestments.isNotEmpty()) {
+                                item(key = "dq_inv_header") {
+                                    FintechSectionHeader(
+                                        title = "Possible Investments Logged as Expense (${dataQuality.misclassifiedInvestments.size})",
+                                        subtitle = "Reclassify without changing any account balance"
+                                    )
+                                }
+                                items(dataQuality.misclassifiedInvestments, key = { "misinv_${it.id}" }) { tx ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tx.note.ifBlank { tx.category },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${MoneyUtils.formatDisplayDate(tx.date)} · ${MoneyUtils.displayMoney(tx.amount, uiState.currency, uiState.hideBalances)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onReclassifyTransaction(tx, TransactionKind.INVESTMENT_CONTRIBUTION) },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("Mark Investment", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (dataQuality.invalidAmountOrDate.isNotEmpty()) {
+                                item(key = "dq_invalid_header") {
+                                    FintechSectionHeader(
+                                        title = "Invalid Amount or Date (${dataQuality.invalidAmountOrDate.size})",
+                                        subtitle = "Tap an entry to correct its amount or date"
+                                    )
+                                }
+                                items(dataQuality.invalidAmountOrDate, key = { "inv_${it.id}" }) { tx ->
+                                    FintechCard(
+                                        contentPadding = 14.dp,
+                                        cornerRadius = 18.dp,
+                                        modifier = Modifier.clickable { onEditTransaction(tx) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(tx.note.ifBlank { tx.category }, fontWeight = FontWeight.SemiBold)
+                                                Text("Date: ${tx.date} · Amt: ${tx.amount}", style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                                            }
+                                            Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (dataQuality.unreconciledAccounts.isNotEmpty()) {
+                                item(key = "dq_recon_card") {
+                                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = "Unreconciled Accounts (${dataQuality.unreconciledAccounts.size})",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = dataQuality.unreconciledAccounts.joinToString(" · ") { it.name },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = mc.mutedText
+                                            )
+                                            PrimaryActionButton(
+                                                text = "Reconcile Balances Now",
+                                                onClick = onAdjustBalances
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.CALENDAR -> {
+                            item(key = "cal_header") {
+                                FintechSectionHeader(
+                                    title = "Financial Calendar · ${MoneyUtils.monthLongLabel(uiState.viewYear, uiState.viewMonth)}",
+                                    subtitle = "${calendarEvents.size} scheduled EMIs, bills, card dues & renewals"
+                                )
+                            }
+                            if (calendarEvents.isEmpty()) {
+                                item(key = "cal_empty") {
+                                    FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
+                                        Text(
+                                            text = "No scheduled EMIs, recurring bills, card dues, or renewals for this month.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(calendarEvents, key = { it.id }) { ev ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = String.format(Locale.US, "%02d", ev.dayOfMonth),
+                                                        style = MoneyTextStyles.kpiAmount.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = ev.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${ev.type} · ${MoneyUtils.formatDisplayDate(ev.dateYmd)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = MoneyUtils.displayMoney(ev.amount, uiState.currency, uiState.hideBalances),
+                                                    style = MoneyTextStyles.rowAmount,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (ev.isPaid) "Paid" else "Due",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (ev.isPaid) mc.income else mc.warning
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.EMERGENCY -> {
+                            item(key = "emg_card") {
+                                val pct = if (emergencyStatus.targetAmount > 0.0) {
+                                    (emergencyStatus.liquidCash / emergencyStatus.targetAmount).toFloat().coerceIn(0f, 1f)
+                                } else 0f
+                                val accent = if (emergencyStatus.shortfall <= 0.0) mc.income else if (pct >= 0.5f) mc.warning else mc.danger
+                                FintechCard(contentPadding = 18.dp, cornerRadius = 22.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            text = "Emergency Fund Readiness",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(3, 6, 9, 12).forEach { m ->
+                                                FilterChip(
+                                                    selected = targetEmergencyMonths == m,
+                                                    onClick = { targetEmergencyMonths = m },
+                                                    label = { Text("${m}m") }
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (emergencyStatus.averageMonthlyEssentialBurn > 0.0) {
+                                                String.format(Locale.US, "%.1f months covered", emergencyStatus.monthsCovered)
+                                            } else {
+                                                "Add expenses to compute monthly burn"
+                                            },
+                                            style = MoneyTextStyles.kpiAmount.copy(
+                                                fontFamily = OutfitDisplay,
+                                                fontSize = 26.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = accent
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { pct },
+                                            modifier = Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),
+                                            color = accent,
+                                            trackColor = mc.surfacePill
+                                        )
+                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+                                        ToolMetricRow("Liquid Bank & Cash", MoneyUtils.displayMoney(emergencyStatus.liquidCash, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Avg Monthly Essential Burn", MoneyUtils.displayMoney(emergencyStatus.averageMonthlyEssentialBurn, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Target (${targetEmergencyMonths} Months)", MoneyUtils.displayMoney(emergencyStatus.targetAmount, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow(
+                                            label = if (emergencyStatus.shortfall > 0.0) "Remaining Shortfall" else "Surplus Above Target",
+                                            value = MoneyUtils.displayMoney(
+                                                if (emergencyStatus.shortfall > 0.0) emergencyStatus.shortfall else (emergencyStatus.liquidCash - emergencyStatus.targetAmount),
+                                                uiState.currency,
+                                                uiState.hideBalances
+                                            ),
+                                            valueColor = if (emergencyStatus.shortfall > 0.0) mc.danger else mc.income
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.DEBT_FREE -> {
+                            item(key = "debt_free_controls") {
+                                FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Avalanche vs Snowball Simulator",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Total active debt: ${MoneyUtils.displayMoney(debtPlan.totalDebt, uiState.currency, uiState.hideBalances)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                        MoneyTextField(
+                                            value = extraMonthlyDebtPayment,
+                                            onValueChange = { extraMonthlyDebtPayment = it },
+                                            label = "Extra monthly prepayment (${uiState.currency})",
+                                            keyboardType = KeyboardType.Decimal
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (debtPlan.totalDebt <= 0.0) {
+                                item(key = "debt_free_zero") {
+                                    FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
+                                        Text("You have zero active loan or credit card debt!", color = mc.income, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else {
+                                item(key = "debt_free_results") {
+                                    val interestSaved = (debtPlan.snowballTotalInterest - debtPlan.avalancheTotalInterest).coerceAtLeast(0.0)
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        FintechCard(
+                                            contentPadding = 16.dp,
+                                            cornerRadius = 18.dp,
+                                            borderColor = mc.income.copy(alpha = 0.4f)
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Avalanche (Highest Interest First)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                                ToolMetricRow("Payoff Time", "${debtPlan.avalancheMonths} months (${debtPlan.avalancheMonths / 12}y ${debtPlan.avalancheMonths % 12}m)")
+                                                ToolMetricRow("Total Interest", MoneyUtils.displayMoney(debtPlan.avalancheTotalInterest, uiState.currency, uiState.hideBalances))
+                                                if (debtPlan.avalancheOrder.isNotEmpty()) {
+                                                    Text("Order: ${debtPlan.avalancheOrder.joinToString(" → ")}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                                }
+                                            }
+                                        }
+                                        FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Snowball (Smallest Balance First)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                ToolMetricRow("Payoff Time", "${debtPlan.snowballMonths} months (${debtPlan.snowballMonths / 12}y ${debtPlan.snowballMonths % 12}m)")
+                                                ToolMetricRow("Total Interest", MoneyUtils.displayMoney(debtPlan.snowballTotalInterest, uiState.currency, uiState.hideBalances))
+                                                if (debtPlan.snowballOrder.isNotEmpty()) {
+                                                    Text("Order: ${debtPlan.snowballOrder.joinToString(" → ")}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                                }
+                                            }
+                                        }
+                                        if (interestSaved > 0.0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = mc.income.copy(alpha = 0.14f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "Avalanche saves ${MoneyUtils.displayMoney(interestSaved, uiState.currency, uiState.hideBalances)} in interest vs Snowball.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = mc.income,
+                                                    modifier = Modifier.padding(12.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.MERCHANTS -> {
+                            item(key = "merch_header") {
+                                FintechSectionHeader(
+                                    title = "Top Merchants & Payees (${merchantRows.size})",
+                                    subtitle = "Ranked by total outflow across your ledger"
+                                )
+                            }
+                            if (merchantRows.isEmpty()) {
+                                item(key = "merch_empty") {
+                                    FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
+                                        Text("No expense transactions yet.", color = mc.mutedText)
+                                    }
+                                }
+                            } else {
+                                items(merchantRows.take(25), key = { it.merchant }) { row ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 16.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = row.merchant,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${row.txCount} tx · Avg ${MoneyUtils.displayMoney(row.averageAmount, uiState.currency, uiState.hideBalances)} · ${row.topCategory}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            Text(
+                                                text = MoneyUtils.displayMoney(row.totalSpent, uiState.currency, uiState.hideBalances),
+                                                style = MoneyTextStyles.rowAmount,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.YEARLY -> {
+                            item(key = "yearly_header") {
+                                FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = { selectedYear -= 1 }) {
+                                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous year")
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("Year $selectedYear", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                            Text("Month-by-month breakdown", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                        }
+                                        IconButton(onClick = { selectedYear += 1 }) {
+                                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next year")
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = { onOpenYearlyPdf(selectedYear) },
+                                        shape = CircleShape,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Export $selectedYear Yearly PDF Report")
+                                    }
+                                }
+                            }
+                            items(yearlyRows, key = { "${it.year}_${it.month}" }) { row ->
+                                val hasData = row.income > 0.0 || row.consumption > 0.0 || row.loanRepayments > 0.0 || row.investments > 0.0
+                                FintechCard(contentPadding = 12.dp, cornerRadius = 16.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(row.monthLabel, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = if (!hasData) "No entries" else "Net ${if (row.netCashFlow >= 0) "+" else "-"}${MoneyUtils.displayMoney(abs(row.netCashFlow), uiState.currency, uiState.hideBalances)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (!hasData) mc.mutedText else if (row.netCashFlow >= 0) mc.income else mc.danger
+                                            )
+                                        }
+                                        if (hasData) {
+                                            Text(
+                                                text = "In ${MoneyUtils.formatCompactMoney(row.income, uiState.currency)} · Spend ${MoneyUtils.formatCompactMoney(row.consumption, uiState.currency)} · EMI ${MoneyUtils.formatCompactMoney(row.loanRepayments, uiState.currency)} · Inv ${MoneyUtils.formatCompactMoney(row.investments, uiState.currency)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.NET_WORTH -> {
+                            item(key = "nw_current") {
+                                FintechCard(contentPadding = 18.dp, cornerRadius = 20.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Current Net Worth", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+                                        Text(
+                                            text = "${if (currentNetWorth < 0) "-" else ""}${MoneyUtils.displayMoney(abs(currentNetWorth), uiState.currency, uiState.hideBalances)}",
+                                            style = MoneyTextStyles.kpiAmount.copy(
+                                                fontFamily = OutfitDisplay,
+                                                fontSize = 28.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (currentNetWorth >= 0) mc.income else mc.danger
+                                        )
+                                        ToolMetricRow("Liquid Bank & Cash", MoneyUtils.displayMoney(totalLiquid, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Logged Investments", MoneyUtils.displayMoney(totalInvestmentsRecorded, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Loans & Card Liabilities", MoneyUtils.displayMoney(totalLiabilities, uiState.currency, uiState.hideBalances), mc.danger)
+                                        PrimaryActionButton(
+                                            text = "Save Today's Net Worth Snapshot",
+                                            onClick = onRecordNetWorthSnapshot,
+                                            modifier = Modifier.testTag("save_net_worth_snapshot_btn")
+                                        )
+                                    }
+                                }
+                            }
+                            if (uiState.netWorthSnapshots.isNotEmpty()) {
+                                item(key = "nw_hist_header") {
+                                    FintechSectionHeader(
+                                        title = "Recorded Snapshots (${uiState.netWorthSnapshots.size})",
+                                        subtitle = "Historical net worth checkpoints"
+                                    )
+                                }
+                                items(uiState.netWorthSnapshots, key = { it.id }) { snap ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 16.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(MoneyUtils.formatDisplayDate(snap.date), fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    text = "Cash ${MoneyUtils.formatCompactMoney(snap.liquidAssets, uiState.currency)} · Debt ${MoneyUtils.formatCompactMoney(snap.totalLiabilities, uiState.currency)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            Text(
+                                                text = "${if (snap.netWorth < 0) "-" else ""}${MoneyUtils.displayMoney(abs(snap.netWorth), uiState.currency, uiState.hideBalances)}",
+                                                style = MoneyTextStyles.rowAmount,
+                                                color = if (snap.netWorth >= 0) mc.income else mc.danger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.RECONCILIATIONS -> {
+                            item(key = "recon_header") {
+                                FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Account Reconciliation Audit", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "Reconcile ledger balances against your bank statement or wallet cash without deleting past transactions.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                        PrimaryActionButton(
+                                            text = "Reconcile Balances Now",
+                                            onClick = onAdjustBalances
+                                        )
+                                    }
+                                }
+                            }
+                            if (uiState.reconciliations.isEmpty()) {
+                                item(key = "recon_empty") {
+                                    FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
+                                        Text("No reconciliation checkpoints recorded yet.", color = mc.mutedText)
+                                    }
+                                }
+                            } else {
+                                items(uiState.reconciliations, key = { it.id }) { rec ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 16.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(rec.accountName, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    text = "${if (rec.difference >= 0) "+" else "-"}${MoneyUtils.displayMoney(abs(rec.difference), uiState.currency, uiState.hideBalances)}",
+                                                    style = MoneyTextStyles.rowAmount,
+                                                    color = if (abs(rec.difference) < 0.01) mc.income else if (rec.difference > 0) mc.income else mc.danger
+                                                )
+                                            }
+                                            Text(
+                                                text = "Expected ${MoneyUtils.displayMoney(rec.expectedBalance, uiState.currency, uiState.hideBalances)} → Actual ${MoneyUtils.displayMoney(rec.actualBalance, uiState.currency, uiState.hideBalances)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                            Text(
+                                                text = "${timestampFmt.format(Date(rec.createdAt))}" + if (rec.note.isNotBlank()) " · ${rec.note}" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolMetricRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val mc = LocalMoneyColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+        Text(value, style = MoneyTextStyles.rowAmount, fontWeight = FontWeight.Bold, color = valueColor)
+    }
+}

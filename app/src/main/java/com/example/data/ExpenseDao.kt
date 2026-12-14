@@ -77,6 +77,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM loans ORDER BY id ASC")
     suspend fun getAllLoans(): List<LoanEntity>
 
+    @Query("SELECT * FROM loans WHERE id = :id")
+    suspend fun getLoanById(id: Long): LoanEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLoan(loan: LoanEntity)
 
@@ -227,4 +230,36 @@ interface ExpenseDao {
 
     @Query("DELETE FROM insurances")
     suspend fun clearInsurances()
+
+    // Account Reconciliations
+    @Query("SELECT * FROM account_reconciliations ORDER BY createdAt DESC, id DESC")
+    fun observeReconciliations(): Flow<List<AccountReconciliationEntity>>
+
+    @Query("SELECT * FROM account_reconciliations ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllReconciliations(): List<AccountReconciliationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReconciliation(rec: AccountReconciliationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReconciliations(recs: List<AccountReconciliationEntity>)
+
+    @Query("DELETE FROM account_reconciliations")
+    suspend fun clearReconciliations()
+
+    // Net Worth Snapshots
+    @Query("SELECT * FROM net_worth_snapshots ORDER BY date DESC, id DESC")
+    fun observeNetWorthSnapshots(): Flow<List<NetWorthSnapshotEntity>>
+
+    @Query("SELECT * FROM net_worth_snapshots ORDER BY date DESC, id DESC")
+    suspend fun getAllNetWorthSnapshots(): List<NetWorthSnapshotEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNetWorthSnapshot(snapshot: NetWorthSnapshotEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNetWorthSnapshots(snapshots: List<NetWorthSnapshotEntity>)
+
+    @Query("DELETE FROM net_worth_snapshots")
+    suspend fun clearNetWorthSnapshots()
 }

@@ -1,8 +1,10 @@
 package com.example.data
 
 import androidx.room.withTransaction
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.domain.SecurityUtils
+import com.example.domain.TransactionKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -10,6 +12,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import kotlin.math.max
+
+data class BackupPreviewSummary(
+    val schemaVersion: Int,
+    val exportedAtMillis: Long,
+    val transactionsCount: Int,
+    val accountsCount: Int,
+    val loansCount: Int,
+    val cardsCount: Int,
+    val insurancesCount: Int
+)
 
 class ExpenseRepository(
     private val dao: ExpenseDao,
@@ -29,6 +41,8 @@ class ExpenseRepository(
     val recurring: Flow<List<RecurringEntity>> = dao.observeRecurring()
     val rules: Flow<List<CategoryRuleEntity>> = dao.observeRules()
     val insurances: Flow<List<InsuranceEntity>> = dao.observeInsurances()
+    val reconciliations: Flow<List<AccountReconciliationEntity>> = dao.observeReconciliations()
+    val netWorthSnapshots: Flow<List<NetWorthSnapshotEntity>> = dao.observeNetWorthSnapshots()
     val preferences: Flow<AppPreferences> = prefs.preferencesFlow
 
     suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
@@ -87,6 +101,21 @@ class ExpenseRepository(
                 }
             }
         }
+        // Keep linked loan principal in sync when deleting, editing, or restoring a loan EMI / prepayment transaction
+        val loanTag = tx.tags.split(Regex("""\s*,\s*""")).firstOrNull { it.trim().startsWith("loan:", ignoreCase = true) }
+        val loanId = loanTag?.trim()?.substringAfter(":")?.toLongOrNull()
+        if (loanId != null && !tx.isIncome) {
+            val loan = dao.getLoanById(loanId)
+            if (loan != null) {
+                val principalEffect = if (tx.principalPart > 0.0) tx.principalPart else tx.amount
+                val newOut = if (sign > 0) {
+                    max(0.0, MoneyUtils.subMoney(loan.outstanding, principalEffect))
+                } else {
+                    max(0.0, MoneyUtils.addMoney(loan.outstanding, principalEffect))
+                }
+                dao.upsertLoan(loan.copy(outstanding = newOut))
+            }
+        }
     }
 
     suspend fun saveTransaction(
@@ -97,7 +126,12 @@ class ExpenseRepository(
         require(tx.amount > 0.0 && !tx.amount.isNaN() && !tx.amount.isInfinite()) {
             "Transaction amount must be positive"
         }
-        val finalTx = if (adjustBalance) tx else tx.copy(tags = withNoBalanceTag(tx.tags))
+        val now = System.currentTimeMillis()
+        val stamped = tx.copy(
+            createdAt = if (existing != null && existing.createdAt > 0L) existing.createdAt else if (tx.createdAt > 0L) tx.createdAt else now,
+            updatedAt = now
+        )
+        val finalTx = if (adjustBalance) stamped else stamped.copy(tags = withNoBalanceTag(stamped.tags))
         runAtomic {
             if (existing != null) {
                 applyTxBalanceEffect(existing, -1)
@@ -111,6 +145,16 @@ class ExpenseRepository(
         if (!finalTx.isIncome) {
             prefs.setLastSelection(finalTx.category, finalTx.paymentMode)
         }
+    }
+
+    /** Reclassifies a transaction's accounting kind WITHOUT modifying any account balance. */
+    suspend fun reclassifyTransaction(tx: TransactionEntity, newKind: TransactionKind) = withContext(Dispatchers.IO) {
+        dao.upsertTransaction(
+            tx.copy(
+                txKind = newKind.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     suspend fun deleteTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
@@ -219,6 +263,36 @@ class ExpenseRepository(
         }
     }
 
+    suspend fun editTransfer(
+        existing: TransferEntity,
+        fromKey: String,
+        toKey: String,
+        amount: Double,
+        date: String
+    ) = withContext(Dispatchers.IO) {
+        val rounded = MoneyUtils.round2(amount)
+        require(rounded > 0.0) { "Transfer amount must be positive" }
+        require(fromKey.isNotBlank() && toKey.isNotBlank() && fromKey != toKey) {
+            "Transfer source and destination accounts must differ"
+        }
+        runAtomic {
+            // Reverse original transfer
+            adjustAccountOrCard(existing.fromAccount, existing.amount)
+            adjustAccountOrCard(existing.toAccount, -existing.amount)
+            // Apply edited transfer
+            dao.upsertTransfer(
+                existing.copy(
+                    amount = rounded,
+                    fromAccount = fromKey,
+                    toAccount = toKey,
+                    date = date.ifBlank { existing.date }
+                )
+            )
+            adjustAccountOrCard(fromKey, -rounded)
+            adjustAccountOrCard(toKey, rounded)
+        }
+    }
+
     suspend fun deleteTransfer(tr: TransferEntity) = withContext(Dispatchers.IO) {
         runAtomic {
             adjustAccountOrCard(tr.fromAccount, tr.amount)
@@ -235,6 +309,60 @@ class ExpenseRepository(
         if (accounts.isNotEmpty()) {
             dao.upsertAccounts(accounts)
         }
+    }
+
+    /** Reconciles accounts against real balances and persists an immutable audit log entry per account. */
+    suspend fun reconcileAccountsBatch(
+        entries: List<Triple<AccountEntity, Double, String>>
+    ) = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        runAtomic {
+            entries.forEachIndexed { idx, (account, actualBal, note) ->
+                val expected = MoneyUtils.round2(account.balance)
+                val actual = MoneyUtils.round2(actualBal)
+                val diff = MoneyUtils.subMoney(actual, expected)
+                dao.upsertAccount(account.copy(balance = actual, lastReconciledAt = now))
+                dao.upsertReconciliation(
+                    AccountReconciliationEntity(
+                        id = now + idx,
+                        accountId = account.id,
+                        accountName = account.name,
+                        expectedBalance = expected,
+                        actualBalance = actual,
+                        difference = diff,
+                        note = note.trim(),
+                        createdAt = now
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun recordNetWorthSnapshot(dateYmd: String = MoneyUtils.todayYmd()) = withContext(Dispatchers.IO) {
+        val accounts = dao.getAllAccounts()
+        val txs = dao.getAllTransactions()
+        val loans = dao.getAllLoans()
+        val cards = dao.getAllCards()
+        val liquid = MoneyUtils.round2(accounts.sumOf { it.balance })
+        val investments = MoneyUtils.round2(
+            txs.filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INVESTMENT_CONTRIBUTION }
+                .sumOf { it.amount }
+        )
+        val totalLiab = MoneyUtils.round2(loans.sumOf { it.outstanding } + cards.sumOf { it.outstanding })
+        val nw = MoneyUtils.subMoney(MoneyUtils.addMoney(liquid, investments), totalLiab)
+        val now = System.currentTimeMillis()
+        dao.upsertNetWorthSnapshot(
+            NetWorthSnapshotEntity(
+                id = now,
+                date = dateYmd,
+                liquidAssets = liquid,
+                investments = investments,
+                totalLiabilities = totalLiab,
+                netWorth = nw,
+                createdAt = now
+            )
+        )
     }
 
     suspend fun saveLoan(loan: LoanEntity) = withContext(Dispatchers.IO) {
@@ -293,15 +421,20 @@ class ExpenseRepository(
         emiAmount: Double,
         extraPrepayment: Double,
         date: String,
-        paidFromAccountKey: String = ""
+        paidFromAccountKey: String = "",
+        otherCharges: Double = 0.0,
+        insurancePremium: Double = 0.0
     ) = withContext(Dispatchers.IO) {
         val safeEmi = MoneyUtils.round2(emiAmount)
         val safeExtra = MoneyUtils.round2(max(0.0, extraPrepayment))
+        val safeCharges = MoneyUtils.round2(max(0.0, otherCharges))
+        val safeIns = MoneyUtils.round2(max(0.0, insurancePremium))
         require(safeEmi > 0.0) { "EMI amount must be positive" }
         runAtomic {
-            val freshLoan = dao.getAllLoans().firstOrNull { it.id == loan.id } ?: loan
+            val freshLoan = dao.getLoanById(loan.id) ?: dao.getAllLoans().firstOrNull { it.id == loan.id } ?: loan
             val monthlyInterest = MoneyUtils.round2(freshLoan.outstanding * freshLoan.interestRate / 1200.0)
-            val principalPaid = MoneyUtils.addMoney(max(0.0, MoneyUtils.subMoney(safeEmi, monthlyInterest)), safeExtra)
+            val emiPrincipal = max(0.0, MoneyUtils.subMoney(safeEmi, monthlyInterest))
+            val principalPaid = MoneyUtils.addMoney(emiPrincipal, safeExtra)
             val newOut = max(0.0, MoneyUtils.subMoney(freshLoan.outstanding, principalPaid))
             dao.upsertLoan(freshLoan.copy(outstanding = newOut))
 
@@ -319,19 +452,27 @@ class ExpenseRepository(
             }
 
             val nowId = System.currentTimeMillis()
+            val txDate = date.ifBlank { MoneyUtils.todayYmd() }
+            val emiTotal = MoneyUtils.addMoney(safeEmi, safeCharges)
             val emiTx = TransactionEntity(
                 id = nowId,
-                amount = safeEmi,
+                amount = emiTotal,
                 category = "Bills",
                 isIncome = false,
                 note = "EMI – ${freshLoan.name}",
                 tags = "emi,loan:${freshLoan.id}",
-                date = date.ifBlank { MoneyUtils.todayYmd() },
-                paymentMode = resolvedPm.ifBlank { "Bank" }
+                date = txDate,
+                paymentMode = resolvedPm.ifBlank { "Bank" },
+                txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+                principalPart = emiPrincipal,
+                interestPart = monthlyInterest,
+                chargesPart = safeCharges,
+                createdAt = nowId,
+                updatedAt = nowId
             )
             dao.upsertTransaction(emiTx)
             if (resolvedPm.startsWith("a:")) {
-                adjustAccountOrCard(resolvedPm, -safeEmi)
+                adjustAccountOrCard(resolvedPm, -emiTotal)
             }
             if (safeExtra > 0.0) {
                 val extraTx = TransactionEntity(
@@ -341,12 +482,37 @@ class ExpenseRepository(
                     isIncome = false,
                     note = "Prepayment – ${freshLoan.name}",
                     tags = "emi,prepayment,loan:${freshLoan.id}",
-                    date = date.ifBlank { MoneyUtils.todayYmd() },
-                    paymentMode = resolvedPm.ifBlank { "Bank" }
+                    date = txDate,
+                    paymentMode = resolvedPm.ifBlank { "Bank" },
+                    txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+                    principalPart = safeExtra,
+                    interestPart = 0.0,
+                    chargesPart = 0.0,
+                    createdAt = nowId,
+                    updatedAt = nowId
                 )
                 dao.upsertTransaction(extraTx)
                 if (resolvedPm.startsWith("a:")) {
                     adjustAccountOrCard(resolvedPm, -safeExtra)
+                }
+            }
+            if (safeIns > 0.0) {
+                val insTx = TransactionEntity(
+                    id = nowId + 2,
+                    amount = safeIns,
+                    category = "Bills",
+                    isIncome = false,
+                    note = "Loan Insurance – ${freshLoan.name}",
+                    tags = "insurance,loan-insurance",
+                    date = txDate,
+                    paymentMode = resolvedPm.ifBlank { "Bank" },
+                    txKind = TransactionKind.INSURANCE_PREMIUM.name,
+                    createdAt = nowId,
+                    updatedAt = nowId
+                )
+                dao.upsertTransaction(insTx)
+                if (resolvedPm.startsWith("a:")) {
+                    adjustAccountOrCard(resolvedPm, -safeIns)
                 }
             }
         }
@@ -667,6 +833,8 @@ class ExpenseRepository(
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
+        root.put("schemaVersion", 6)
+        root.put("exportedAt", System.currentTimeMillis())
         root.put("lpm", p.lastPaymentMode)
         root.put("ui", JSONObject().apply {
             put("pal", p.paletteKey)
@@ -685,6 +853,13 @@ class ExpenseRepository(
                 put("date", tx.date)
                 if (tx.paymentMode.isNotEmpty()) put("pm", tx.paymentMode)
                 if (tx.ref != null) put("ref", tx.ref)
+                if (tx.txKind.isNotEmpty()) put("kind", tx.txKind)
+                if (tx.principalPart > 0.0) put("prin", tx.principalPart)
+                if (tx.interestPart > 0.0) put("intr", tx.interestPart)
+                if (tx.chargesPart > 0.0) put("chg", tx.chargesPart)
+                if (tx.receiptUri.isNotEmpty()) put("rcpt", tx.receiptUri)
+                if (tx.createdAt > 0L) put("catTs", tx.createdAt)
+                if (tx.updatedAt > 0L) put("updTs", tx.updatedAt)
             })
         }
         root.put("items", itemsArr)
@@ -700,7 +875,11 @@ class ExpenseRepository(
 
         val accArr = JSONArray()
         dao.getAllAccounts().forEach { a ->
-            accArr.put(JSONObject().apply { put("id", a.id); put("name", a.name); put("bal", a.balance) })
+            accArr.put(JSONObject().apply {
+                put("id", a.id); put("name", a.name); put("bal", a.balance)
+                put("type", a.accountType); put("inst", a.institutionName)
+                put("last4", a.accountLast4); put("recAt", a.lastReconciledAt)
+            })
         }
         root.put("acc", accArr)
 
@@ -709,6 +888,7 @@ class ExpenseRepository(
             loansArr.put(JSONObject().apply {
                 put("id", l.id); put("name", l.name); put("orig", l.originalAmount)
                 put("out", l.outstanding); put("emi", l.emi); put("rate", l.interestRate); put("day", l.dueDay)
+                put("start", l.startDate); put("mat", l.maturityDate); put("lender", l.lender); put("insName", l.loanInsuranceName)
             })
         }
         root.put("loans", loansArr)
@@ -718,6 +898,7 @@ class ExpenseRepository(
             cardsArr.put(JSONObject().apply {
                 put("id", c.id); put("name", c.name); put("last4", c.last4)
                 put("limit", c.creditLimit); put("out", c.outstanding); put("day", c.dueDay)
+                put("stmt", c.statementBalance); put("minDue", c.minDue); put("cycleDay", c.billingCycleDay)
             })
         }
         root.put("cards", cardsArr)
@@ -778,6 +959,26 @@ class ExpenseRepository(
         }
         root.put("insurances", insArr)
 
+        val reconArr = JSONArray()
+        dao.getAllReconciliations().forEach { r ->
+            reconArr.put(JSONObject().apply {
+                put("id", r.id); put("accId", r.accountId); put("accName", r.accountName)
+                put("exp", r.expectedBalance); put("act", r.actualBalance)
+                put("diff", r.difference); put("note", r.note); put("ts", r.createdAt)
+            })
+        }
+        root.put("reconciliations", reconArr)
+
+        val nwArr = JSONArray()
+        dao.getAllNetWorthSnapshots().forEach { s ->
+            nwArr.put(JSONObject().apply {
+                put("id", s.id); put("date", s.date); put("liq", s.liquidAssets)
+                put("inv", s.investments); put("liab", s.totalLiabilities)
+                put("nw", s.netWorth); put("ts", s.createdAt)
+            })
+        }
+        root.put("netWorthSnapshots", nwArr)
+
         root.toString()
     }
 
@@ -786,6 +987,21 @@ class ExpenseRepository(
         val json = exportBackupJson()
         prefs.markBackupNow()
         SecurityUtils.encryptBackup(json, passphrase)
+    }
+
+    /** Decrypts and validates an encrypted backup WITHOUT modifying local data, returning preview counts. */
+    suspend fun verifyEncryptedBackup(payload: String, passphrase: String): BackupPreviewSummary = withContext(Dispatchers.IO) {
+        val plain = SecurityUtils.decryptBackup(payload, passphrase)
+        val root = JSONObject(plain)
+        BackupPreviewSummary(
+            schemaVersion = root.optInt("schemaVersion", 5),
+            exportedAtMillis = root.optLong("exportedAt", 0L),
+            transactionsCount = root.optJSONArray("items")?.length() ?: 0,
+            accountsCount = root.optJSONArray("acc")?.length() ?: 0,
+            loansCount = root.optJSONArray("loans")?.length() ?: 0,
+            cardsCount = root.optJSONArray("cards")?.length() ?: 0,
+            insurancesCount = root.optJSONArray("insurances")?.length() ?: 0
+        )
     }
 
     suspend fun restoreEncryptedBackup(payload: String, passphrase: String) = withContext(Dispatchers.IO) {
@@ -842,7 +1058,14 @@ class ExpenseRepository(
                     tags = o.optString("tags", ""),
                     date = o.optString("date", MoneyUtils.todayYmd()),
                     paymentMode = o.optString("pm", ""),
-                    ref = if (o.has("ref") && !o.isNull("ref")) o.optString("ref") else null
+                    ref = if (o.has("ref") && !o.isNull("ref")) o.optString("ref") else null,
+                    txKind = o.optString("kind", ""),
+                    principalPart = o.optDouble("prin", 0.0),
+                    interestPart = o.optDouble("intr", 0.0),
+                    chargesPart = o.optDouble("chg", 0.0),
+                    receiptUri = o.optString("rcpt", ""),
+                    createdAt = o.optLong("catTs", 0L),
+                    updatedAt = o.optLong("updTs", 0L)
                 )
             )
         }
@@ -852,7 +1075,17 @@ class ExpenseRepository(
         if (accArr != null && accArr.length() > 0) {
             for (i in 0 until accArr.length()) {
                 val o = accArr.optJSONObject(i) ?: continue
-                accounts.add(AccountEntity(o.optLong("id", i + 1L), o.optString("name", "Account"), o.optDouble("bal", 0.0)))
+                accounts.add(
+                    AccountEntity(
+                        id = o.optLong("id", i + 1L),
+                        name = o.optString("name", "Account"),
+                        balance = o.optDouble("bal", 0.0),
+                        accountType = o.optString("type", "Bank"),
+                        institutionName = o.optString("inst", ""),
+                        accountLast4 = o.optString("last4", ""),
+                        lastReconciledAt = o.optLong("recAt", 0L)
+                    )
+                )
             }
         } else {
             accounts.add(AccountEntity(1L, "UPI / Bank", 0.0))
@@ -871,7 +1104,11 @@ class ExpenseRepository(
                     outstanding = o.optDouble("out", 0.0),
                     emi = o.optDouble("emi", 0.0),
                     interestRate = o.optDouble("rate", 0.0),
-                    dueDay = o.optInt("day", 1)
+                    dueDay = o.optInt("day", 1),
+                    startDate = o.optString("start", ""),
+                    maturityDate = o.optString("mat", ""),
+                    lender = o.optString("lender", ""),
+                    loanInsuranceName = o.optString("insName", "")
                 )
             )
         }
@@ -887,7 +1124,10 @@ class ExpenseRepository(
                     last4 = o.optString("last4", ""),
                     creditLimit = o.optDouble("limit", 0.0),
                     outstanding = o.optDouble("out", 0.0),
-                    dueDay = o.optInt("day", 1)
+                    dueDay = o.optInt("day", 1),
+                    statementBalance = o.optDouble("stmt", 0.0),
+                    minDue = o.optDouble("minDue", 0.0),
+                    billingCycleDay = o.optInt("cycleDay", 1)
                 )
             )
         }
@@ -986,6 +1226,41 @@ class ExpenseRepository(
             )
         }
 
+        val reconciliationsList = mutableListOf<AccountReconciliationEntity>()
+        val reconArr = root.optJSONArray("reconciliations") ?: JSONArray()
+        for (i in 0 until reconArr.length()) {
+            val o = reconArr.optJSONObject(i) ?: continue
+            reconciliationsList.add(
+                AccountReconciliationEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    accountId = o.optLong("accId", 0L),
+                    accountName = o.optString("accName", "Account"),
+                    expectedBalance = o.optDouble("exp", 0.0),
+                    actualBalance = o.optDouble("act", 0.0),
+                    difference = o.optDouble("diff", 0.0),
+                    note = o.optString("note", ""),
+                    createdAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val nwList = mutableListOf<NetWorthSnapshotEntity>()
+        val nwArr = root.optJSONArray("netWorthSnapshots") ?: JSONArray()
+        for (i in 0 until nwArr.length()) {
+            val o = nwArr.optJSONObject(i) ?: continue
+            nwList.add(
+                NetWorthSnapshotEntity(
+                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    date = o.optString("date", MoneyUtils.todayYmd()),
+                    liquidAssets = o.optDouble("liq", 0.0),
+                    investments = o.optDouble("inv", 0.0),
+                    totalLiabilities = o.optDouble("liab", 0.0),
+                    netWorth = o.optDouble("nw", 0.0),
+                    createdAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
         runAtomic {
             dao.clearTransactions()
             dao.clearCategories()
@@ -998,6 +1273,8 @@ class ExpenseRepository(
             dao.clearRecurring()
             dao.clearRules()
             dao.clearInsurances()
+            dao.clearReconciliations()
+            dao.clearNetWorthSnapshots()
 
             dao.upsertCategories(cats)
             dao.upsertAccounts(accounts)
@@ -1010,6 +1287,8 @@ class ExpenseRepository(
             dao.upsertRecurrings(recs)
             dao.upsertRules(rulesList)
             dao.upsertInsurances(insurancesList)
+            if (reconciliationsList.isNotEmpty()) dao.upsertReconciliations(reconciliationsList)
+            if (nwList.isNotEmpty()) dao.upsertNetWorthSnapshots(nwList)
         }
 
         prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)

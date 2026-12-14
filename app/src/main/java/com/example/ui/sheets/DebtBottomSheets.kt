@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AccountEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
@@ -33,6 +34,7 @@ import com.example.ui.screens.DebtSheetState
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.parseHexColor
 import kotlin.math.max
+import kotlin.math.min
 
 @Composable
 fun DebtBottomSheetHost(
@@ -43,8 +45,10 @@ fun DebtBottomSheetHost(
     onEditTransaction: (TransactionEntity) -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onSaveAccount: (Long?, String, Double) -> Unit,
+    onSaveAccountFull: ((AccountEntity) -> Unit)? = null,
     onSaveLoan: (LoanEntity) -> Unit,
     onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
+    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double) -> Unit)? = null,
     onSaveCard: (CreditCardEntity) -> Unit,
     onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
     onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
@@ -134,20 +138,56 @@ fun DebtBottomSheetHost(
                 }
             }
             is DebtSheetState.EditAccount -> {
-                var name by remember(sheet.account) { mutableStateOf(sheet.account?.name ?: "") }
-                var bal by remember(sheet.account) { mutableStateOf(sheet.account?.balance?.toString() ?: "0") }
+                val acc = sheet.account
+                var name by remember(acc) { mutableStateOf(acc?.name ?: "") }
+                var bal by remember(acc) { mutableStateOf(acc?.balance?.toString() ?: "0") }
+                var holder by remember(acc) { mutableStateOf(acc?.accountHolder ?: "") }
+                var accType by remember(acc) { mutableStateOf(acc?.accountType?.ifBlank { "Bank" } ?: "Bank") }
+                var identifier by remember(acc) { mutableStateOf(acc?.accountIdentifier ?: "") }
+                var openingBal by remember(acc) { mutableStateOf(acc?.openingBalance?.takeIf { it != 0.0 }?.toString() ?: "") }
+                var status by remember(acc) { mutableStateOf(acc?.status?.ifBlank { "Active" } ?: "Active") }
                 var err by remember { mutableStateOf("") }
+
                 Text(
-                    text = if (sheet.account == null) "New account" else "Edit account",
+                    text = if (acc == null) "New account" else "Edit account",
                     style = MaterialTheme.typography.headlineSmall
                 )
-                MoneyTextField(name, { name = it }, "Account name", placeholder = "Main Bank, Savings, Cash")
+                MoneyTextField(name, { name = it }, "Account name", placeholder = "SBI Savings, HDFC Bank, Cash")
                 MoneyTextField(bal, { bal = it }, "Current balance", keyboardType = KeyboardType.Decimal)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Bank", "Cash", "Wallet", "FD/RD").forEach { t ->
+                        PillChip(label = t, selected = accType == t, onClick = { accType = t })
+                    }
+                }
+                MoneyTextField(holder, { holder = it.take(50) }, "Account holder (optional)", placeholder = "e.g. Self, Joint")
+                MoneyTextField(identifier, { identifier = it.take(30) }, "Account last 4 / identifier (optional)", placeholder = "e.g. ••4821")
+                MoneyTextField(openingBal, { openingBal = it }, "Opening balance (optional)", keyboardType = KeyboardType.Decimal)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Active", "Inactive").forEach { st ->
+                        PillChip(label = st, selected = status == st, onClick = { status = st })
+                    }
+                }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
                     val b = bal.toDoubleOrNull()
                     if (name.isBlank() || b == null) err = "Enter an account name and valid balance."
-                    else onSaveAccount(sheet.account?.id, name.trim(), b)
+                    else if (onSaveAccountFull != null) {
+                        onSaveAccountFull(
+                            AccountEntity(
+                                id = acc?.id ?: System.currentTimeMillis(),
+                                name = name.trim(),
+                                balance = MoneyUtils.round2(b),
+                                accountHolder = holder.trim(),
+                                accountType = accType,
+                                accountIdentifier = identifier.trim(),
+                                openingBalance = openingBal.toDoubleOrNull()?.let { MoneyUtils.round2(it) } ?: MoneyUtils.round2(b),
+                                status = status,
+                                lastReconciledAt = acc?.lastReconciledAt ?: 0L
+                            )
+                        )
+                    } else {
+                        onSaveAccount(acc?.id, name.trim(), b)
+                    }
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
@@ -162,6 +202,7 @@ fun DebtBottomSheetHost(
                         loan = loan,
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
+                        transactions = uiState.transactions,
                         onPayEmi = { onSelectType(DebtSheetState.PayEmi(loan)) },
                         onEditLoan = { onSelectType(DebtSheetState.EditLoan(loan)) },
                         onClose = onDismiss
@@ -178,13 +219,14 @@ fun DebtBottomSheetHost(
                     val monthCardSpend = cardTxs
                         .filter { it.paymentMode == "c:${card.id}" && it.date.startsWith(curMonthKey) }
                         .sumOf { it.amount }
+                    val availableLimit = max(0.0, MoneyUtils.subMoney(card.creditLimit, card.outstanding))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = card.name + if (card.last4.isNotBlank()) " ••${card.last4}" else "",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -195,6 +237,15 @@ fun DebtBottomSheetHost(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = mc.mutedText
                             )
+                            if (card.creditLimit > 0.0 || card.statementBalance > 0.0 || card.minimumDue > 0.0) {
+                                val meta = buildList {
+                                    if (card.creditLimit > 0.0) add("Avail ${MoneyUtils.formatMoney(availableLimit, uiState.currency)} / ${MoneyUtils.formatMoney(card.creditLimit, uiState.currency)}")
+                                    if (card.statementBalance > 0.0) add("Stmt ${MoneyUtils.formatMoney(card.statementBalance, uiState.currency)}")
+                                    if (card.minimumDue > 0.0) add("Min due ${MoneyUtils.formatMoney(card.minimumDue, uiState.currency)}")
+                                    if (card.billingCycleDay in 1..31) add("Cycle day ${card.billingCycleDay}")
+                                }.joinToString(" · ")
+                                Text(meta, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            }
                         }
                     }
 
@@ -355,19 +406,39 @@ fun DebtBottomSheetHost(
                 val o = sheet.loan
                 var name by remember { mutableStateOf(o?.name ?: "") }
                 var orig by remember { mutableStateOf(o?.originalAmount?.takeIf { it > 0 }?.toString() ?: "") }
+                var disbursed by remember { mutableStateOf(o?.disbursedAmount?.takeIf { it > 0 }?.toString() ?: "") }
                 var out by remember { mutableStateOf(o?.outstanding?.toString() ?: "") }
                 var emi by remember { mutableStateOf(o?.emi?.toString() ?: "") }
                 var rate by remember { mutableStateOf(o?.interestRate?.takeIf { it > 0 }?.toString() ?: "") }
                 var day by remember { mutableStateOf(o?.dueDay?.toString() ?: "") }
+                var startDate by remember { mutableStateOf(o?.startDate ?: "") }
+                var maturityDate by remember { mutableStateOf(o?.maturityDate ?: "") }
                 var err by remember { mutableStateOf("") }
 
                 Text(if (o != null) "Edit loan" else "Add loan", style = MaterialTheme.typography.headlineSmall)
                 MoneyTextField(name, { name = it }, "Loan name", placeholder = "Home loan")
-                MoneyTextField(orig, { orig = it }, "Original amount (optional)", keyboardType = KeyboardType.Decimal)
-                MoneyTextField(out, { out = it }, "Outstanding amount", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(orig, { orig = it }, "Sanctioned / Original amount (optional)", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(disbursed, { disbursed = it }, "Disbursed amount (optional)", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(out, { out = it }, "Current outstanding principal", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(emi, { emi = it }, "Monthly EMI", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(rate, { rate = it }, "Interest rate % per year (optional)", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(day, { day = it }, "EMI day of month (1–31)", keyboardType = KeyboardType.Number)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DatePickerField(
+                        dateYmd = startDate,
+                        onDateSelected = { startDate = it },
+                        label = "Start date",
+                        placeholder = "DD-MM-YYYY",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DatePickerField(
+                        dateYmd = maturityDate,
+                        onDateSelected = { maturityDate = it },
+                        label = "Maturity date",
+                        placeholder = "DD-MM-YYYY",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
                     val outVal = out.toDoubleOrNull()
@@ -385,7 +456,13 @@ fun DebtBottomSheetHost(
                                 outstanding = outVal,
                                 emi = emiVal,
                                 interestRate = rate.toDoubleOrNull() ?: 0.0,
-                                dueDay = dayVal
+                                dueDay = dayVal,
+                                disbursedAmount = disbursed.toDoubleOrNull() ?: (orig.toDoubleOrNull() ?: 0.0),
+                                startDate = startDate,
+                                maturityDate = maturityDate,
+                                principalPaid = o?.principalPaid ?: 0.0,
+                                interestPaid = o?.interestPaid ?: 0.0,
+                                isClosed = outVal <= 0.01
                             )
                         )
                     }
@@ -398,6 +475,9 @@ fun DebtBottomSheetHost(
                 var last4 by remember { mutableStateOf(o?.last4 ?: "") }
                 var limit by remember { mutableStateOf(o?.creditLimit?.takeIf { it > 0 }?.toString() ?: "") }
                 var out by remember { mutableStateOf(o?.outstanding?.toString() ?: "0") }
+                var stmtBal by remember { mutableStateOf(o?.statementBalance?.takeIf { it > 0 }?.toString() ?: "") }
+                var minDue by remember { mutableStateOf(o?.minimumDue?.takeIf { it > 0 }?.toString() ?: "") }
+                var cycleDay by remember { mutableStateOf(o?.billingCycleDay?.takeIf { it > 0 }?.toString() ?: "") }
                 var day by remember { mutableStateOf(o?.dueDay?.toString() ?: "15") }
                 var err by remember { mutableStateOf("") }
 
@@ -406,7 +486,14 @@ fun DebtBottomSheetHost(
                 MoneyTextField(last4, { last4 = it.filter(Char::isDigit).take(4) }, "Last 4 digits (optional)", placeholder = "1234", keyboardType = KeyboardType.Number)
                 MoneyTextField(limit, { limit = it }, "Credit limit", placeholder = "100000", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(out, { out = it }, "Current outstanding amount", placeholder = "0", keyboardType = KeyboardType.Decimal)
-                MoneyTextField(day, { day = it }, "Bill due day of month (1–31)", placeholder = "15", keyboardType = KeyboardType.Number)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoneyTextField(stmtBal, { stmtBal = it }, "Statement bal", placeholder = "0", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                    MoneyTextField(minDue, { minDue = it }, "Minimum due", placeholder = "0", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoneyTextField(cycleDay, { cycleDay = it.filter(Char::isDigit).take(2) }, "Billing cycle day", placeholder = "1", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                    MoneyTextField(day, { day = it.filter(Char::isDigit).take(2) }, "Due day (1–31)", placeholder = "15", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
                     val outVal = out.toDoubleOrNull()
@@ -421,7 +508,10 @@ fun DebtBottomSheetHost(
                                 last4 = last4,
                                 creditLimit = limit.toDoubleOrNull() ?: 0.0,
                                 outstanding = outVal,
-                                dueDay = dayVal
+                                dueDay = dayVal,
+                                statementBalance = stmtBal.toDoubleOrNull() ?: 0.0,
+                                minimumDue = minDue.toDoubleOrNull() ?: 0.0,
+                                billingCycleDay = cycleDay.toIntOrNull()?.coerceIn(1, 31) ?: 0
                             )
                         )
                     }
@@ -432,13 +522,55 @@ fun DebtBottomSheetHost(
                 val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
                 var emiAmt by remember { mutableStateOf(sheet.loan.emi.toString()) }
                 var extraAmt by remember { mutableStateOf("0") }
+                var chargesAmt by remember { mutableStateOf("0") }
+                var insuranceAmt by remember { mutableStateOf("0") }
                 var paidFromKey by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull()?.key ?: "") }
                 var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
                 var err by remember { mutableStateOf("") }
 
+                val parsedEmi = emiAmt.toDoubleOrNull() ?: 0.0
+                val estInterest = MoneyUtils.round2(min(parsedEmi, sheet.loan.outstanding * sheet.loan.interestRate / 1200.0))
+                val estPrincipal = MoneyUtils.round2(max(0.0, MoneyUtils.subMoney(parsedEmi, estInterest)))
+
                 Text("Pay EMI: ${sheet.loan.name}", style = MaterialTheme.typography.headlineSmall)
+                if (parsedEmi > 0.0) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Est. Principal: ${MoneyUtils.formatMoney(estPrincipal, uiState.currency)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mc.income,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Est. Interest: ${MoneyUtils.formatMoney(estInterest, uiState.currency)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mc.warning,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 MoneyTextField(emiAmt, { emiAmt = it }, "EMI amount", keyboardType = KeyboardType.Decimal)
-                MoneyTextField(extraAmt, { extraAmt = it }, "Extra prepayment (optional)", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(extraAmt, { extraAmt = it }, "Extra principal prepayment (optional)", keyboardType = KeyboardType.Decimal)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoneyTextField(chargesAmt, { chargesAmt = it }, "Other charges", placeholder = "0", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                    MoneyTextField(insuranceAmt, { insuranceAmt = it }, "Loan insurance", placeholder = "0", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                }
+                Text(
+                    text = "Loan insurance is logged separately as Insurance Premium so principal & interest stay exact.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mc.mutedText
+                )
                 if (bankOptions.isNotEmpty()) {
                     AccountSelectorButtons(
                         label = "Pay from account",
@@ -451,9 +583,15 @@ fun DebtBottomSheetHost(
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Confirm payment", onClick = {
                     val a = emiAmt.toDoubleOrNull()
-                    val x = extraAmt.toDoubleOrNull() ?: 0.0
+                    val x = max(0.0, extraAmt.toDoubleOrNull() ?: 0.0)
+                    val ch = max(0.0, chargesAmt.toDoubleOrNull() ?: 0.0)
+                    val ins = max(0.0, insuranceAmt.toDoubleOrNull() ?: 0.0)
                     if (a == null || a <= 0) err = "Enter the EMI amount."
-                    else onPayEmi(sheet.loan, a, max(0.0, x), date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey)
+                    else if (onPayEmiDetailed != null) {
+                        onPayEmiDetailed(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey, ch, ins)
+                    } else {
+                        onPayEmi(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey)
+                    }
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }

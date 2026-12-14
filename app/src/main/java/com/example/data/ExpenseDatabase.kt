@@ -49,9 +49,11 @@ import com.example.vault.data.VaultTrustedContactEntity
         VaultAuditLogEntity::class,
         VaultReadinessSnapshotEntity::class,
         VaultReadinessNaEntity::class,
-        VaultNomineeEntity::class
+        VaultNomineeEntity::class,
+        AccountReconciliationEntity::class,
+        NetWorthSnapshotEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class ExpenseDatabase : RoomDatabase() {
@@ -435,6 +437,63 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        /** Safe, non-destructive migration v5 → v6 adding classification, reconciliation, loan/card metadata & net worth snapshots while preserving 100% of user data. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `txKind` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `principalPart` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `interestPart` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `chargesPart` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `receiptUri` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `createdAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `accountType` TEXT NOT NULL DEFAULT 'Bank'")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `institutionName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `accountLast4` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `lastReconciledAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `loans` ADD COLUMN `startDate` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `loans` ADD COLUMN `maturityDate` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `loans` ADD COLUMN `lender` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `loans` ADD COLUMN `loanInsuranceName` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `credit_cards` ADD COLUMN `statementBalance` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `credit_cards` ADD COLUMN `minDue` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `credit_cards` ADD COLUMN `billingCycleDay` INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `account_reconciliations` (
+                        `id` INTEGER NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `accountName` TEXT NOT NULL,
+                        `expectedBalance` REAL NOT NULL,
+                        `actualBalance` REAL NOT NULL,
+                        `difference` REAL NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `net_worth_snapshots` (
+                        `id` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `liquidAssets` REAL NOT NULL,
+                        `investments` REAL NOT NULL,
+                        `totalLiabilities` REAL NOT NULL,
+                        `netWorth` REAL NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ExpenseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -442,7 +501,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
                     ExpenseDatabase::class.java,
                     "expense_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -31,7 +31,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TransactionEntity
+import com.example.data.TransferEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMono
@@ -46,6 +49,7 @@ enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT }
 fun AddEditTransactionSheetContent(
     uiState: ExpenseUiState,
     editing: TransactionEntity?,
+    editingTransfer: TransferEntity? = null,
     initialMode: AddSheetMode = AddSheetMode.EXPENSE,
     initialPaymentMode: String? = null,
     initialAmount: String = "",
@@ -58,13 +62,15 @@ fun AddEditTransactionSheetContent(
     onDuplicateTransaction: (TransactionEntity) -> Unit = {},
     onDeleteTransaction: (TransactionEntity) -> Unit = {},
     onSaveTransfer: (String, String, Double, String) -> Unit,
+    onEditTransfer: (TransferEntity, String, String, Double, String) -> Unit = { _, _, _, _, _ -> },
     onSaveSplit: (String, String, String, List<Pair<String, Double>>) -> Unit,
     onQuickAddCard: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var mode by remember {
+    var mode by remember(editing, editingTransfer, initialMode) {
         mutableStateOf(
             when {
+                editingTransfer != null -> AddSheetMode.TRANSFER
                 editing != null && editing.isIncome -> AddSheetMode.INCOME
                 editing != null -> AddSheetMode.EXPENSE
                 else -> initialMode
@@ -89,13 +95,17 @@ fun AddEditTransactionSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (editing != null) "Edit Transaction" else "Add Transaction",
+                text = when {
+                    editingTransfer != null -> "Edit Transfer"
+                    editing != null -> "Edit Transaction"
+                    else -> "Add Transaction"
+                },
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontFamily = OutfitDisplay,
                     fontWeight = FontWeight.Bold
                 )
             )
-            if (editing == null) {
+            if (editing == null && editingTransfer == null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -231,8 +241,13 @@ fun AddEditTransactionSheetContent(
             AddSheetMode.TRANSFER -> {
                 TransferForm(
                     uiState = uiState,
+                    editing = editingTransfer,
                     onSave = { from, to, amt, dt ->
-                        onSaveTransfer(from, to, amt, dt)
+                        if (editingTransfer != null) {
+                            onEditTransfer(editingTransfer, from, to, amt, dt)
+                        } else {
+                            onSaveTransfer(from, to, amt, dt)
+                        }
                         onDismiss()
                     },
                     onDismiss = onDismiss
@@ -623,14 +638,48 @@ private fun ExpenseIncomeForm(
         )
     }
 
+    var txKindOverride by remember(editing) { mutableStateOf(editing?.txKind ?: "") }
+    var pendingDuplicateTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var duplicateMatches by remember { mutableStateOf<List<TransactionEntity>>(emptyList()) }
+
     AnimatedVisibility(visible = showTagsField) {
-        MoneyTextField(
-            value = tags,
-            onValueChange = { tags = it.take(60) },
-            label = "",
-            placeholder = "Tags, e.g. goa-trip, work",
-            modifier = Modifier.testTag("tx_tags_input")
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MoneyTextField(
+                value = tags,
+                onValueChange = { tags = it.take(60) },
+                label = "",
+                placeholder = "Tags, e.g. goa-trip, work",
+                modifier = Modifier.testTag("tx_tags_input")
+            )
+            if (!isIncome) {
+                Text(
+                    text = "Accounting Classification (Optional)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mc.mutedText
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val kindOptions = listOf(
+                        "" to "Auto",
+                        TransactionKind.CONSUMPTION_EXPENSE.name to "Expense",
+                        TransactionKind.INVESTMENT_CONTRIBUTION.name to "Investment",
+                        TransactionKind.LOAN_EMI_REPAYMENT.name to "Loan EMI",
+                        TransactionKind.INSURANCE_PREMIUM.name to "Insurance"
+                    )
+                    kindOptions.forEach { (code, lbl) ->
+                        FilterChip(
+                            selected = txKindOverride == code,
+                            onClick = { txKindOverride = code },
+                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (errorMsg.isNotEmpty()) {
@@ -653,6 +702,7 @@ private fun ExpenseIncomeForm(
                 errorMsg = "Enter an amount greater than 0."
                 return@PrimaryActionButton
             }
+            val finalDate = date.ifBlank { MoneyUtils.todayYmd() }
             val tx = TransactionEntity(
                 id = editing?.id ?: System.currentTimeMillis(),
                 amount = evaluated,
@@ -660,14 +710,58 @@ private fun ExpenseIncomeForm(
                 isIncome = isIncome,
                 note = note.trim(),
                 tags = tags.trim(),
-                date = date.ifBlank { MoneyUtils.todayYmd() },
+                date = finalDate,
                 paymentMode = paymentMode,
-                ref = editing?.ref
+                ref = editing?.ref,
+                txKind = if (isIncome) "" else txKindOverride,
+                principalPart = editing?.principalPart ?: 0.0,
+                interestPart = editing?.interestPart ?: 0.0,
+                chargesPart = editing?.chargesPart ?: 0.0,
+                receiptUri = editing?.receiptUri ?: "",
+                createdAt = editing?.createdAt ?: 0L,
+                updatedAt = System.currentTimeMillis()
             )
-            onSave(tx)
+            val matches = FinancialAnalyticsEngine.findMatchesForCandidate(
+                existing = uiState.transactions,
+                dateYmd = finalDate,
+                amount = evaluated,
+                isIncome = isIncome,
+                paymentMode = paymentMode,
+                excludeId = editing?.id
+            )
+            if (matches.isNotEmpty()) {
+                duplicateMatches = matches
+                pendingDuplicateTx = tx
+            } else {
+                onSave(tx)
+            }
         },
         modifier = Modifier.testTag("save_tx_button")
     )
+
+    pendingDuplicateTx?.let { candidate ->
+        AlertDialog(
+            onDismissRequest = { pendingDuplicateTx = null },
+            title = { Text("Possible Duplicate Entry") },
+            text = {
+                val existing = duplicateMatches.firstOrNull()
+                Text(
+                    "An entry of ${MoneyUtils.formatMoney(candidate.amount, uiState.currency)} on ${MoneyUtils.formatDisplayDate(candidate.date)} already exists" +
+                        (if (existing != null) " (${existing.note.ifBlank { existing.category }})" else "") +
+                        ". Do you want to save both entries?"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingDuplicateTx = null
+                    onSave(candidate)
+                }) { Text("Save Both") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDuplicateTx = null }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (editing != null) {
         Row(
@@ -706,15 +800,20 @@ private fun ExpenseIncomeForm(
 @Composable
 fun TransferForm(
     uiState: ExpenseUiState,
+    editing: TransferEntity? = null,
     onSave: (String, String, Double, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
     val options = remember(uiState.accounts, uiState.cards) { uiState.accountOptions() }
-    var fromKey by remember(options) { mutableStateOf(options.firstOrNull()?.key ?: "") }
-    var toKey by remember(options) { mutableStateOf(options.getOrNull(1)?.key ?: options.firstOrNull()?.key ?: "") }
-    var amountText by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
+    var fromKey by remember(options, editing) { mutableStateOf(editing?.fromAccount ?: options.firstOrNull()?.key ?: "") }
+    var toKey by remember(options, editing) { mutableStateOf(editing?.toAccount ?: options.getOrNull(1)?.key ?: options.firstOrNull()?.key ?: "") }
+    var amountText by remember(editing) {
+        mutableStateOf(
+            editing?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
+        )
+    }
+    var date by remember(editing) { mutableStateOf(editing?.date ?: MoneyUtils.todayYmd()) }
     var errorMsg by remember { mutableStateOf("") }
 
     if (options.isNotEmpty()) {
@@ -747,7 +846,7 @@ fun TransferForm(
     }
 
     PrimaryActionButton(
-        text = "Transfer",
+        text = if (editing != null) "Save Transfer Changes" else "Transfer",
         onClick = {
             if (options.size < 2) {
                 errorMsg = "Add at least two accounts first."

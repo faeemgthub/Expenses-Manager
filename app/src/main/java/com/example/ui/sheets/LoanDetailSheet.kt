@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.LoanEntity
+import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.components.AnimatedProgressBar
 import com.example.ui.components.MoneyTextField
@@ -55,6 +57,7 @@ fun LoanDetailSheetContent(
     loan: LoanEntity,
     currency: String,
     hideBalances: Boolean,
+    transactions: List<TransactionEntity> = emptyList(),
     onPayEmi: () -> Unit,
     onEditLoan: () -> Unit,
     onClose: () -> Unit
@@ -804,6 +807,94 @@ fun LoanDetailSheetContent(
                                 maxLines = 1,
                                 modifier = Modifier.weight(1.1f)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recorded Loan Metadata & Repayment History
+        val loanPayments = remember(transactions, loan.id, loan.name) {
+            transactions.filter { tx ->
+                !tx.isIncome && (
+                    FinancialAnalyticsEngine.extractLoanId(tx.tags) == loan.id ||
+                        (tx.note.contains(loan.name, ignoreCase = true) &&
+                            (tx.tags.contains("emi", ignoreCase = true) ||
+                                tx.tags.contains("prepayment", ignoreCase = true) ||
+                                tx.note.contains("emi", ignoreCase = true)))
+                    )
+            }.sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
+        }
+        val hasLoanMeta = loan.disbursedAmount > 0.0 || loan.startDate.isNotBlank() ||
+            loan.maturityDate.isNotBlank() || loan.principalPaid > 0.0 || loan.interestPaid > 0.0
+        if (hasLoanMeta || loanPayments.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = mc.surfacePill,
+                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.7f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Loan Record & Repayment History",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (loan.disbursedAmount > 0.0) {
+                        Text(
+                            text = "Disbursed: ${MoneyUtils.displayMoney(loan.disbursedAmount, currency, hideBalances)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    if (loan.startDate.isNotBlank() || loan.maturityDate.isNotBlank()) {
+                        val dates = buildList {
+                            if (loan.startDate.isNotBlank()) add("Start ${MoneyUtils.formatDisplayDate(loan.startDate)}")
+                            if (loan.maturityDate.isNotBlank()) add("Maturity ${MoneyUtils.formatDisplayDate(loan.maturityDate)}")
+                        }.joinToString(" · ")
+                        Text(dates, style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                    }
+                    if (loan.principalPaid > 0.0 || loan.interestPaid > 0.0) {
+                        Text(
+                            text = "Logged Paid: Principal ${MoneyUtils.displayMoney(loan.principalPaid, currency, hideBalances)} · Interest ${MoneyUtils.displayMoney(loan.interestPaid, currency, hideBalances)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = mc.income,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (loanPayments.isNotEmpty()) {
+                        HorizontalDivider(color = mc.dividerLine)
+                        loanPayments.take(8).forEach { pay ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pay.note.ifBlank { "Loan payment" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val splitStr = buildString {
+                                        append(MoneyUtils.formatDisplayDate(pay.date))
+                                        if (pay.principalPart > 0.0 || pay.interestPart > 0.0) {
+                                            append(" · P ${MoneyUtils.displayMoney(pay.principalPart, currency, hideBalances, compact = true)} / I ${MoneyUtils.displayMoney(pay.interestPart, currency, hideBalances, compact = true)}")
+                                        }
+                                    }
+                                    Text(splitStr, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                }
+                                Text(
+                                    text = MoneyUtils.displayMoney(pay.amount, currency, hideBalances),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

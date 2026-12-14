@@ -12,6 +12,7 @@ import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.MoneyUtils
 import com.example.domain.RecurringReminderManager
 import com.example.domain.SecurityUtils
+import com.example.domain.TransactionKind
 import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateInstallReceiver
 import com.example.widget.TodaySpendWidgetProvider
@@ -140,6 +141,8 @@ data class ExpenseUiState(
     val recurring: List<RecurringEntity> = emptyList(),
     val rules: List<CategoryRuleEntity> = emptyList(),
     val insurances: List<InsuranceEntity> = emptyList(),
+    val reconciliations: List<AccountReconciliationEntity> = emptyList(),
+    val netWorthSnapshots: List<NetWorthSnapshotEntity> = emptyList(),
     val prefs: AppPreferences = AppPreferences(),
     val isLocked: Boolean = false,
     val pinError: String = "",
@@ -574,7 +577,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val goals: List<SavingsGoalEntity>,
         val recurring: List<RecurringEntity>,
         val rules: List<CategoryRuleEntity>,
-        val insurances: List<InsuranceEntity>
+        val insurances: List<InsuranceEntity>,
+        val reconciliations: List<AccountReconciliationEntity>,
+        val netWorthSnapshots: List<NetWorthSnapshotEntity>
     )
 
     private val dbBundleFlow: Flow<DbBundle> = combine(
@@ -584,8 +589,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         combine(repo.transfers, repo.ious, repo.goals, repo.recurring, repo.rules) { tr, iou, gl, rec, rl ->
             arrayOf(tr, iou, gl, rec, rl)
         },
-        repo.insurances
-    ) { first, second, ins ->
+        combine(repo.insurances, repo.reconciliations, repo.netWorthSnapshots) { ins, recon, nw ->
+            Triple(ins, recon, nw)
+        }
+    ) { first, second, third ->
         @Suppress("UNCHECKED_CAST")
         DbBundle(
             transactions = first[0] as List<TransactionEntity>,
@@ -598,7 +605,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             goals = second[2] as List<SavingsGoalEntity>,
             recurring = second[3] as List<RecurringEntity>,
             rules = second[4] as List<CategoryRuleEntity>,
-            insurances = ins
+            insurances = third.first,
+            reconciliations = third.second,
+            netWorthSnapshots = third.third
         )
     }
 
@@ -684,6 +693,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             recurring = db.recurring,
             rules = db.rules,
             insurances = db.insurances,
+            reconciliations = db.reconciliations,
+            netWorthSnapshots = db.netWorthSnapshots,
             prefs = prefs,
             isLocked = local.locked,
             pinError = local.pinErr,
@@ -999,8 +1010,38 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateAccountBalances(updatedAccounts: List<AccountEntity>) {
         viewModelScope.launch {
-            repo.saveAccounts(updatedAccounts)
-            showToast("Current balances updated")
+            val currentMap = uiState.value.accounts.associateBy { it.id }
+            val reconEntries = updatedAccounts.map { updated ->
+                val old = currentMap[updated.id] ?: updated
+                Triple(old, updated.balance, "Quick balance reconciliation")
+            }
+            repo.reconcileAccountsBatch(reconEntries)
+            showToast("Balances reconciled & logged")
+        }
+    }
+
+    fun reclassifyTransaction(tx: TransactionEntity, newKind: TransactionKind) {
+        viewModelScope.launch {
+            repo.reclassifyTransaction(tx, newKind)
+            showToast("Reclassified as ${newKind.label}")
+        }
+    }
+
+    fun recordNetWorthSnapshot() {
+        viewModelScope.launch {
+            repo.recordNetWorthSnapshot(MoneyUtils.todayYmd())
+            showToast("Net worth snapshot saved")
+        }
+    }
+
+    fun verifyEncryptedBackup(
+        payload: String,
+        passphrase: String,
+        onResult: (Result<BackupPreviewSummary>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = runCatching { repo.verifyEncryptedBackup(payload, passphrase) }
+            onResult(res)
         }
     }
 
@@ -1012,6 +1053,17 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.recordTransfer(fromKey, toKey, amount, date)
             showToast("Transfer recorded")
+        }
+    }
+
+    fun editTransfer(existing: TransferEntity, fromKey: String, toKey: String, amount: Double, date: String) {
+        if (amount <= 0.0 || fromKey.isBlank() || toKey.isBlank() || fromKey == toKey) {
+            showToast("Choose two different accounts and a positive amount")
+            return
+        }
+        viewModelScope.launch {
+            repo.editTransfer(existing, fromKey, toKey, amount, date)
+            showToast("Transfer updated")
         }
     }
 

@@ -34,6 +34,7 @@ import com.example.data.CreditCardEntity
 import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
@@ -86,6 +87,7 @@ fun SpendScreen(
     onAdjustBalances: () -> Unit,
     onGoToTransactions: () -> Unit = {},
     onScanReceipt: () -> Unit = {},
+    onOpenFinancialTools: () -> Unit = {},
     openCommitmentsTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -109,11 +111,24 @@ fun SpendScreen(
 
     val bankCashSplit = remember(uiState.accounts) { MoneyUtils.splitBankAndCash(uiState.accounts) }
     val totalLiquid = bankCashSplit.total
-    val monthIncome = remember(monthItems) { monthItems.filter { it.isIncome }.sumOf { it.amount } }
-    val monthExpense = remember(monthItems) { monthItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
-    val monthIncomeCount = remember(monthItems) { monthItems.count { it.isIncome } }
-    val monthExpenseCount = remember(monthItems) { monthItems.count { MoneyUtils.isOperatingExpense(it) } }
-    val monthNet = MoneyUtils.subMoney(monthIncome, monthExpense)
+    val periodSummary = remember(monthItems, uiState.transfers, uiState.accounts, uiState.viewYear, uiState.viewMonth) {
+        val cal = Calendar.getInstance().apply { set(uiState.viewYear, uiState.viewMonth, 1) }
+        FinancialAnalyticsEngine.summarizePeriod(
+            transactions = monthItems,
+            transfers = uiState.transfers,
+            accounts = uiState.accounts,
+            startYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1),
+            endYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+        )
+    }
+    val dataQuality = remember(uiState.transactions, uiState.accounts) {
+        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    }
+    val monthIncome = periodSummary.totalIncome
+    val monthExpense = periodSummary.consumptionExpenses
+    val monthIncomeCount = periodSummary.incomeCount
+    val monthExpenseCount = periodSummary.expenseCount
+    val monthNet = periodSummary.netCashFlow
     val prevMonthExpense = remember(prevMonthItems) { prevMonthItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
 
     val recurringSummary = remember(
@@ -384,6 +399,49 @@ fun SpendScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (dataQuality.totalIssues > 0) {
+            item(key = "home_data_quality_strip") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenFinancialTools)
+                        .testTag("home_data_quality_banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = mc.warning.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.HealthAndSafety,
+                            contentDescription = null,
+                            tint = mc.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "${dataQuality.totalIssues} ledger quality check(s) ready to review",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open Planning & Audit Tools",
+                            tint = mc.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

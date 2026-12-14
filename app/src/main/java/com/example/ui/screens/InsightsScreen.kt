@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
@@ -91,6 +92,7 @@ fun InsightsScreen(
     onAddFundsToGoal: (SavingsGoalEntity, Double, String) -> Unit,
     onDeleteGoal: (SavingsGoalEntity, String) -> Unit,
     onShowToast: (String) -> Unit,
+    onOpenFinancialTools: () -> Unit = {},
     widgetReportFilter: Pair<Int, Boolean>? = null,
     modifier: Modifier = Modifier
 ) {
@@ -116,10 +118,20 @@ fun InsightsScreen(
         uiState.transactionsForPrevMonth().distinctBy { it.id }
     }
 
-    val curIncome = remember(monthTxs) { monthTxs.filter { it.isIncome }.sumOf { it.amount } }
-    val curExpense = remember(monthTxs) { monthTxs.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
-    val curNet = MoneyUtils.subMoney(curIncome, curExpense)
-    val savingsRatePct = if (curIncome > 0.0) ((curNet / curIncome) * 100.0).roundToInt() else null
+    val monthSummary = remember(monthTxs, uiState.transfers, uiState.accounts, uiState.viewYear, uiState.viewMonth) {
+        val cal = Calendar.getInstance().apply { set(uiState.viewYear, uiState.viewMonth, 1) }
+        FinancialAnalyticsEngine.summarizePeriod(
+            transactions = monthTxs,
+            transfers = uiState.transfers,
+            accounts = uiState.accounts,
+            startYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1),
+            endYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+        )
+    }
+    val curIncome = monthSummary.totalIncome
+    val curExpense = monthSummary.consumptionExpenses
+    val curNet = monthSummary.netCashFlow
+    val savingsRatePct = monthSummary.savingsRatePercent?.roundToInt()
 
     val breakdownItems = remember(monthTxs, uiState.categories, showIncomeBreakdown) {
         buildCategoryBreakdown(monthTxs, uiState, isIncome = showIncomeBreakdown)
@@ -374,7 +386,7 @@ fun InsightsScreen(
         }
 
         // ============================================================
-        // B. MAIN FINANCIAL SUMMARY (3 CLEAN KPI COLUMNS)
+        // B. MAIN FINANCIAL SUMMARY (ACCURATE SEPARATED CLASSIFICATION)
         // ============================================================
         item(key = "reports_kpi_summary") {
             FintechCard(contentPadding = 18.dp) {
@@ -388,21 +400,25 @@ fun InsightsScreen(
                         style = MoneyTextStyles.sectionOverline,
                         color = mc.mutedText
                     )
-                    savingsRatePct?.let { rate ->
-                        val color = when {
-                            rate >= 20 -> mc.income
-                            rate >= 0 -> mc.warning
-                            else -> mc.danger
-                        }
-                        Surface(shape = CircleShape, color = color.copy(alpha = 0.15f)) {
-                            Text(
-                                text = "$rate% saved",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = color,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                            )
-                        }
+                    val badgeLabel = when {
+                        savingsRatePct == null -> "No income"
+                        monthSummary.isCashDeficit -> "${savingsRatePct}% deficit"
+                        else -> "${savingsRatePct}% saved"
+                    }
+                    val badgeColor = when {
+                        savingsRatePct == null -> mc.mutedText
+                        monthSummary.isCashDeficit -> mc.danger
+                        savingsRatePct >= 20 -> mc.income
+                        else -> mc.warning
+                    }
+                    Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.15f)) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
@@ -418,20 +434,58 @@ fun InsightsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     ReportKpiCol(
-                        label = "Expenses",
+                        label = "Consumption",
                         value = MoneyUtils.displayMoney(curExpense, uiState.currency, uiState.hideBalances, compact = abs(curExpense) >= 100000),
                         color = mc.danger,
                         align = Alignment.CenterHorizontally,
                         modifier = Modifier.weight(1f)
                     )
                     ReportKpiCol(
-                        label = "Net Savings",
+                        label = "Net Cash Flow",
                         value = (if (curNet >= 0.0) "+" else "−") +
                             MoneyUtils.displayMoney(abs(curNet), uiState.currency, uiState.hideBalances, compact = abs(curNet) >= 100000),
                         color = if (curNet >= 0.0) mc.income else mc.danger,
                         align = Alignment.End,
                         modifier = Modifier.weight(1f)
                     )
+                }
+                if (monthSummary.totalLoanRepayments > 0.0 || monthSummary.investmentContributions > 0.0 || monthSummary.insurancePremiums > 0.0) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    FintechHairlineDivider(horizontalInset = 0.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = buildList {
+                                if (monthSummary.totalLoanRepayments > 0.0) add("EMIs ${MoneyUtils.displayMoney(monthSummary.totalLoanRepayments, uiState.currency, uiState.hideBalances, compact = true)}")
+                                if (monthSummary.investmentContributions > 0.0) add("Inv ${MoneyUtils.displayMoney(monthSummary.investmentContributions, uiState.currency, uiState.hideBalances, compact = true)}")
+                                if (monthSummary.insurancePremiums > 0.0) add("Ins ${MoneyUtils.displayMoney(monthSummary.insurancePremiums, uiState.currency, uiState.hideBalances, compact = true)}")
+                            }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = mc.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Outflow ${MoneyUtils.displayMoney(monthSummary.totalCashOutflow, uiState.currency, uiState.hideBalances, compact = true)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onOpenFinancialTools,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).testTag("reports_open_tools_btn")
+                ) {
+                    Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Planning Tools, Merchants, Calendar & Data Quality", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

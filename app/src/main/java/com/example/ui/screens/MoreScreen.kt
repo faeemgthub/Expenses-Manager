@@ -22,9 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.data.BackupPreviewSummary
 import com.example.data.TransferEntity
 import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.BiometricAuthHelper
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -82,6 +84,9 @@ fun MoreScreen(
     onSetRecurringReminderHour: (Int) -> Unit,
     onTestRecurringReminder: () -> Unit,
     onOpenFamilyVault: () -> Unit = {},
+    onOpenFinancialTools: () -> Unit = {},
+    onEditTransfer: (TransferEntity) -> Unit = {},
+    onVerifyBackup: ((String, String, (Result<BackupPreviewSummary>) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -122,6 +127,9 @@ fun MoreScreen(
         else -> "System"
     }
     val hasUpdate = uiState.updateInfo?.hasUpdate == true
+    val dataQuality = remember(uiState.transactions, uiState.accounts) {
+        FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts)
+    }
 
     LazyColumn(
         state = listState,
@@ -282,6 +290,17 @@ fun MoreScreen(
         item(key = "section_automation") {
             FintechGroupedSection(overline = "Smart Tools") {
                 FintechSettingsRow(
+                    icon = Icons.Rounded.HealthAndSafety,
+                    title = "Planning Tools & Data Quality",
+                    subtitle = "Duplicates, calendar, debt-free, emergency fund & net worth",
+                    iconTint = if (dataQuality.totalIssues > 0) mc.warning else mc.income,
+                    badgeText = if (dataQuality.totalIssues > 0) "${dataQuality.totalIssues} review" else "Clean",
+                    badgeColor = if (dataQuality.totalIssues > 0) mc.warning else mc.income,
+                    onClick = onOpenFinancialTools,
+                    modifier = Modifier.testTag("more_row_financial_tools")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
                     icon = Icons.Rounded.DocumentScanner,
                     title = "Receipt Scanner (OCR)",
                     subtitle = "Extract amount & merchant from photo",
@@ -390,23 +409,13 @@ fun MoreScreen(
         item(key = "section_appearance") {
             FintechGroupedSection(overline = "Appearance") {
                 FintechSettingsRow(
-                    icon = Icons.Rounded.DarkMode,
-                    title = "Theme Mode",
-                    subtitle = "Switch between dark, light or system",
+                    icon = Icons.Rounded.Palette,
+                    title = "Appearance & Theme",
+                    subtitle = "Dark/light mode & accent palette",
                     iconTint = MaterialTheme.colorScheme.primary,
-                    trailingText = currentThemeModeLabel,
+                    trailingText = "$currentThemeModeLabel · $currentPaletteName",
                     onClick = { sheet = MoreSheetState.Appearance },
                     modifier = Modifier.testTag("more_row_theme")
-                )
-                FintechHairlineDivider()
-                FintechSettingsRow(
-                    icon = Icons.Rounded.Palette,
-                    title = "Color Palette",
-                    subtitle = "Customize accent tones",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    trailingText = currentPaletteName,
-                    onClick = { sheet = MoreSheetState.Appearance },
-                    modifier = Modifier.testTag("more_row_palette")
                 )
                 FintechHairlineDivider()
                 FintechSettingsRow(
@@ -449,6 +458,7 @@ fun MoreScreen(
         onSelectThemeMode = onSelectThemeMode,
         onSaveAccount = onSaveAccount,
         onRecordTransfer = onRecordTransfer,
+        onEditTransfer = onEditTransfer,
         onDeleteTransfer = onDeleteTransfer,
         onSaveCategory = onSaveCategory,
         onDeleteCategory = onDeleteCategory,
@@ -462,6 +472,7 @@ fun MoreScreen(
         onUpdatePin = onUpdatePin,
         onCreateBackup = onCreateBackup,
         onShowExportText = onShowExportText,
+        onVerifyBackup = onVerifyBackup,
         onRestoreBackup = onRestoreBackup,
         onConnectDriveSync = onConnectDriveSync,
         onSyncDriveNow = onSyncDriveNow,

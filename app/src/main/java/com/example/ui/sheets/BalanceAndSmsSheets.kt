@@ -24,11 +24,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountEntity
+import com.example.data.AccountReconciliationEntity
 import com.example.domain.MoneyUtils
 import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 private fun formatEditableNumber(value: Double): String {
@@ -44,7 +48,9 @@ private fun formatEditableNumber(value: Double): String {
 fun AdjustBalancesSheetContent(
     accounts: List<AccountEntity>,
     currency: String,
+    reconciliations: List<AccountReconciliationEntity> = emptyList(),
     onSaveBalances: (List<AccountEntity>) -> Unit,
+    onReconcileAccounts: ((List<Pair<AccountEntity, Double>>, String) -> Unit)? = null,
     onAddNewAccount: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -54,7 +60,10 @@ fun AdjustBalancesSheetContent(
             accounts.forEach { acc -> put(acc.id, formatEditableNumber(acc.balance)) }
         }
     }
+    var reconNote by remember { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    val dateFmt = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US) }
 
     val previousTotal = remember(accounts) { accounts.sumOf { it.balance } }
     val newTotal = accounts.sumOf { acc ->
@@ -90,12 +99,12 @@ fun AdjustBalancesSheetContent(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Adjust current balances",
+                    text = "Reconcile Account Balances",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Correct your real Bank & Cash balances today — no fake transactions added.",
+                    text = "Verify actual bank & cash balances against expected figures. Logs reconciliation history without adding fake transactions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = mc.mutedText
                 )
@@ -196,23 +205,35 @@ fun AdjustBalancesSheetContent(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Current: ${MoneyUtils.formatMoney(acc.balance, currency)}",
+                                    text = buildString {
+                                        append("Expected: ${MoneyUtils.formatMoney(acc.balance, currency)}")
+                                        if (acc.lastReconciledAt > 0L) {
+                                            append(" · Last: ${dateFmt.format(Date(acc.lastReconciledAt))}")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (acc.balance < 0.0) mc.danger else mc.mutedText
                                 )
                             }
                         }
 
-                        if (isNegative || (parsedVal != null && parsedVal != 0.0)) {
-                            TextButton(
-                                onClick = {
-                                    inputMap[acc.id] = "0"
-                                    err = ""
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.testTag("reset_account_zero_${acc.id}")
+                        val accDiff = parsedVal?.let { MoneyUtils.subMoney(it, acc.balance) }
+                        if (accDiff != null) {
+                            val matched = abs(accDiff) < 0.01
+                            val badgeColor = if (matched) mc.income else mc.warning
+                            Surface(
+                                shape = CircleShape,
+                                color = badgeColor.copy(alpha = 0.16f)
                             ) {
-                                Text("Set 0", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                Text(
+                                    text = if (matched) "Matched" else {
+                                        (if (accDiff > 0) "+" else "−") + MoneyUtils.formatMoney(abs(accDiff), currency)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
@@ -223,7 +244,7 @@ fun AdjustBalancesSheetContent(
                             inputMap[acc.id] = raw
                             err = ""
                         },
-                        label = "Exact balance right now ($currency)",
+                        label = "Actual balance right now ($currency)",
                         placeholder = "0",
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.testTag("adjust_balance_input_${acc.id}")
@@ -232,13 +253,21 @@ fun AdjustBalancesSheetContent(
             }
         }
 
+        MoneyTextField(
+            value = reconNote,
+            onValueChange = { reconNote = it.take(80) },
+            label = "Reconciliation note (optional)",
+            placeholder = "e.g. Checked passbook / UPI app"
+        )
+
         if (err.isNotEmpty()) {
             Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
         }
 
         PrimaryActionButton(
-            text = "Save Balances",
+            text = "Reconcile & Save Balances",
             onClick = {
+                val pairs = mutableListOf<Pair<AccountEntity, Double>>()
                 val updated = mutableListOf<AccountEntity>()
                 for (acc in accounts) {
                     val raw = (inputMap[acc.id] ?: "").trim()
@@ -247,13 +276,70 @@ fun AdjustBalancesSheetContent(
                         err = "Enter a valid number for ${acc.name}."
                         return@PrimaryActionButton
                     }
-                    updated.add(acc.copy(balance = MoneyUtils.round2(parsed)))
+                    val rounded = MoneyUtils.round2(parsed)
+                    pairs.add(acc to rounded)
+                    updated.add(acc.copy(balance = rounded))
                 }
-                onSaveBalances(updated)
+                if (onReconcileAccounts != null) {
+                    onReconcileAccounts(pairs, reconNote.trim())
+                } else {
+                    onSaveBalances(updated)
+                }
                 onDismiss()
             },
             modifier = Modifier.testTag("save_adjusted_balances_btn")
         )
+
+        if (reconciliations.isNotEmpty()) {
+            TextButton(
+                onClick = { showHistory = !showHistory },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (showHistory) "Hide reconciliation history (${reconciliations.size})"
+                    else "View reconciliation history (${reconciliations.size})"
+                )
+            }
+            if (showHistory) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    reconciliations.take(6).forEach { r ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = mc.surfacePill,
+                            border = BorderStroke(1.dp, mc.dividerLine)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${r.accountName} · ${MoneyUtils.formatDisplayDate(r.dateYmd)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val desc = buildString {
+                                        append("Exp ${MoneyUtils.formatMoney(r.expectedBalance, currency)} → Act ${MoneyUtils.formatMoney(r.actualBalance, currency)}")
+                                        if (r.note.isNotBlank()) append(" · ${r.note}")
+                                    }
+                                    Text(desc, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                }
+                                Text(
+                                    text = r.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (r.status == "MATCHED") mc.income else mc.warning
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),

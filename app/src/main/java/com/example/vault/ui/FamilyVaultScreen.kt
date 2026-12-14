@@ -900,6 +900,23 @@ private fun VaultExecutiveDashboard(
     val s = state.summary
     val masked = state.hideBalances
     fun amt(v: Double): String = if (masked) "${state.currency}•••••" else MoneyUtils.formatCompactMoney(v, state.currency)
+    val scopedInsurances = remember(state.insurances, state.selectedMemberId) {
+        val mId = state.selectedMemberId
+        if (mId == null) state.insurances else state.insurances.filter { it.memberId == mId }
+    }
+    val lifeCover = remember(scopedInsurances) {
+        scopedInsurances.filter {
+            val sec = it.section.lowercase()
+            sec.contains("life") || sec.contains("term")
+        }.sumOf { it.sumAssured }
+    }
+    val healthCover = remember(scopedInsurances) {
+        scopedInsurances.filter {
+            val sec = it.section.lowercase()
+            sec.contains("health") || sec.contains("medic") || sec.contains("critical")
+        }.sumOf { it.sumAssured }
+    }
+    val hasAssetRecords = s.bankAccountCount > 0 || s.investmentCount > 0 || state.assets.isNotEmpty() || s.totalFinancialAssets > 0.0
     val netEstate = s.totalFinancialAssets - s.totalLiabilities
     val verifiedFraction = if (s.totalFinancialAssets > 0.0) {
         (s.verifiedAssetsTotal / s.totalFinancialAssets).toFloat().coerceIn(0f, 1f)
@@ -946,25 +963,26 @@ private fun VaultExecutiveDashboard(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = amt(s.totalFinancialAssets),
+                            text = if (hasAssetRecords) amt(s.totalFinancialAssets) else "Not recorded",
                             style = MoneyTextStyles.kpiAmount.copy(
                                 fontFamily = OutfitDisplay,
-                                fontSize = 30.sp,
+                                fontSize = if (hasAssetRecords) 30.sp else 24.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (hasAssetRecords) MaterialTheme.colorScheme.onSurface else mc.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Total Recorded Financial & Physical Assets",
+                            text = if (hasAssetRecords) "Total Recorded Financial & Physical Assets" else "Add bank accounts, investments, or assets to track estate",
                             style = MaterialTheme.typography.labelSmall,
                             color = mc.mutedText
                         )
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (netEstate >= 0.0) mc.income.copy(alpha = 0.14f) else mc.danger.copy(alpha = 0.14f)
+                        color = if (!hasAssetRecords && s.totalLiabilities == 0.0) mc.surfacePill
+                        else if (netEstate >= 0.0) mc.income.copy(alpha = 0.14f) else mc.danger.copy(alpha = 0.14f)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -972,9 +990,9 @@ private fun VaultExecutiveDashboard(
                         ) {
                             Text("NET ESTATE", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = mc.mutedText)
                             Text(
-                                text = amt(netEstate),
+                                text = if (!hasAssetRecords && s.totalLiabilities == 0.0) "Not recorded" else amt(netEstate),
                                 style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                                color = if (netEstate >= 0.0) mc.income else mc.danger
+                                color = if (!hasAssetRecords && s.totalLiabilities == 0.0) mc.mutedText else if (netEstate >= 0.0) mc.income else mc.danger
                             )
                         }
                     }
@@ -1024,29 +1042,41 @@ private fun VaultExecutiveDashboard(
 
                 HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.55f))
 
-                // 3-Column Financial Pillars
+                // 2x2 Financial Pillars (Life Cover & Health Cover kept strictly separate)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HeroMetricPill(
-                        label = "Insurance Cover",
-                        value = amt(s.totalInsuranceCoverage),
-                        accent = mc.income,
+                        label = "Life Cover",
+                        value = if (lifeCover > 0.0) amt(lifeCover) else "Not recorded",
+                        accent = if (lifeCover > 0.0) mc.income else mc.mutedText,
                         onClick = { onNavigateSection(VaultSection.INSURANCE) },
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricPill(
+                        label = "Health Cover",
+                        value = if (healthCover > 0.0) amt(healthCover) else "Not recorded",
+                        accent = if (healthCover > 0.0) MaterialTheme.colorScheme.primary else mc.mutedText,
+                        onClick = { onNavigateSection(VaultSection.INSURANCE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HeroMetricPill(
                         label = "Investments",
-                        value = amt(s.totalInvestments),
-                        accent = MaterialTheme.colorScheme.primary,
+                        value = if (s.investmentCount > 0 || s.totalInvestments > 0.0) amt(s.totalInvestments) else "Not recorded",
+                        accent = if (s.investmentCount > 0 || s.totalInvestments > 0.0) MaterialTheme.colorScheme.primary else mc.mutedText,
                         onClick = { onNavigateSection(VaultSection.INVESTMENTS) },
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricPill(
                         label = "Liabilities",
-                        value = amt(s.totalLiabilities),
-                        accent = mc.danger,
+                        value = if (s.liabilityCount > 0 || s.totalLiabilities > 0.0) amt(s.totalLiabilities) else "None",
+                        accent = if (s.totalLiabilities > 0.0) mc.danger else mc.income,
                         onClick = { onNavigateSection(VaultSection.LIABILITIES) },
                         modifier = Modifier.weight(1f)
                     )
@@ -1146,7 +1176,7 @@ private fun VaultExecutiveDashboard(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Text(
-                        "6 report templates · Cover page & TOC · Optional PDF password",
+                        "4 report templates · Full unmasked identifiers · Mandatory AES-256 password",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                     )
@@ -1202,7 +1232,7 @@ private fun VaultExecutiveDashboard(
                             icon = Icons.Rounded.EventAvailable,
                             accent = if (alert.isUrgent) mc.danger else mc.warning,
                             title = alert.title,
-                            subtitle = "${alert.subtitle} · ${alert.dateYmd}",
+                            subtitle = "${alert.subtitle} · ${MoneyUtils.formatDisplayDate(alert.dateYmd)}",
                             onClick = {
                                 val target = when (alert.category) {
                                     "RENEWAL" -> VaultSection.INSURANCE

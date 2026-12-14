@@ -33,13 +33,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 private enum class LedgerTab(val label: String) {
@@ -53,6 +59,12 @@ private enum class LedgerScope(val label: String) {
     TODAY("Today"),
     MONTH("Month"),
     ALL_TIME("All Time")
+}
+
+private enum class LedgerSort(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    HIGHEST("Highest")
 }
 
 /**
@@ -98,6 +110,8 @@ fun TransactionsScreen(
     onDeleteTransactionsBatch: (List<TransactionEntity>) -> Unit,
     onDuplicateTransactionsBatch: (List<TransactionEntity>) -> Unit,
     onDeleteTransfer: (TransferEntity) -> Unit,
+    onEditTransfer: (TransferEntity) -> Unit = {},
+    onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit = { _, _ -> },
     todayFilterTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -107,6 +121,13 @@ fun TransactionsScreen(
     var query by remember { mutableStateOf("") }
     var activeTab by remember { mutableStateOf(LedgerTab.ALL) }
     var scope by remember { mutableStateOf(LedgerScope.MONTH) }
+    var sortBy by remember { mutableStateOf(LedgerSort.NEWEST) }
+    var showAdvancedFilters by remember { mutableStateOf(false) }
+    var fromDateFilter by remember { mutableStateOf("") }
+    var toDateFilter by remember { mutableStateOf("") }
+    var minAmtFilter by remember { mutableStateOf("") }
+    var maxAmtFilter by remember { mutableStateOf("") }
+    var detailTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var selectedAccountKey by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
@@ -146,21 +167,40 @@ fun TransactionsScreen(
         query,
         selectedCategory,
         selectedAccountKey,
+        fromDateFilter,
+        toDateFilter,
+        minAmtFilter,
+        maxAmtFilter,
+        sortBy,
         uiState.accounts,
         uiState.cards
     ) {
         if (activeTab == LedgerTab.TRANSFERS) emptyList()
-        else scopedTransactions.filter { tx ->
-            val tabOk = when (activeTab) {
-                LedgerTab.ALL -> true
-                LedgerTab.EXPENSES -> MoneyUtils.isOperatingExpense(tx)
-                LedgerTab.INCOME -> tx.isIncome
-                LedgerTab.TRANSFERS -> false
+        else {
+            val minAmt = minAmtFilter.trim().toDoubleOrNull()
+            val maxAmt = maxAmtFilter.trim().toDoubleOrNull()
+            val filtered = scopedTransactions.filter { tx ->
+                val tabOk = when (activeTab) {
+                    LedgerTab.ALL -> true
+                    LedgerTab.EXPENSES -> !tx.isIncome
+                    LedgerTab.INCOME -> tx.isIncome
+                    LedgerTab.TRANSFERS -> false
+                }
+                val catOk = selectedCategory == null || tx.category == selectedCategory
+                val accOk = selectedAccountKey == null || tx.paymentMode == selectedAccountKey
+                val txDate = tx.date.trim().take(10)
+                val fromOk = fromDateFilter.isBlank() || txDate >= fromDateFilter
+                val toOk = toDateFilter.isBlank() || txDate <= toDateFilter
+                val minOk = minAmt == null || tx.amount >= minAmt
+                val maxOk = maxAmt == null || tx.amount <= maxAmt
+                val qOk = uiState.matchesSearch(tx, query)
+                tabOk && catOk && accOk && fromOk && toOk && minOk && maxOk && qOk
             }
-            val catOk = selectedCategory == null || tx.category == selectedCategory
-            val accOk = selectedAccountKey == null || tx.paymentMode == selectedAccountKey
-            val qOk = uiState.matchesSearch(tx, query)
-            tabOk && catOk && accOk && qOk
+            when (sortBy) {
+                LedgerSort.NEWEST -> filtered.sortedWith(compareByDescending<TransactionEntity> { it.date.trim().take(10) }.thenByDescending { it.id })
+                LedgerSort.OLDEST -> filtered.sortedWith(compareBy<TransactionEntity> { it.date.trim().take(10) }.thenBy { it.id })
+                LedgerSort.HIGHEST -> filtered.sortedWith(compareByDescending<TransactionEntity> { it.amount }.thenByDescending { it.date.trim().take(10) })
+            }
         }
     }
 
@@ -170,6 +210,8 @@ fun TransactionsScreen(
         monthKey,
         query,
         selectedAccountKey,
+        fromDateFilter,
+        toDateFilter,
         uiState.accounts,
         uiState.cards
     ) {
@@ -182,6 +224,9 @@ fun TransactionsScreen(
                     LedgerScope.MONTH -> tr.date.trim().startsWith(monthKey)
                     LedgerScope.ALL_TIME -> true
                 }
+                val trDate = tr.date.trim().take(10)
+                val fromOk = fromDateFilter.isBlank() || trDate >= fromDateFilter
+                val toOk = toDateFilter.isBlank() || trDate <= toDateFilter
                 val accOk = selectedAccountKey == null ||
                     tr.fromAccount == selectedAccountKey ||
                     tr.toAccount == selectedAccountKey
@@ -190,12 +235,17 @@ fun TransactionsScreen(
                     val toName = uiState.paymentModeName(tr.toAccount).lowercase()
                     fromName.contains(q) || toName.contains(q) || "transfer".contains(q)
                 }
-                scopeOk && accOk && qOk
+                scopeOk && fromOk && toOk && accOk && qOk
             }
     }
 
-    val groupedTransactions = remember(filteredTransactions) {
-        groupTransactionsByDate(filteredTransactions)
+    val groupedTransactions = remember(filteredTransactions, sortBy) {
+        val grouped = groupTransactionsByDate(filteredTransactions)
+        when (sortBy) {
+            LedgerSort.NEWEST -> grouped
+            LedgerSort.OLDEST -> grouped.reversed().map { (d, items) -> d to items.reversed() }
+            LedgerSort.HIGHEST -> listOf("HIGHEST" to filteredTransactions)
+        }
     }
     val groupedTransfers = remember(filteredTransfers) {
         groupTransfersByDate(filteredTransfers)
@@ -539,44 +589,110 @@ fun TransactionsScreen(
             }
 
             // ============================================================
-            // D. COMPACT FILTER CHIPS
+            // D. COMPACT FILTER CHIPS + SORT & ADVANCED DATE/AMOUNT FILTER
             // ============================================================
             item(key = "activity_filter_chips") {
                 val accOptions = uiState.accountOptions()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (selectedCategory != null || selectedAccountKey != null) {
+                val hasAdvanced = fromDateFilter.isNotBlank() || toDateFilter.isNotBlank() ||
+                    minAmtFilter.isNotBlank() || maxAmtFilter.isNotBlank()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterPillChip(
-                            label = "Clear filters",
-                            selected = true,
+                            label = "Sort: ${sortBy.label}",
+                            selected = sortBy != LedgerSort.NEWEST,
                             onClick = {
-                                selectedCategory = null
-                                selectedAccountKey = null
+                                val nextOrd = (sortBy.ordinal + 1) % LedgerSort.entries.size
+                                sortBy = LedgerSort.entries[nextOrd]
                             }
                         )
-                    }
-                    accOptions.forEach { acc ->
                         FilterPillChip(
-                            label = acc.label,
-                            selected = selectedAccountKey == acc.key,
-                            onClick = {
-                                selectedAccountKey = if (selectedAccountKey == acc.key) null else acc.key
-                            }
+                            label = if (hasAdvanced) "Date/Amt •" else "Date & Amt",
+                            selected = showAdvancedFilters || hasAdvanced,
+                            onClick = { showAdvancedFilters = !showAdvancedFilters }
                         )
-                    }
-                    if (activeTab == LedgerTab.ALL || activeTab == LedgerTab.EXPENSES) {
-                        uiState.categories.forEach { cat ->
+                        if (selectedCategory != null || selectedAccountKey != null || hasAdvanced) {
                             FilterPillChip(
-                                label = cat.name,
-                                selected = selectedCategory == cat.name,
+                                label = "Clear all",
+                                selected = true,
                                 onClick = {
-                                    selectedCategory = if (selectedCategory == cat.name) null else cat.name
+                                    selectedCategory = null
+                                    selectedAccountKey = null
+                                    fromDateFilter = ""
+                                    toDateFilter = ""
+                                    minAmtFilter = ""
+                                    maxAmtFilter = ""
                                 }
                             )
+                        }
+                        accOptions.forEach { acc ->
+                            FilterPillChip(
+                                label = acc.label,
+                                selected = selectedAccountKey == acc.key,
+                                onClick = {
+                                    selectedAccountKey = if (selectedAccountKey == acc.key) null else acc.key
+                                }
+                            )
+                        }
+                        if (activeTab == LedgerTab.ALL || activeTab == LedgerTab.EXPENSES) {
+                            uiState.categories.forEach { cat ->
+                                FilterPillChip(
+                                    label = cat.name,
+                                    selected = selectedCategory == cat.name,
+                                    onClick = {
+                                        selectedCategory = if (selectedCategory == cat.name) null else cat.name
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAdvancedFilters) {
+                        FintechCard(contentPadding = 12.dp, cornerRadius = 16.dp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    DatePickerField(
+                                        dateYmd = fromDateFilter,
+                                        onDateSelected = { fromDateFilter = it; scope = LedgerScope.ALL_TIME },
+                                        label = "From date",
+                                        placeholder = "DD-MM-YYYY",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DatePickerField(
+                                        dateYmd = toDateFilter,
+                                        onDateSelected = { toDateFilter = it; scope = LedgerScope.ALL_TIME },
+                                        label = "To date",
+                                        placeholder = "DD-MM-YYYY",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    MoneyTextField(
+                                        value = minAmtFilter,
+                                        onValueChange = { minAmtFilter = it.filter { c -> c.isDigit() || c == '.' } },
+                                        label = "Min (${uiState.currency})",
+                                        placeholder = "0",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MoneyTextField(
+                                        value = maxAmtFilter,
+                                        onValueChange = { maxAmtFilter = it.filter { c -> c.isDigit() || c == '.' } },
+                                        label = "Max (${uiState.currency})",
+                                        placeholder = "Any",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -698,6 +814,7 @@ fun TransactionsScreen(
                                     TransferTimelineRow(
                                         tr = tr,
                                         uiState = uiState,
+                                        onEdit = { onEditTransfer(tr) },
                                         onDelete = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onDeleteTransfer(tr)
@@ -741,7 +858,7 @@ fun TransactionsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
+                                    text = if (dateStr == "HIGHEST") "SORTED BY HIGHEST AMOUNT" else MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
                                     style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.0.sp),
                                     color = mc.mutedText
                                 )
@@ -768,7 +885,7 @@ fun TransactionsScreen(
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
                                             } else {
-                                                onEditTransaction(tx)
+                                                detailTx = tx
                                             }
                                         },
                                         onLongClick = {
@@ -794,6 +911,38 @@ fun TransactionsScreen(
                     }
                 }
             }
+        }
+    }
+
+    // Transaction Detail & Audit Bottom Sheet
+    val inspected = detailTx?.let { current ->
+        uiState.transactions.firstOrNull { it.id == current.id } ?: current
+    }
+    if (inspected != null) {
+        ModalBottomSheet(
+            onDismissRequest = { detailTx = null },
+            containerColor = mc.cardBackground
+        ) {
+            TransactionDetailAuditSheet(
+                tx = inspected,
+                uiState = uiState,
+                onReclassify = { newKind ->
+                    onReclassifyTransaction(inspected, newKind)
+                },
+                onEdit = {
+                    detailTx = null
+                    onEditTransaction(inspected)
+                },
+                onDuplicate = {
+                    detailTx = null
+                    onDuplicateTransaction(inspected)
+                },
+                onDelete = {
+                    detailTx = null
+                    onDeleteTransaction(inspected)
+                },
+                onClose = { detailTx = null }
+            )
         }
     }
 }
@@ -936,13 +1085,20 @@ private fun SwipeableTimelineRow(
     ) {
         val cat = uiState.categoryInfo(tx.category)
         val catColor = parseHexColor(cat.colorHex)
+        val txKind = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
+            FinancialAnalyticsEngine.classifyTransaction(tx)
+        }
         val subtitle = buildString {
             append(tx.category)
+            if (txKind != TransactionKind.CONSUMPTION_EXPENSE && txKind != TransactionKind.INCOME) {
+                append(" · ${txKind.label}")
+            }
             val pm = uiState.paymentModeName(tx.paymentMode)
             if (pm.isNotBlank()) append(" · $pm")
+            if (tx.attachmentPath.isNotBlank()) append(" · 📎")
             if (tx.tags.isNotBlank()) {
                 val tagText = tx.tags.split(Regex("""\s*,\s*"""))
-                    .filter { it.isNotBlank() && !it.startsWith("card:") }
+                    .filter { it.isNotBlank() && !it.startsWith("card:") && !it.startsWith("loan:") }
                     .take(2)
                     .joinToString(" ") { "#$it" }
                 if (tagText.isNotEmpty()) append(" · $tagText")
@@ -1035,6 +1191,7 @@ private fun SwipeableTimelineRow(
 private fun TransferTimelineRow(
     tr: TransferEntity,
     uiState: ExpenseUiState,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -1044,10 +1201,11 @@ private fun TransferTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onEdit)
             .padding(horizontal = 16.dp, vertical = 13.dp)
             .testTag("ledger_transfer_${tr.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
             modifier = Modifier
@@ -1072,7 +1230,7 @@ private fun TransferTimelineRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Internal transfer",
+                text = "Internal transfer · ${MoneyUtils.formatDisplayDate(tr.date)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = mc.mutedText
             )
@@ -1082,6 +1240,17 @@ private fun TransferTimelineRow(
             style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
             color = mc.transfer
         )
+        IconButton(
+            onClick = onEdit,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Edit transfer",
+                tint = mc.mutedText,
+                modifier = Modifier.size(16.dp)
+            )
+        }
         IconButton(
             onClick = onDelete,
             modifier = Modifier.size(32.dp)
@@ -1093,5 +1262,177 @@ private fun TransferTimelineRow(
                 modifier = Modifier.size(17.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun TransactionDetailAuditSheet(
+    tx: TransactionEntity,
+    uiState: ExpenseUiState,
+    onReclassify: (TransactionKind) -> Unit,
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
+    val tsFmt = remember { SimpleDateFormat("dd-MM-yyyy, h:mm a", Locale.US) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = tx.note.ifBlank { tx.category },
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = OutfitDisplay,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                Text(
+                    text = "${tx.category} · ${MoneyUtils.formatDisplayDate(tx.date)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+            }
+            Text(
+                text = (if (tx.isIncome) "+" else "−") + MoneyUtils.displayMoney(tx.amount, uiState.currency, uiState.hideBalances),
+                style = MoneyTextStyles.kpiAmount,
+                color = if (tx.isIncome) mc.income else MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        // Metadata card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = mc.surfacePill,
+            border = BorderStroke(1.dp, mc.dividerLine)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DetailRow("Classification", kind.label)
+                DetailRow("Account / Card", uiState.paymentModeName(tx.paymentMode).ifBlank { "Unspecified" })
+                if (tx.tags.isNotBlank()) DetailRow("Tags", tx.tags)
+                if (tx.principalPart > 0.0 || tx.interestPart > 0.0) {
+                    DetailRow(
+                        "EMI Split",
+                        "Principal ${MoneyUtils.formatMoney(tx.principalPart, uiState.currency)} · Interest ${MoneyUtils.formatMoney(tx.interestPart, uiState.currency)}"
+                    )
+                }
+                if (tx.chargesPart > 0.0) {
+                    DetailRow("Loan Charges", MoneyUtils.formatMoney(tx.chargesPart, uiState.currency))
+                }
+                if (tx.attachmentPath.isNotBlank()) {
+                    val file = File(tx.attachmentPath)
+                    DetailRow("Receipt", if (file.exists()) file.name else "Attached")
+                }
+                val createdLabel = if (tx.createdAt > 0L) tsFmt.format(Date(tx.createdAt)) else tsFmt.format(Date(tx.id))
+                DetailRow("Created", createdLabel)
+                if (tx.updatedAt > 0L && tx.updatedAt != tx.createdAt) {
+                    DetailRow("Last Edited", tsFmt.format(Date(tx.updatedAt)))
+                }
+            }
+        }
+
+        // Safe Reclassification (for non-income outflows)
+        if (!tx.isIncome) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Reclassify financial type (keeps balance unchanged)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = mc.mutedText
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        TransactionKind.CONSUMPTION_EXPENSE,
+                        TransactionKind.LOAN_EMI_REPAYMENT,
+                        TransactionKind.INVESTMENT_CONTRIBUTION,
+                        TransactionKind.INSURANCE_PREMIUM,
+                        TransactionKind.CREDIT_CARD_PAYMENT
+                    ).forEach { opt ->
+                        FilterPillChip(
+                            label = opt.label,
+                            selected = kind == opt,
+                            onClick = { onReclassify(opt) }
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onEdit,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Edit")
+            }
+            OutlinedButton(
+                onClick = onDuplicate,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Duplicate")
+            }
+            OutlinedButton(
+                onClick = onDelete,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = mc.danger),
+                border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.5f)),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
+            Text("Close", color = mc.mutedText)
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    val mc = LocalMoneyColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = mc.mutedText,
+            modifier = Modifier.padding(end = 12.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }

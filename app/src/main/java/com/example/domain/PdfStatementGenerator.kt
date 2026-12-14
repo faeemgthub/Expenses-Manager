@@ -3,7 +3,6 @@ package com.example.domain
 import android.content.Context
 import android.graphics.*
 import android.graphics.pdf.PdfDocument
-import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -12,53 +11,123 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import androidx.core.content.res.ResourcesCompat
-import com.example.R
 import com.example.data.TransactionEntity
 import com.example.ui.ExpenseUiState
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 
+/**
+ * Multi-template Financial Statement & Analytics PDF Generator.
+ *
+ * Key guarantees:
+ * - Uses standard Android `Typeface.SANS_SERIF` (Normal / Bold) so Unicode glyphs (`₹`, `–`, `%`)
+ *   and PDF text extraction never garble or break (replaces variable font `google_sans_flex`).
+ * - Matches the app's Copper & Espresso design system (#83452A copper accent, #1D1714 espresso ink).
+ * - Two-pass layout pagination guaranteeing accurate `"Page X of Y"` footers and ZERO clipped or
+ *   dropped transactions regardless of transaction count.
+ * - Powered 100% by `FinancialAnalyticsEngine` so Income, Consumption Expenses, Loan Principal,
+ *   Loan Interest, Investments, Insurance, Total Cash Outflow, Net Cash Flow, and Savings Rate
+ *   match the live UI and underlying database to the exact paisa/cent.
+ */
 object PdfStatementGenerator {
 
     private const val PAGE_W = 595
     private const val PAGE_H = 842
-    private val BRAND_COPPER = Color.parseColor("#1A73E8")
-    private val BRAND_GOLD = Color.parseColor("#8AB4F8")
-    private val GREEN = Color.parseColor("#16A34A")
-    private val RED = Color.parseColor("#DC2626")
-    private val TEXT_DARK = Color.parseColor("#111827")
-    private val TEXT_MUTED = Color.parseColor("#6B7280")
-    private val BG_STRIP = Color.parseColor("#F5F5F6")
-    private val BG_HEADER = Color.parseColor("#EFEFEF")
-    private val BORDER = Color.parseColor("#E5E7EB")
-    private val RULE_DARK = Color.parseColor("#1F2937")
-    private val SLATE = Color.parseColor("#64748B")
+    private const val MARGIN_L = 32f
+    private const val MARGIN_R = 563f
+    private const val CONTENT_W = MARGIN_R - MARGIN_L
+    private const val FOOTER_Y = 812f
 
-    fun generatePdfFile(context: Context, state: ExpenseUiState, year: Int, month: Int): File {
+    // Copper & Espresso editorial palette (pure ARGB ints so resolvePeriodBounds is 100% JVM-testable)
+    private const val COPPER = 0xFF83452A.toInt()
+    private const val COPPER_LIGHT = 0xFFB86B35.toInt()
+    private const val ESPRESSO = 0xFF1D1714.toInt()
+    private const val TEXT_MUTED = 0xFF6B5E57.toInt()
+    private const val BG_WARM = 0xFFF9F6F3.toInt()
+    private const val BG_HEADER = 0xFFEFE8E2.toInt()
+    private const val BORDER = 0xFFDDD3CB.toInt()
+    private const val GREEN = 0xFF15803D.toInt()
+    private const val RED = 0xFFB91C1C.toInt()
+    private const val AMBER = 0xFFB45309.toInt()
+
+    fun resolvePeriodBounds(
+        year: Int,
+        monthZeroBased: Int,
+        reportType: FinancialReportType,
+        customStartYmd: String = "",
+        customEndYmd: String = ""
+    ): Triple<String, String, String> {
+        return when (reportType) {
+            FinancialReportType.YEARLY_FINANCIAL -> {
+                Triple("$year-01-01", "$year-12-31", "Financial Year $year")
+            }
+            FinancialReportType.CUSTOM_DATE_RANGE -> {
+                val start = customStartYmd.ifBlank { MoneyUtils.formatYmd(year, monthZeroBased, 1) }
+                val cal = Calendar.getInstance().apply { set(year, monthZeroBased, 1) }
+                val fallbackEnd = MoneyUtils.formatYmd(year, monthZeroBased, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                val end = customEndYmd.ifBlank { fallbackEnd }
+                val label = "${MoneyUtils.formatDisplayDate(start)} to ${MoneyUtils.formatDisplayDate(end)}"
+                Triple(minOf(start, end), maxOf(start, end), label)
+            }
+            else -> {
+                val cal = Calendar.getInstance().apply { set(year, monthZeroBased, 1) }
+                val start = MoneyUtils.formatYmd(year, monthZeroBased, 1)
+                val end = MoneyUtils.formatYmd(year, monthZeroBased, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                Triple(start, end, MoneyUtils.monthLongLabel(year, monthZeroBased))
+            }
+        }
+    }
+
+    fun generatePdfFile(
+        context: Context,
+        state: ExpenseUiState,
+        year: Int,
+        month: Int,
+        reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
+        customStartYmd: String = "",
+        customEndYmd: String = ""
+    ): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "Report-${MoneyUtils.yearMonthKey(year, month)}.pdf")
-        val doc = buildPdfDocument(context, state, year, month)
+        val slug = reportType.name.lowercase(Locale.US).replace("_", "-")
+        val suffix = if (reportType == FinancialReportType.YEARLY_FINANCIAL) "$year" else MoneyUtils.yearMonthKey(year, month)
+        val file = File(dir, "Report-$slug-$suffix.pdf")
+        val doc = buildPdfDocument(state, year, month, reportType, customStartYmd, customEndYmd)
         FileOutputStream(file).use { out -> doc.writeTo(out) }
         doc.close()
         return file
     }
 
-    fun writePdfToStream(context: Context, state: ExpenseUiState, year: Int, month: Int, output: FileOutputStream) {
-        val doc = buildPdfDocument(context, state, year, month)
+    fun writePdfToStream(
+        context: Context,
+        state: ExpenseUiState,
+        year: Int,
+        month: Int,
+        output: FileOutputStream,
+        reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
+        customStartYmd: String = "",
+        customEndYmd: String = ""
+    ) {
+        val doc = buildPdfDocument(state, year, month, reportType, customStartYmd, customEndYmd)
         doc.writeTo(output)
         doc.close()
     }
 
-    fun printStatement(context: Context, state: ExpenseUiState, year: Int, month: Int) {
+    fun printStatement(
+        context: Context,
+        state: ExpenseUiState,
+        year: Int,
+        month: Int,
+        reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
+        customStartYmd: String = "",
+        customEndYmd: String = ""
+    ) {
         val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
-        val jobName = "Report-${MoneyUtils.yearMonthKey(year, month)}"
-        val file = generatePdfFile(context, state, year, month)
+        val jobName = "Report-${reportType.title.replace(" ", "")}-${MoneyUtils.yearMonthKey(year, month)}"
+        val file = generatePdfFile(context, state, year, month, reportType, customStartYmd, customEndYmd)
         pm.print(jobName, object : PrintDocumentAdapter() {
             override fun onLayout(
                 oldAttributes: PrintAttributes?,
@@ -98,370 +167,521 @@ object PdfStatementGenerator {
         }, null)
     }
 
-    private fun buildPdfDocument(context: Context, state: ExpenseUiState, year: Int, month: Int): PdfDocument {
-        val doc = PdfDocument()
-        val gsBase = try {
-            ResourcesCompat.getFont(context, R.font.google_sans_flex)
-        } catch (_: Exception) {
-            null
-        } ?: Typeface.DEFAULT
-        val gsRegular = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Typeface.create(gsBase, 500, false)
-        } else {
-            Typeface.create(gsBase, Typeface.NORMAL)
+    private fun buildPdfDocument(
+        state: ExpenseUiState,
+        year: Int,
+        month: Int,
+        reportType: FinancialReportType,
+        customStartYmd: String,
+        customEndYmd: String
+    ): PdfDocument {
+        val (startYmd, endYmd, periodLabel) = resolvePeriodBounds(year, month, reportType, customStartYmd, customEndYmd)
+        val periodTxs = state.transactions
+            .distinctBy { it.id }
+            .filter {
+                val d = it.date.trim().take(10)
+                d >= startYmd && d <= endYmd
+            }
+            .sortedWith(compareBy<TransactionEntity> { it.date.trim().take(10) }.thenBy { it.id })
+
+        val summary = FinancialAnalyticsEngine.summarizePeriod(
+            transactions = periodTxs,
+            transfers = state.transfers,
+            accounts = state.accounts,
+            startYmd = startYmd,
+            endYmd = endYmd
+        )
+        val accountSummaries = FinancialAnalyticsEngine.summarizeByAccount(
+            accounts = state.accounts,
+            transactions = state.transactions,
+            transfers = state.transfers,
+            startYmd = startYmd,
+            endYmd = endYmd
+        )
+        val yearlyRows = if (reportType == FinancialReportType.YEARLY_FINANCIAL || reportType == FinancialReportType.CASH_FLOW_ANALYSIS) {
+            FinancialAnalyticsEngine.computeYearlyComparison(state.transactions, year)
+        } else emptyList()
+
+        val filteredLedger: List<TransactionEntity> = when (reportType) {
+            FinancialReportType.INCOME_REPORT -> periodTxs.filter { it.isIncome }
+            FinancialReportType.EXPENSE_REPORT -> periodTxs.filter {
+                FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.CONSUMPTION_EXPENSE
+            }
+            FinancialReportType.LOAN_REPAYMENT_REPORT -> periodTxs.filter {
+                FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.LOAN_EMI_REPAYMENT
+            }
+            FinancialReportType.INVESTMENT_CONTRIBUTION_REPORT -> periodTxs.filter {
+                FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INVESTMENT_CONTRIBUTION
+            }
+            else -> periodTxs
         }
-        val gsBold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Typeface.create(gsBase, 800, false)
-        } else {
-            Typeface.create(gsBase, Typeface.BOLD)
-        }
-        val key = MoneyUtils.yearMonthKey(year, month)
-        val (prevY, prevM) = MoneyUtils.prevYearMonth(year, month)
-        val prevKey = MoneyUtils.yearMonthKey(prevY, prevM)
-        val monthLabel = MoneyUtils.monthLongLabel(year, month)
-        val genDate = MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis())
+
+        val genTimestamp = MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis())
         val currencyCode = MoneyUtils.currencyCode(state.currency)
+        fun fmt(v: Double): String = MoneyUtils.formatMoney(v, state.currency)
 
-        val items = state.transactions
-            .filter { it.date.startsWith(key) }
-            .sortedWith(compareBy<TransactionEntity> { it.date }.thenBy { it.id })
-        val prevItems = state.transactions.filter { it.date.startsWith(prevKey) }
+        // Two-pass rendering so every page gets exact "Page X of Y"
+        val pass1 = PdfDocument()
+        val totalPages = renderAllPages(
+            doc = pass1,
+            totalPagesKnown = 1,
+            state = state,
+            year = year,
+            reportType = reportType,
+            periodLabel = periodLabel,
+            startYmd = startYmd,
+            endYmd = endYmd,
+            genTimestamp = genTimestamp,
+            currencyCode = currencyCode,
+            summary = summary,
+            accountSummaries = accountSummaries,
+            yearlyRows = yearlyRows,
+            periodTxs = periodTxs,
+            ledgerTxs = filteredLedger,
+            fmt = ::fmt
+        )
+        pass1.close()
 
-        val inc = items.filter { it.isIncome }.sumOf { it.amount }
-        val exp = items.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
-        val net = inc - exp
-        val prevInc = prevItems.filter { it.isIncome }.sumOf { it.amount }
-        val prevExp = prevItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
-        val incDelta = MoneyUtils.pctChange(inc, prevInc)
-        val expDelta = MoneyUtils.pctChange(exp, prevExp)
-        val savingsRate = if (inc > 0) (net / inc * 100.0) else null
+        val finalDoc = PdfDocument()
+        renderAllPages(
+            doc = finalDoc,
+            totalPagesKnown = totalPages,
+            state = state,
+            year = year,
+            reportType = reportType,
+            periodLabel = periodLabel,
+            startYmd = startYmd,
+            endYmd = endYmd,
+            genTimestamp = genTimestamp,
+            currencyCode = currencyCode,
+            summary = summary,
+            accountSummaries = accountSummaries,
+            yearlyRows = yearlyRows,
+            periodTxs = periodTxs,
+            ledgerTxs = filteredLedger,
+            fmt = ::fmt
+        )
+        return finalDoc
+    }
 
-        data class CatRow(val name: String, val entries: Int, val amount: Double, val share: Double, val perEntry: Double, val colorInt: Int)
-        val expCats = items.filter { MoneyUtils.isOperatingExpense(it) }.groupBy { it.category }.map { (catName, list) ->
-            val sum = list.sumOf { it.amount }
-            val col = try { Color.parseColor(state.categoryInfo(catName).colorHex) } catch (_: Exception) { SLATE }
-            CatRow(catName, list.size, sum, if (exp > 0) sum / exp * 100.0 else 0.0, sum / list.size, col)
-        }.sortedByDescending { it.amount }
+    private fun renderAllPages(
+        doc: PdfDocument,
+        totalPagesKnown: Int,
+        state: ExpenseUiState,
+        year: Int,
+        reportType: FinancialReportType,
+        periodLabel: String,
+        startYmd: String,
+        endYmd: String,
+        genTimestamp: String,
+        currencyCode: String,
+        summary: PeriodFinancialSummary,
+        accountSummaries: List<AccountPeriodSummary>,
+        yearlyRows: List<MonthComparisonRow>,
+        periodTxs: List<TransactionEntity>,
+        ledgerTxs: List<TransactionEntity>,
+        fmt: (Double) -> String
+    ): Int {
+        val tfRegular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        val tfBold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val pFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val pStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val pText = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        val incCats = items.filter { it.isIncome }.groupBy { it.note.ifBlank { "Income" } }.map { (lbl, list) ->
-            val sum = list.sumOf { it.amount }
-            CatRow(lbl, list.size, sum, if (inc > 0) sum / inc * 100.0 else 0.0, sum / list.size, Color.parseColor("#EC4899"))
-        }.sortedByDescending { it.amount }
-
-        fun fmt(n: Double) = MoneyUtils.formatMoney(n, state.currency)
-
-        val paintFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val paintStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        val paintText = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        fun drawText(
+        fun text(
             c: Canvas,
-            text: String,
+            str: String,
             x: Float,
             y: Float,
             size: Float,
             bold: Boolean = false,
-            color: Int = TEXT_DARK,
+            color: Int = ESPRESSO,
             align: Paint.Align = Paint.Align.LEFT,
             maxWidth: Float? = null
         ) {
-            paintText.textSize = size
-            paintText.typeface = if (bold) gsBold else gsRegular
-            paintText.color = color
-            paintText.textAlign = align
-            var str = text
-            if (maxWidth != null && paintText.measureText(str) > maxWidth) {
-                while (str.length > 1 && paintText.measureText("$str..") > maxWidth) {
-                    str = str.dropLast(1)
+            pText.textSize = size
+            pText.typeface = if (bold) tfBold else tfRegular
+            pText.color = color
+            pText.textAlign = align
+            var out = str
+            if (maxWidth != null && pText.measureText(out) > maxWidth) {
+                while (out.length > 1 && pText.measureText("$out...") > maxWidth) {
+                    out = out.dropLast(1)
                 }
-                str = "$str.."
+                out = "$out..."
             }
-            c.drawText(str, x, y, paintText)
+            c.drawText(out, x, y, pText)
         }
 
-        fun drawExecutiveHeader(c: Canvas, reportTitle: String) {
-            // Warm wallet emblem + App Title on left
-            paintFill.color = BRAND_COPPER
-            c.drawRoundRect(RectF(28f, 24f, 54f, 50f), 7f, 7f, paintFill)
-            paintFill.color = BRAND_GOLD
-            c.drawRoundRect(RectF(33f, 34f, 52f, 46f), 4f, 4f, paintFill)
-            drawText(c, "Expense Manager", 62f, 43f, 15f, true, TEXT_DARK)
+        var pageNum = 0
+        var page: PdfDocument.Page? = null
+        var canvas: Canvas? = null
+        var y = 0f
 
-            // Report title & month on right
-            drawText(c, reportTitle, 567f, 37f, 18f, true, TEXT_DARK, Paint.Align.RIGHT)
-            drawText(c, monthLabel, 567f, 52f, 10f, false, TEXT_MUTED, Paint.Align.RIGHT)
+        fun drawFooter(c: Canvas, pNum: Int) {
+            pStroke.color = BORDER
+            pStroke.strokeWidth = 0.7f
+            c.drawLine(MARGIN_L, FOOTER_Y - 10f, MARGIN_R, FOOTER_Y - 10f, pStroke)
+            text(c, "Expense Manager · Local-First Private Financial Statement · $genTimestamp", MARGIN_L, FOOTER_Y + 4f, 7.5f, false, TEXT_MUTED)
+            text(c, "Page $pNum of $totalPagesKnown", MARGIN_R, FOOTER_Y + 4f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+        }
 
-            // Crisp dark rule
-            paintStroke.color = RULE_DARK
-            paintStroke.strokeWidth = 1.1f
-            c.drawLine(28f, 64f, 567f, 64f, paintStroke)
-
-            // Meta strip: Transactions | Currency | Generated on
-            drawText(c, "Transactions", 28f, 82f, 8f, false, TEXT_MUTED)
-            drawText(c, items.size.toString(), 28f, 95f, 10f, true, TEXT_DARK)
-
-            drawText(c, "Currency", 220f, 82f, 8f, false, TEXT_MUTED)
-            drawText(c, currencyCode, 220f, 95f, 10f, true, TEXT_DARK)
-
-            drawText(c, "Generated on", 405f, 82f, 8f, false, TEXT_MUTED)
-            drawText(c, genDate, 405f, 95f, 10f, true, TEXT_DARK)
-
-            // Soft KPI Strip
-            paintFill.color = BG_STRIP
-            c.drawRoundRect(RectF(28f, 110f, 567f, 174f), 10f, 10f, paintFill)
-
-            val colW = (539f) / 4f
-            // Income
-            drawText(c, "Income", 40f, 128f, 8.5f, false, TEXT_MUTED)
-            drawText(c, fmt(inc), 40f, 146f, 13f, true, GREEN, maxWidth = colW - 14f)
-            if (incDelta != null) {
-                val sign = if (incDelta >= 0) "+" else ""
-                drawText(c, String.format(Locale.US, "%s%.1f%% vs previous period", sign, incDelta), 40f, 162f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 10f)
+        fun startNewPage(isFirstPage: Boolean = false) {
+            page?.let { p ->
+                canvas?.let { drawFooter(it, pageNum) }
+                doc.finishPage(p)
             }
-            // Expense
-            val x2 = 40f + colW
-            drawText(c, "Expense", x2, 128f, 8.5f, false, TEXT_MUTED)
-            drawText(c, fmt(exp), x2, 146f, 13f, true, RED, maxWidth = colW - 14f)
-            if (expDelta != null) {
-                val sign = if (expDelta >= 0) "+" else ""
-                drawText(c, String.format(Locale.US, "%s%.1f%% vs previous period", sign, expDelta), x2, 162f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 10f)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
+            canvas = page!!.canvas
+            val c = canvas!!
+
+            // Top copper bar
+            pFill.color = COPPER
+            c.drawRect(0f, 0f, PAGE_W.toFloat(), 6f, pFill)
+
+            if (isFirstPage) {
+                // Brand emblem + title
+                pFill.color = COPPER
+                c.drawRoundRect(RectF(MARGIN_L, 22f, MARGIN_L + 24f, 46f), 6f, 6f, pFill)
+                pFill.color = COPPER_LIGHT
+                c.drawRoundRect(RectF(MARGIN_L + 5f, 30f, MARGIN_L + 20f, 42f), 3f, 3f, pFill)
+                text(c, "Expense Manager", MARGIN_L + 32f, 39f, 14f, true, ESPRESSO)
+
+                text(c, reportType.title, MARGIN_R, 35f, 16f, true, ESPRESSO, Paint.Align.RIGHT)
+                val statusTag = if (summary.isMonthToDate) "Month-to-Date Report" else "Completed Period Report"
+                text(c, "$periodLabel · $statusTag", MARGIN_R, 49f, 8.8f, false, COPPER, Paint.Align.RIGHT)
+
+                pStroke.color = ESPRESSO
+                pStroke.strokeWidth = 1f
+                c.drawLine(MARGIN_L, 58f, MARGIN_R, 58f, pStroke)
+
+                // Meta strip
+                text(c, "Period: ${MoneyUtils.formatDisplayDate(startYmd)} to ${MoneyUtils.formatDisplayDate(endYmd)}", MARGIN_L, 73f, 8.2f, false, TEXT_MUTED)
+                text(c, "Entries: ${ledgerTxs.size} · Currency: $currencyCode", MARGIN_R, 73f, 8.2f, false, TEXT_MUTED, Paint.Align.RIGHT)
+                y = 88f
+            } else {
+                text(c, "${reportType.title} — $periodLabel (Continued)", MARGIN_L, 28f, 9.5f, true, COPPER)
+                pStroke.color = BORDER
+                pStroke.strokeWidth = 0.7f
+                c.drawLine(MARGIN_L, 35f, MARGIN_R, 35f, pStroke)
+                y = 50f
             }
-            // Net
-            val x3 = 40f + colW * 2f
-            drawText(c, "Net", x3, 128f, 8.5f, false, TEXT_MUTED)
-            drawText(c, fmt(net), x3, 146f, 13f, true, if (net >= 0) GREEN else RED, maxWidth = colW - 14f)
-            // Savings Rate
-            val x4 = 40f + colW * 3f
-            drawText(c, "Savings Rate", x4, 128f, 8.5f, false, TEXT_MUTED)
-            drawText(
-                c,
-                if (savingsRate != null) String.format(Locale.US, "%.1f%%", savingsRate) else "n/a",
-                x4,
-                146f,
-                13f,
-                true,
-                TEXT_DARK
+        }
+
+        fun ensureSpace(needed: Float) {
+            if (y + needed > FOOTER_Y - 18f) {
+                startNewPage(false)
+            }
+        }
+
+        fun sectionTitle(title: String) {
+            ensureSpace(26f)
+            val c = canvas!!
+            pFill.color = COPPER
+            c.drawRect(MARGIN_L, y - 10f, MARGIN_L + 3.5f, y + 3f, pFill)
+            text(c, title.uppercase(Locale.US), MARGIN_L + 10f, y, 10f, true, ESPRESSO)
+            y += 14f
+        }
+
+        fun drawKeyValueTable(rows: List<Triple<String, String, Int>>) {
+            val rowH = 20f
+            ensureSpace(rows.size * rowH + 10f)
+            val c = canvas!!
+            rows.forEachIndexed { idx, (label, value, color) ->
+                pFill.color = if (idx % 2 == 0) BG_WARM else Color.WHITE
+                c.drawRect(MARGIN_L, y, MARGIN_R, y + rowH, pFill)
+                pStroke.color = BORDER
+                pStroke.strokeWidth = 0.5f
+                c.drawLine(MARGIN_L, y + rowH, MARGIN_R, y + rowH, pStroke)
+                text(c, label, MARGIN_L + 10f, y + 13.5f, 8.8f, false, ESPRESSO, maxWidth = 320f)
+                text(c, value, MARGIN_R - 10f, y + 13.5f, 9f, true, color, Paint.Align.RIGHT)
+                y += rowH
+            }
+            y += 10f
+        }
+
+        // Start Page 1
+        startNewPage(true)
+
+        // 1. EXECUTIVE KPI SUMMARY STRIP
+        run {
+            ensureSpace(74f)
+            val c = canvas!!
+            pFill.color = BG_WARM
+            c.drawRoundRect(RectF(MARGIN_L, y, MARGIN_R, y + 64f), 8f, 8f, pFill)
+            pStroke.color = BORDER
+            pStroke.strokeWidth = 0.8f
+            c.drawRoundRect(RectF(MARGIN_L, y, MARGIN_R, y + 64f), 8f, 8f, pStroke)
+
+            val colW = CONTENT_W / 4f
+            val savingsStr = when {
+                summary.savingsRatePercent == null -> "N/A (No income)"
+                summary.isCashDeficit -> String.format(Locale.US, "%.1f%% (Deficit)", summary.savingsRatePercent)
+                else -> String.format(Locale.US, "%.1f%%", summary.savingsRatePercent)
+            }
+            val kpis = listOf(
+                Triple("TOTAL INCOME", fmt(summary.totalIncome), GREEN),
+                Triple("CONSUMPTION EXP.", fmt(summary.consumptionExpenses), RED),
+                Triple("TOTAL CASH OUTFLOW", fmt(summary.totalCashOutflow), ESPRESSO),
+                Triple("NET CASH FLOW", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
+            )
+            kpis.forEachIndexed { i, (lbl, v, col) ->
+                val bx = MARGIN_L + 10f + i * colW
+                text(c, lbl, bx, y + 18f, 7.2f, true, TEXT_MUTED, maxWidth = colW - 14f)
+                text(c, v, bx, y + 37f, 11.5f, true, col, maxWidth = colW - 14f)
+                if (i == 3) {
+                    text(c, "Savings: $savingsStr", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                } else if (i == 2) {
+                    text(c, "Closing Bal: ${fmt(summary.closingBalance)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                } else if (i == 1) {
+                    text(c, "Loan EMIs: ${fmt(summary.totalLoanRepayments)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                } else {
+                    text(c, "Opening Bal: ${fmt(summary.openingBalance)}", bx, y + 53f, 7.5f, false, TEXT_MUTED, maxWidth = colW - 14f)
+                }
+            }
+            y += 78f
+        }
+
+        // 2. SEPARATED CASH FLOW & CLASSIFICATION SUMMARY (Core Accounting Accuracy)
+        sectionTitle("Financial Classification Breakdown")
+        drawKeyValueTable(
+            listOf(
+                Triple("Total Income (${summary.incomeCount} entries)", fmt(summary.totalIncome), GREEN),
+                Triple("Actual Consumption Expenses", fmt(summary.consumptionExpenses), RED),
+                Triple("Loan Repayments — Principal Paid", fmt(summary.loanPrincipalPaid), COPPER),
+                Triple("Loan Repayments — Interest Paid", fmt(summary.loanInterestPaid), AMBER),
+                Triple("Loan Charges & Fees", fmt(summary.loanChargesPaid), TEXT_MUTED),
+                Triple("Investments & Savings Contributions (Excluded from consumption)", fmt(summary.investmentContributions), COPPER_LIGHT),
+                Triple("Insurance Premiums Paid", fmt(summary.insurancePremiums), ESPRESSO),
+                Triple("Credit Card Bill Payments", fmt(summary.creditCardPayments), TEXT_MUTED),
+                Triple("Internal Transfers (Neutral to P&L)", fmt(summary.internalTransfers), TEXT_MUTED),
+                Triple("Total Cash Outflow (All non-transfer debits)", fmt(summary.totalCashOutflow), ESPRESSO),
+                Triple("Net Cash Flow (Income - Total Cash Outflow)", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
+            )
+        )
+
+        // 3. REPORT-SPECIFIC ANALYTICAL SECTIONS
+        if (reportType == FinancialReportType.ACCOUNT_WISE_REPORT || reportType == FinancialReportType.MONTHLY_SUMMARY || reportType == FinancialReportType.CASH_FLOW_ANALYSIS) {
+            if (accountSummaries.isNotEmpty()) {
+                sectionTitle("Account-Wise Opening & Closing Reconciliation")
+                ensureSpace(22f)
+                val c0 = canvas!!
+                pFill.color = BG_HEADER
+                c0.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                text(c0, "Account", MARGIN_L + 6f, y + 12.5f, 8f, true, ESPRESSO)
+                text(c0, "Opening", MARGIN_L + 195f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                text(c0, "Credits", MARGIN_L + 295f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                text(c0, "Debits", MARGIN_L + 395f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                text(c0, "Closing", MARGIN_R - 6f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                y += 18f
+
+                accountSummaries.forEachIndexed { idx, row ->
+                    ensureSpace(19f)
+                    val c = canvas!!
+                    pFill.color = if (idx % 2 == 0) Color.WHITE else BG_WARM
+                    c.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                    pStroke.color = BORDER
+                    pStroke.strokeWidth = 0.4f
+                    c.drawLine(MARGIN_L, y + 18f, MARGIN_R, y + 18f, pStroke)
+                    text(c, row.account.name, MARGIN_L + 6f, y + 12.5f, 8.2f, true, ESPRESSO, maxWidth = 115f)
+                    text(c, fmt(row.openingBalance), MARGIN_L + 195f, y + 12.5f, 8.2f, false, ESPRESSO, Paint.Align.RIGHT)
+                    text(c, fmt(row.totalCredits), MARGIN_L + 295f, y + 12.5f, 8.2f, false, GREEN, Paint.Align.RIGHT)
+                    text(c, fmt(row.totalDebits), MARGIN_L + 395f, y + 12.5f, 8.2f, false, RED, Paint.Align.RIGHT)
+                    text(c, fmt(row.closingBalance), MARGIN_R - 6f, y + 12.5f, 8.2f, true, ESPRESSO, Paint.Align.RIGHT)
+                    y += 18f
+                }
+                y += 12f
+            }
+        }
+
+        if (reportType == FinancialReportType.CATEGORY_ANALYSIS || reportType == FinancialReportType.MONTHLY_SUMMARY || reportType == FinancialReportType.EXPENSE_REPORT) {
+            val catGroups = periodTxs
+                .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.CONSUMPTION_EXPENSE }
+                .groupBy { it.category }
+                .map { (cat, list) -> Triple(cat, list.size, list.sumOf { it.amount }) }
+                .sortedByDescending { it.third }
+            if (catGroups.isNotEmpty()) {
+                sectionTitle("Consumption Expense Breakdown by Category")
+                val totalCons = max(0.01, summary.consumptionExpenses)
+                ensureSpace(22f)
+                val c0 = canvas!!
+                pFill.color = BG_HEADER
+                c0.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                text(c0, "Category", MARGIN_L + 6f, y + 12.5f, 8f, true, ESPRESSO)
+                text(c0, "Entries", MARGIN_L + 260f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                text(c0, "Share", MARGIN_L + 365f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                text(c0, "Amount", MARGIN_R - 6f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+                y += 18f
+
+                catGroups.forEachIndexed { idx, (cat, count, amt) ->
+                    ensureSpace(19f)
+                    val c = canvas!!
+                    pFill.color = if (idx % 2 == 0) Color.WHITE else BG_WARM
+                    c.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                    text(c, cat, MARGIN_L + 6f, y + 12.5f, 8.3f, false, ESPRESSO, maxWidth = 180f)
+                    text(c, count.toString(), MARGIN_L + 260f, y + 12.5f, 8.3f, false, TEXT_MUTED, Paint.Align.RIGHT)
+                    text(c, String.format(Locale.US, "%.1f%%", (amt / totalCons) * 100.0), MARGIN_L + 365f, y + 12.5f, 8.3f, false, TEXT_MUTED, Paint.Align.RIGHT)
+                    text(c, fmt(amt), MARGIN_R - 6f, y + 12.5f, 8.3f, true, ESPRESSO, Paint.Align.RIGHT)
+                    y += 18f
+                }
+                y += 12f
+            }
+        }
+
+        if (reportType == FinancialReportType.BUDGET_PERFORMANCE) {
+            sectionTitle("Budget Performance Report")
+            val overallBudget = state.prefs.monthlyBudget
+            val rows = mutableListOf<Triple<String, String, Int>>()
+            if (overallBudget > 0.0) {
+                val pct = (summary.consumptionExpenses / overallBudget) * 100.0
+                rows.add(
+                    Triple(
+                        "Overall Monthly Budget (${fmt(overallBudget)})",
+                        "Spent ${fmt(summary.consumptionExpenses)} (${String.format(Locale.US, "%.1f%%", pct)})",
+                        if (pct > 100.0) RED else GREEN
+                    )
+                )
+            }
+            state.categories.filter { it.budgetLimit > 0.0 }.forEach { cat ->
+                val spent = periodTxs
+                    .filter { it.category == cat.name && FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.CONSUMPTION_EXPENSE }
+                    .sumOf { it.amount }
+                val pct = (spent / cat.budgetLimit) * 100.0
+                rows.add(
+                    Triple(
+                        "${cat.name} (Limit ${fmt(cat.budgetLimit)})",
+                        "${fmt(spent)} (${String.format(Locale.US, "%.1f%%", pct)})",
+                        if (pct > 100.0) RED else if (pct > 80.0) AMBER else GREEN
+                    )
+                )
+            }
+            if (rows.isEmpty()) {
+                rows.add(Triple("No budgets configured yet", "Set monthly or category budgets in Settings", TEXT_MUTED))
+            }
+            drawKeyValueTable(rows)
+        }
+
+        if (reportType == FinancialReportType.NET_WORTH_REPORT) {
+            sectionTitle("Net Worth Statement")
+            val liquid = state.accounts.sumOf { it.balance }
+            val goals = state.goals.sumOf { it.savedAmount }
+            val iouLent = state.ious.filter { !it.isSettled && it.isLent }.sumOf { it.amount }
+            val totalAssets = MoneyUtils.round2(liquid + goals + iouLent)
+            val loansTotal = state.loans.sumOf { it.outstanding }
+            val cardsTotal = state.cards.sumOf { it.outstanding }
+            val iouBorrowed = state.ious.filter { !it.isSettled && !it.isLent }.sumOf { it.amount }
+            val totalLiab = MoneyUtils.round2(loansTotal + cardsTotal + iouBorrowed)
+            val nw = MoneyUtils.subMoney(totalAssets, totalLiab)
+            drawKeyValueTable(
+                listOf(
+                    Triple("Liquid Bank & Cash Balances", fmt(liquid), GREEN),
+                    Triple("Savings Goals Accumulated", fmt(goals), GREEN),
+                    Triple("Receivables (Lent IOUs)", fmt(iouLent), GREEN),
+                    Triple("Total Recorded Assets", fmt(totalAssets), GREEN),
+                    Triple("Active Loans Outstanding", fmt(loansTotal), RED),
+                    Triple("Credit Card Dues", fmt(cardsTotal), RED),
+                    Triple("Payables (Borrowed IOUs)", fmt(iouBorrowed), RED),
+                    Triple("Total Recorded Liabilities", fmt(totalLiab), RED),
+                    Triple("NET WORTH (Assets - Liabilities)", (if (nw >= 0) "+" else "-") + fmt(abs(nw)), if (nw >= 0) GREEN else RED)
+                )
             )
         }
 
-        fun drawFooter(c: Canvas, pageNum: Int) {
-            paintStroke.color = BORDER
-            paintStroke.strokeWidth = 0.6f
-            c.drawLine(28f, 816f, 567f, 816f, paintStroke)
-            drawText(c, "Generated offline by Expense Manager · 100% Private Local Data", 28f, 829f, 7.5f, false, TEXT_MUTED)
-            drawText(c, "Page $pageNum", 567f, 829f, 7.5f, false, TEXT_MUTED, Paint.Align.RIGHT)
-        }
-
-        // ==================== PAGE 1: MONTH SUMMARY (Screenshot 5) ====================
-        var pageNum = 1
-        var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
-        var c = page.canvas
-        drawExecutiveHeader(c, "Month Summary")
-
-        var y = 200f
-        fun drawCategoryTable(title: String, rows: List<CatRow>, grandTotal: Double) {
-            drawText(c, title, 28f, y, 11.5f, true, TEXT_DARK)
-            drawText(c, fmt(grandTotal), 567f, y, 9.5f, false, TEXT_MUTED, Paint.Align.RIGHT)
-            y += 10f
-            paintFill.color = BG_HEADER
-            c.drawRect(28f, y, 567f, y + 18f, paintFill)
-            drawText(c, "Category", 34f, y + 12f, 8.5f, true, TEXT_DARK)
-            drawText(c, "Entries", 280f, y + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-            drawText(c, "Amount", 390f, y + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-            drawText(c, "Share", 465f, y + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-            drawText(c, "Per entry", 561f, y + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
+        if (yearlyRows.isNotEmpty()) {
+            sectionTitle("Month-by-Month Cash Flow Summary ($year)")
+            ensureSpace(22f)
+            val c0 = canvas!!
+            pFill.color = BG_HEADER
+            c0.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+            text(c0, "Month", MARGIN_L + 6f, y + 12.5f, 8f, true, ESPRESSO)
+            text(c0, "Income", MARGIN_L + 175f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+            text(c0, "Consumption", MARGIN_L + 285f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+            text(c0, "EMIs & Inv.", MARGIN_L + 400f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
+            text(c0, "Net Flow", MARGIN_R - 6f, y + 12.5f, 8f, true, ESPRESSO, Paint.Align.RIGHT)
             y += 18f
 
-            if (rows.isEmpty()) {
-                drawText(c, "No entries this month", 34f, y + 15f, 8.5f, false, TEXT_MUTED)
-                y += 24f
-            } else {
-                rows.take(10).forEach { r ->
-                    y += 18f
-                    paintFill.color = r.colorInt
-                    c.drawCircle(38f, y - 3f, 3.2f, paintFill)
-                    drawText(c, r.name, 48f, y, 8.5f, false, TEXT_DARK, maxWidth = 180f)
-                    drawText(c, r.entries.toString(), 280f, y, 8.5f, false, TEXT_DARK, Paint.Align.RIGHT)
-                    drawText(c, fmt(r.amount), 390f, y, 8.5f, false, TEXT_DARK, Paint.Align.RIGHT)
-                    drawText(c, String.format(Locale.US, "%.1f%%", r.share), 465f, y, 8.5f, false, TEXT_DARK, Paint.Align.RIGHT)
-                    drawText(c, fmt(r.perEntry), 561f, y, 8.5f, false, TEXT_DARK, Paint.Align.RIGHT)
-                    paintStroke.color = BORDER
-                    paintStroke.strokeWidth = 0.5f
-                    c.drawLine(28f, y + 5f, 567f, y + 5f, paintStroke)
+            yearlyRows.forEachIndexed { idx, row ->
+                ensureSpace(19f)
+                val c = canvas!!
+                pFill.color = if (idx % 2 == 0) Color.WHITE else BG_WARM
+                c.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                val emiInv = MoneyUtils.addMoney(row.loanRepayments, row.investments)
+                text(c, row.monthLabel, MARGIN_L + 6f, y + 12.5f, 8.2f, true, ESPRESSO)
+                text(c, fmt(row.income), MARGIN_L + 175f, y + 12.5f, 8.2f, false, GREEN, Paint.Align.RIGHT)
+                text(c, fmt(row.consumption), MARGIN_L + 285f, y + 12.5f, 8.2f, false, RED, Paint.Align.RIGHT)
+                text(c, fmt(emiInv), MARGIN_L + 400f, y + 12.5f, 8.2f, false, COPPER, Paint.Align.RIGHT)
+                text(
+                    c,
+                    (if (row.netCashFlow >= 0) "+" else "-") + fmt(abs(row.netCashFlow)),
+                    MARGIN_R - 6f,
+                    y + 12.5f,
+                    8.2f,
+                    true,
+                    if (row.netCashFlow >= 0) GREEN else RED,
+                    Paint.Align.RIGHT
+                )
+                y += 18f
+            }
+            y += 12f
+        }
+
+        // 4. COMPLETE PAGINATED TRANSACTION LEDGER (ZERO TRUNCATION!)
+        sectionTitle("Complete Transaction Ledger (${ledgerTxs.size} Entries)")
+        if (ledgerTxs.isEmpty()) {
+            ensureSpace(22f)
+            text(canvas!!, "No transactions recorded for this period and report filter.", MARGIN_L + 6f, y + 12f, 8.8f, false, TEXT_MUTED)
+            y += 22f
+        } else {
+            fun drawLedgerHeader() {
+                ensureSpace(22f)
+                val c = canvas!!
+                pFill.color = BG_HEADER
+                c.drawRect(MARGIN_L, y, MARGIN_R, y + 18f, pFill)
+                text(c, "Date", MARGIN_L + 6f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(c, "Description", MARGIN_L + 68f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(c, "Type / Category", MARGIN_L + 262f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(c, "Account", MARGIN_L + 378f, y + 12.5f, 7.8f, true, ESPRESSO)
+                text(c, "Amount", MARGIN_R - 6f, y + 12.5f, 7.8f, true, ESPRESSO, Paint.Align.RIGHT)
+                y += 18f
+            }
+
+            drawLedgerHeader()
+            ledgerTxs.forEachIndexed { idx, tx ->
+                if (y + 18f > FOOTER_Y - 18f) {
+                    startNewPage(false)
+                    drawLedgerHeader()
                 }
-                // Total row
-                val totalEntries = rows.sumOf { it.entries }
-                val avgAll = if (totalEntries > 0) grandTotal / totalEntries else 0.0
-                paintFill.color = BG_STRIP
-                c.drawRect(28f, y + 6f, 567f, y + 24f, paintFill)
-                y += 19f
-                drawText(c, "Total", 34f, y, 8.5f, true, TEXT_DARK)
-                drawText(c, totalEntries.toString(), 280f, y, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-                drawText(c, fmt(grandTotal), 390f, y, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-                drawText(c, "100.0%", 465f, y, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-                drawText(c, fmt(avgAll), 561f, y, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-                y += 26f
+                val c = canvas!!
+                pFill.color = if (idx % 2 == 0) Color.WHITE else BG_WARM
+                c.drawRect(MARGIN_L, y, MARGIN_R, y + 17f, pFill)
+                pStroke.color = BORDER
+                pStroke.strokeWidth = 0.35f
+                c.drawLine(MARGIN_L, y + 17f, MARGIN_R, y + 17f, pStroke)
+
+                val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
+                val catCol = if (kind == TransactionKind.CONSUMPTION_EXPENSE || kind == TransactionKind.INCOME) {
+                    tx.category
+                } else {
+                    "${tx.category} (${kind.label})"
+                }
+                val accName = state.paymentModeName(tx.paymentMode).ifBlank { "-" }
+                val amtStr = (if (tx.isIncome) "+" else "-") + fmt(tx.amount)
+
+                text(c, MoneyUtils.formatDisplayDate(tx.date), MARGIN_L + 6f, y + 11.8f, 7.8f, false, TEXT_MUTED)
+                text(c, tx.note.ifBlank { tx.category }, MARGIN_L + 68f, y + 11.8f, 8f, false, ESPRESSO, maxWidth = 188f)
+                text(c, catCol, MARGIN_L + 262f, y + 11.8f, 7.6f, false, TEXT_MUTED, maxWidth = 110f)
+                text(c, accName, MARGIN_L + 378f, y + 11.8f, 7.6f, false, TEXT_MUTED, maxWidth = 90f)
+                text(c, amtStr, MARGIN_R - 6f, y + 11.8f, 8.2f, true, if (tx.isIncome) GREEN else ESPRESSO, Paint.Align.RIGHT)
+                y += 17f
             }
         }
 
-        drawCategoryTable("Expense Categories", expCats, exp)
-        drawCategoryTable("Income Categories", incCats, inc)
-
-        // Transactions preview on Page 1 if room remains
-        if (y < 690f) {
-            drawText(c, "Transactions", 28f, y, 11.5f, true, TEXT_DARK)
-            drawText(c, items.size.toString(), 567f, y, 9.5f, false, TEXT_MUTED, Paint.Align.RIGHT)
-            y += 10f
-            paintFill.color = BG_HEADER
-            c.drawRect(28f, y, 567f, y + 18f, paintFill)
-            drawText(c, "Date", 34f, y + 12f, 8.5f, true, TEXT_DARK)
-            drawText(c, "Description", 104f, y + 12f, 8.5f, true, TEXT_DARK)
-            drawText(c, "Category", 268f, y + 12f, 8.5f, true, TEXT_DARK)
-            drawText(c, "Account", 374f, y + 12f, 8.5f, true, TEXT_DARK)
-            drawText(c, "Amount", 561f, y + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-            y += 18f
-
-            items.take(((795f - y) / 18f).toInt().coerceAtLeast(0)).forEach { tx ->
-                y += 16f
-                drawText(c, MoneyUtils.formatDisplayDate(tx.date), 34f, y, 8f, false, TEXT_DARK)
-                drawText(c, tx.note.ifBlank { tx.category }, 104f, y, 8f, false, TEXT_DARK, maxWidth = 156f)
-                drawText(c, tx.category, 268f, y, 8f, false, TEXT_DARK, maxWidth = 98f)
-                drawText(c, state.paymentModeName(tx.paymentMode).ifBlank { "-" }, 374f, y, 8f, false, TEXT_DARK, maxWidth = 100f)
-                drawText(
-                    c,
-                    (if (tx.isIncome) "+" else "-") + fmt(tx.amount),
-                    561f,
-                    y,
-                    8f,
-                    true,
-                    if (tx.isIncome) GREEN else RED,
-                    Paint.Align.RIGHT
-                )
-                paintStroke.color = BORDER
-                paintStroke.strokeWidth = 0.4f
-                c.drawLine(28f, y + 4f, 567f, y + 4f, paintStroke)
-            }
+        // Finish final page
+        page?.let { p ->
+            canvas?.let { drawFooter(it, pageNum) }
+            doc.finishPage(p)
         }
-
-        drawFooter(c, pageNum)
-        doc.finishPage(page)
-
-        // ==================== PAGE 2: CASH FLOW ANALYSIS (Screenshot 3) ====================
-        pageNum++
-        page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
-        c = page.canvas
-        drawExecutiveHeader(c, "Cash Flow Analysis")
-
-        var y2 = 200f
-        drawText(c, "Cash Flow Insights", 28f, y2, 11.5f, true, TEXT_DARK)
-        y2 += 18f
-        if (inc > 0) {
-            val keptPct = (net / inc * 100.0)
-            val spentPct = (exp / inc * 100.0)
-            val line1 = if (keptPct >= 0) String.format(Locale.US, "You kept %.1f%% of what came in.", keptPct)
-            else String.format(Locale.US, "Spending exceeded income by %.1f%% this month.", abs(keptPct))
-            val line2 = if (keptPct >= 0) String.format(Locale.US, "Spending took %.1f%% of income, leaving room to save.", spentPct)
-            else String.format(Locale.US, "Total outflow was %s against %s income.", fmt(exp), fmt(inc))
-            drawText(c, line1, 28f, y2, 9f, false, TEXT_MUTED)
-            y2 += 15f
-            drawText(c, line2, 28f, y2, 9f, false, TEXT_MUTED)
-        } else {
-            drawText(c, "No income entries recorded for $monthLabel. Total expenses: ${fmt(exp)}.", 28f, y2, 9f, false, TEXT_MUTED)
-        }
-
-        // Monthly Cash Flow (last 6 months with activity or current month)
-        y2 += 30f
-        drawText(c, "Monthly Cash Flow", 28f, y2, 11.5f, true, TEXT_DARK)
-        y2 += 10f
-        paintFill.color = BG_HEADER
-        c.drawRect(28f, y2, 567f, y2 + 18f, paintFill)
-        drawText(c, "Month", 34f, y2 + 12f, 8.5f, true, TEXT_DARK)
-        drawText(c, "Entries", 230f, y2 + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, "Income", 345f, y2 + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, "Expense", 455f, y2 + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, "Net", 561f, y2 + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        y2 += 18f
-
-        var totEntries = 0
-        var totInc6 = 0.0
-        var totExp6 = 0.0
-        for (offset in 5 downTo 0) {
-            val cal = Calendar.getInstance().apply {
-                set(year, month, 1)
-                add(Calendar.MONTH, -offset)
-            }
-            val cy = cal.get(Calendar.YEAR)
-            val cm = cal.get(Calendar.MONTH)
-            val mk = MoneyUtils.yearMonthKey(cy, cm)
-            val mList = state.transactions.filter { it.date.startsWith(mk) }
-            if (mList.isEmpty() && offset != 0) continue
-            val mInc = mList.filter { it.isIncome }.sumOf { it.amount }
-            val mExp = mList.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
-            val mNet = mInc - mExp
-            totEntries += mList.size
-            totInc6 += mInc
-            totExp6 += mExp
-            y2 += 17f
-            drawText(c, MoneyUtils.monthLongLabel(cy, cm), 34f, y2, 8.5f, false, TEXT_DARK)
-            drawText(c, mList.size.toString(), 230f, y2, 8.5f, false, TEXT_DARK, Paint.Align.RIGHT)
-            drawText(c, fmt(mInc), 345f, y2, 8.5f, false, GREEN, Paint.Align.RIGHT)
-            drawText(c, fmt(mExp), 455f, y2, 8.5f, false, RED, Paint.Align.RIGHT)
-            drawText(c, fmt(mNet), 561f, y2, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-            paintStroke.color = BORDER
-            paintStroke.strokeWidth = 0.4f
-            c.drawLine(28f, y2 + 5f, 567f, y2 + 5f, paintStroke)
-        }
-        paintFill.color = BG_STRIP
-        c.drawRect(28f, y2 + 6f, 567f, y2 + 24f, paintFill)
-        y2 += 19f
-        drawText(c, "Total", 34f, y2, 8.5f, true, TEXT_DARK)
-        drawText(c, totEntries.toString(), 230f, y2, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, fmt(totInc6), 345f, y2, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, fmt(totExp6), 455f, y2, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        drawText(c, fmt(totInc6 - totExp6), 561f, y2, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-
-        // Largest transactions
-        y2 += 34f
-        drawText(c, "Largest transactions", 28f, y2, 11.5f, true, TEXT_DARK)
-        y2 += 10f
-        paintFill.color = BG_HEADER
-        c.drawRect(28f, y2, 567f, y2 + 18f, paintFill)
-        drawText(c, "Date", 34f, y2 + 12f, 8.5f, true, TEXT_DARK)
-        drawText(c, "Description", 104f, y2 + 12f, 8.5f, true, TEXT_DARK)
-        drawText(c, "Category", 268f, y2 + 12f, 8.5f, true, TEXT_DARK)
-        drawText(c, "Account", 374f, y2 + 12f, 8.5f, true, TEXT_DARK)
-        drawText(c, "Amount", 561f, y2 + 12f, 8.5f, true, TEXT_DARK, Paint.Align.RIGHT)
-        y2 += 18f
-
-        val largest = items.sortedByDescending { it.amount }.take(12)
-        if (largest.isEmpty()) {
-            drawText(c, "No transactions this month", 34f, y2 + 16f, 8.5f, false, TEXT_MUTED)
-        } else {
-            largest.forEach { tx ->
-                if (y2 > 790f) return@forEach
-                y2 += 17f
-                drawText(c, MoneyUtils.formatDisplayDate(tx.date), 34f, y2, 8f, false, TEXT_DARK)
-                drawText(c, tx.note.ifBlank { tx.category }, 104f, y2, 8f, false, TEXT_DARK, maxWidth = 156f)
-                drawText(c, tx.category, 268f, y2, 8f, false, TEXT_DARK, maxWidth = 98f)
-                drawText(c, state.paymentModeName(tx.paymentMode).ifBlank { "-" }, 374f, y2, 8f, false, TEXT_DARK, maxWidth = 100f)
-                drawText(
-                    c,
-                    (if (tx.isIncome) "+" else "-") + fmt(tx.amount),
-                    561f,
-                    y2,
-                    8f,
-                    true,
-                    if (tx.isIncome) GREEN else RED,
-                    Paint.Align.RIGHT
-                )
-                paintStroke.color = BORDER
-                paintStroke.strokeWidth = 0.4f
-                c.drawLine(28f, y2 + 5f, 567f, y2 + 5f, paintStroke)
-            }
-        }
-
-        drawFooter(c, pageNum)
-        doc.finishPage(page)
-        return doc
+        return pageNum
     }
 }

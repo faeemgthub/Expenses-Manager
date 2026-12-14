@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.AccountEntity
+import com.example.data.BackupPreviewSummary
 import com.example.data.CategoryEntity
 import com.example.data.TransferEntity
 import com.example.domain.MoneyUtils
@@ -73,6 +74,7 @@ fun MoreSettingsSheetHost(
     onSelectThemeMode: (String) -> Unit,
     onSaveAccount: (Long?, String, Double) -> Unit,
     onRecordTransfer: (String, String, Double, String) -> Unit,
+    onEditTransfer: (TransferEntity) -> Unit = {},
     onDeleteTransfer: (TransferEntity) -> Unit,
     onSaveCategory: (String?, String, String, String) -> Unit,
     onDeleteCategory: (String) -> Unit,
@@ -86,6 +88,7 @@ fun MoreSettingsSheetHost(
     onUpdatePin: (String) -> Unit,
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
+    onVerifyBackup: ((String, String, (Result<BackupPreviewSummary>) -> Unit) -> Unit)? = null,
     onRestoreBackup: (String, String, () -> Unit) -> Unit,
     onConnectDriveSync: () -> Unit,
     onSyncDriveNow: () -> Unit,
@@ -302,6 +305,15 @@ fun MoreSettingsSheetHost(
                                         style = MoneyTextStyles.rowAmount,
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            onNavigate(null)
+                                            onEditTransfer(tr)
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit transfer", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    }
                                     IconButton(
                                         onClick = { onDeleteTransfer(tr) },
                                         modifier = Modifier.size(36.dp)
@@ -616,25 +628,88 @@ fun MoreSettingsSheetHost(
                     var payload by remember { mutableStateOf("") }
                     var pass by remember { mutableStateOf("") }
                     var err by remember { mutableStateOf("") }
-                    Text("Restore backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    var preview by remember { mutableStateOf<BackupPreviewSummary?>(null) }
+                    val fmt = remember { SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()) }
+
+                    Text("Verify & restore backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Decrypt and preview record counts first so you can confirm the archive before overwriting local data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
                     MoneyTextField(
                         value = payload,
-                        onValueChange = { payload = it; err = "" },
+                        onValueChange = { payload = it; err = ""; preview = null },
                         label = "Backup text (XPM1....)",
                         singleLine = false,
                         minLines = 4
                     )
                     MoneyTextField(
                         value = pass,
-                        onValueChange = { pass = it; err = "" },
+                        onValueChange = { pass = it; err = ""; preview = null },
                         label = "Passphrase",
                         isPassword = true
                     )
                     if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
-                    PrimaryActionButton("Restore", onClick = {
-                        if (payload.isBlank() || pass.isBlank()) err = "Paste backup text and enter passphrase."
-                        else onRestoreBackup(payload.trim(), pass) { onNavigate(null) }
-                    })
+
+                    if (onVerifyBackup != null) {
+                        OutlinedButton(
+                            onClick = {
+                                if (payload.isBlank() || pass.isBlank()) {
+                                    err = "Paste backup text and enter passphrase."
+                                } else {
+                                    onVerifyBackup(payload.trim(), pass) { res ->
+                                        res.onSuccess {
+                                            preview = it
+                                            err = ""
+                                        }.onFailure {
+                                            preview = null
+                                            err = it.message ?: "Could not verify backup."
+                                        }
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Verify & Preview Backup", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    preview?.let { p ->
+                        FintechCard(
+                            contentPadding = 14.dp,
+                            cornerRadius = 16.dp,
+                            containerColor = mc.income.copy(alpha = 0.12f),
+                            borderColor = mc.income.copy(alpha = 0.4f)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Archive Verified (Schema v${p.schemaVersion})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                if (p.exportedAtMillis > 0L) {
+                                    Text("Exported: ${fmt.format(Date(p.exportedAtMillis))}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                }
+                                Text(
+                                    text = "${p.transactionsCount} transactions · ${p.accountsCount} accounts · ${p.loansCount} loans · ${p.cardsCount} cards · ${p.insurancesCount} policies",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "Restoring will replace your current local ledger with this archive.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.warning
+                                )
+                            }
+                        }
+                    }
+
+                    PrimaryActionButton(
+                        text = if (preview != null) "Confirm & Restore Backup" else "Restore Backup",
+                        onClick = {
+                            if (payload.isBlank() || pass.isBlank()) err = "Paste backup text and enter passphrase."
+                            else onRestoreBackup(payload.trim(), pass) { onNavigate(null) }
+                        }
+                    )
                 }
 
                 is MoreSheetState.ImportExport -> {

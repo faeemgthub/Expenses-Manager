@@ -13,7 +13,14 @@ data class TransactionEntity(
     val tags: String = "",
     val date: String, // YYYY-MM-DD
     val paymentMode: String = "", // "a:<id>", "c:<id>", or legacy string like "Bank"
-    val ref: String? = null
+    val ref: String? = null,
+    val txKind: String = "", // Optional explicit TransactionKind override (empty = auto-classified)
+    val principalPart: Double = 0.0,
+    val interestPart: Double = 0.0,
+    val chargesPart: Double = 0.0,
+    val receiptUri: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
 @Entity(tableName = "categories")
@@ -29,7 +36,11 @@ data class CategoryEntity(
 data class AccountEntity(
     @PrimaryKey val id: Long,
     val name: String,
-    val balance: Double
+    val balance: Double,
+    val accountType: String = "Bank", // Bank, Cash, Wallet, Investment, Other
+    val institutionName: String = "",
+    val accountLast4: String = "",
+    val lastReconciledAt: Long = 0L
 )
 
 @Entity(tableName = "loans")
@@ -40,7 +51,11 @@ data class LoanEntity(
     val outstanding: Double,
     val emi: Double,
     val interestRate: Double = 0.0,
-    val dueDay: Int
+    val dueDay: Int,
+    val startDate: String = "",
+    val maturityDate: String = "",
+    val lender: String = "",
+    val loanInsuranceName: String = ""
 )
 
 @Entity(tableName = "credit_cards")
@@ -50,7 +65,10 @@ data class CreditCardEntity(
     val last4: String = "",
     val creditLimit: Double = 0.0,
     val outstanding: Double,
-    val dueDay: Int
+    val dueDay: Int,
+    val statementBalance: Double = 0.0,
+    val minDue: Double = 0.0,
+    val billingCycleDay: Int = 1
 )
 
 @Entity(tableName = "transfers")
@@ -113,4 +131,27 @@ data class InsuranceEntity(
     val totalPaid: Double = 0.0,
     val linkedLoanName: String = "",
     val notes: String = ""
+)
+
+@Entity(tableName = "account_reconciliations")
+data class AccountReconciliationEntity(
+    @PrimaryKey val id: Long,
+    val accountId: Long,
+    val accountName: String,
+    val expectedBalance: Double,
+    val actualBalance: Double,
+    val difference: Double,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "net_worth_snapshots")
+data class NetWorthSnapshotEntity(
+    @PrimaryKey val id: Long,
+    val date: String, // YYYY-MM-DD
+    val liquidAssets: Double,
+    val investments: Double,
+    val totalLiabilities: Double,
+    val netWorth: Double,
+    val createdAt: Long = System.currentTimeMillis()
 )
