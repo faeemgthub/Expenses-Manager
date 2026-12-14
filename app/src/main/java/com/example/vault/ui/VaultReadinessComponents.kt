@@ -773,14 +773,29 @@ fun ReadinessPdfExportSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var maskSensitive by remember { mutableStateOf(true) }
     var pdfPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPwd by remember { mutableStateOf(false) }
+    var showConfirmPwd by remember { mutableStateOf(false) }
+    var passwordTouched by remember { mutableStateOf(false) }
     var isGenerating by remember { mutableStateOf(false) }
     var pendingMode by remember { mutableStateOf<String?>(null) } // SAVE or SHARE
+    var successInfo by remember { mutableStateOf<PdfExportSuccessInfo?>(null) }
+
+    val passwordValidation = remember(pdfPassword, confirmPassword) {
+        com.example.vault.pdf.PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+    }
+
+    fun clearPasswordFields() {
+        pdfPassword = ""
+        confirmPassword = ""
+        showPwd = false
+        showConfirmPwd = false
+        passwordTouched = false
+    }
 
     fun buildConfig() = ReadinessPdfConfig(
-        maskSensitiveInfo = maskSensitive,
+        maskSensitiveInfo = false,
         pdfPassword = pdfPassword.trim(),
         reportDateYmd = MoneyUtils.todayYmd()
     )
@@ -789,6 +804,12 @@ fun ReadinessPdfExportSheet(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val check = com.example.vault.pdf.PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+        if (!check.isValid) {
+            passwordTouched = true
+            onShowToast(check.errorMessage ?: "A valid PDF password is required.")
+            return@rememberLauncherForActivityResult
+        }
         val cfg = buildConfig()
         isGenerating = true
         scope.launch {
@@ -798,18 +819,32 @@ fun ReadinessPdfExportSheet(
                         ReadinessReportPdfGenerator.writeToStream(state, cfg, out)
                     } ?: throw IllegalStateException("Could not write PDF")
                 }
-                onExportedAudit(cfg.pdfPassword.isNotBlank(), cfg.maskSensitiveInfo)
-                onShowToast("Family Readiness Report PDF saved")
-                onDismiss()
+                onExportedAudit(true, false)
+                successInfo = PdfExportSuccessInfo(
+                    reportName = "Family Financial Readiness Report",
+                    fileName = "Family-Readiness-Report-${cfg.reportDateYmd}.pdf",
+                    fileLocation = uri.lastPathSegment?.ifBlank { "Selected Device Folder" } ?: "Selected Device Folder",
+                    encryptionSpec = com.example.vault.pdf.PdfPasswordEncryptor.ENCRYPTION_SPEC_LABEL,
+                    shareUri = uri
+                )
             } catch (e: Exception) {
                 onShowToast("Could not save Readiness PDF: ${e.message}")
             } finally {
+                clearPasswordFields()
                 isGenerating = false
             }
         }
     }
 
-    ModalBottomSheet(onDismissRequest = { if (!isGenerating) onDismiss() }, containerColor = mc.cardBackground) {
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!isGenerating) {
+                clearPasswordFields()
+                onDismiss()
+            }
+        },
+        containerColor = mc.cardBackground
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -820,7 +855,7 @@ fun ReadinessPdfExportSheet(
         ) {
             Text("Generate Family Readiness Report", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Exports your ${state.readiness.overallScore}/100 readiness assessment, 9 category scores, critical gaps, recommendations, member scores, score history, and preparedness checklist.",
+                "Exports your ${state.readiness.overallScore}/100 readiness assessment, 9 category scores, critical gaps, recommendations, member scores, score history, and preparedness checklist with mandatory AES-256 password protection.",
                 style = MaterialTheme.typography.bodySmall,
                 color = mc.mutedText
             )
@@ -830,32 +865,23 @@ fun ReadinessPdfExportSheet(
                 body = ReadinessScoringEngine.DISCLAIMER_TEXT
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Mask sensitive identifiers", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Keeps account & policy numbers hidden in report", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                }
-                Switch(checked = maskSensitive, onCheckedChange = { maskSensitive = it })
-            }
-
-            OutlinedTextField(
-                value = pdfPassword,
-                onValueChange = { pdfPassword = it },
-                label = { Text("Optional PDF Password (128-bit Encryption)") },
-                placeholder = { Text("Leave blank for standard PDF") },
-                singleLine = true,
-                visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPwd = !showPwd }) {
-                        Icon(if (showPwd) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = "Toggle password visibility")
-                    }
+            MandatoryPdfPasswordCard(
+                password = pdfPassword,
+                confirmPassword = confirmPassword,
+                showPassword = showPwd,
+                showConfirmPassword = showConfirmPwd,
+                validation = passwordValidation,
+                showErrors = passwordTouched || confirmPassword.isNotEmpty() || pdfPassword.isNotEmpty(),
+                onPasswordChange = {
+                    pdfPassword = it
+                    passwordTouched = true
                 },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                onConfirmPasswordChange = {
+                    confirmPassword = it
+                    passwordTouched = true
+                },
+                onToggleShowPassword = { showPwd = !showPwd },
+                onToggleShowConfirmPassword = { showConfirmPwd = !showConfirmPwd }
             )
 
             if (isGenerating) {
@@ -866,7 +892,7 @@ fun ReadinessPdfExportSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text("Generating Readiness PDF…")
+                    Text("Generating AES-256 Encrypted Readiness PDF…")
                 }
             } else {
                 Row(
@@ -874,14 +900,24 @@ fun ReadinessPdfExportSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { pendingMode = "SAVE" },
+                        onClick = {
+                            passwordTouched = true
+                            if (passwordValidation.isValid) pendingMode = "SAVE"
+                            else onShowToast(passwordValidation.errorMessage ?: "Set and confirm a valid PDF password.")
+                        },
+                        enabled = passwordValidation.isValid,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Text("Save PDF", fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = { pendingMode = "SHARE" },
+                        onClick = {
+                            passwordTouched = true
+                            if (passwordValidation.isValid) pendingMode = "SHARE"
+                            else onShowToast(passwordValidation.errorMessage ?: "Set and confirm a valid PDF password.")
+                        },
+                        enabled = passwordValidation.isValid,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
@@ -896,16 +932,22 @@ fun ReadinessPdfExportSheet(
     if (mode != null) {
         AlertDialog(
             onDismissRequest = { pendingMode = null },
-            title = { Text("Confirm Readiness Report Export") },
+            title = { Text("Confirm Encrypted Readiness Export") },
             text = {
                 Text(
-                    "Exported PDF files leave the encrypted vault storage. Readiness reports are never shared automatically — confirm to ${if (mode == "SAVE") "save" else "share"} now."
+                    "This PDF will be encrypted with mandatory ${com.example.vault.pdf.PdfPasswordEncryptor.ENCRYPTION_SPEC_LABEL}. Exported files leave the app's vault storage — share the password separately from the PDF. Confirm to ${if (mode == "SAVE") "save" else "share"} now."
                 )
             },
             confirmButton = {
                 Button(onClick = {
                     val chosen = mode
                     pendingMode = null
+                    val check = com.example.vault.pdf.PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+                    if (!check.isValid) {
+                        passwordTouched = true
+                        onShowToast(check.errorMessage ?: "Set and confirm a valid PDF password.")
+                        return@Button
+                    }
                     val cfg = buildConfig()
                     if (chosen == "SAVE") {
                         saveLauncher.launch("Family-Readiness-Report-${cfg.reportDateYmd}.pdf")
@@ -913,30 +955,59 @@ fun ReadinessPdfExportSheet(
                         isGenerating = true
                         scope.launch {
                             try {
-                                val file = withContext(Dispatchers.IO) {
-                                    ReadinessReportPdfGenerator.generateToTempFile(context, state, cfg)
+                                val result = withContext(Dispatchers.IO) {
+                                    ReadinessReportPdfGenerator.generateEncryptedFileWithMetadata(context, state, cfg)
                                 }
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                onExportedAudit(cfg.pdfPassword.isNotBlank(), cfg.maskSensitiveInfo)
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", result.file)
+                                onExportedAudit(true, false)
+                                successInfo = PdfExportSuccessInfo(
+                                    reportName = result.reportTitle,
+                                    fileName = result.fileName,
+                                    fileLocation = result.displayLocation,
+                                    encryptionSpec = result.encryptionSpec,
+                                    shareUri = uri
+                                )
                                 val share = Intent(Intent.ACTION_SEND).apply {
                                     type = "application/pdf"
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     putExtra(Intent.EXTRA_SUBJECT, "Family Financial Readiness Report")
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Share Family Readiness Report"))
-                                onDismiss()
+                                context.startActivity(Intent.createChooser(share, "Share Encrypted Family Readiness Report"))
                             } catch (e: Exception) {
                                 onShowToast("Share failed: ${e.message}")
                             } finally {
+                                clearPasswordFields()
                                 isGenerating = false
                             }
                         }
                     }
-                }) { Text("Confirm") }
+                }) { Text(if (mode == "SAVE") "Encrypt & Save" else "Encrypt & Share") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingMode = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val generated = successInfo
+    if (generated != null) {
+        EncryptedPdfSuccessDialog(
+            info = generated,
+            onShareAgain = generated.shareUri?.let { uri ->
+                {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, generated.reportName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share Encrypted PDF"))
+                }
+            },
+            onDismiss = {
+                successInfo = null
+                onDismiss()
             }
         )
     }

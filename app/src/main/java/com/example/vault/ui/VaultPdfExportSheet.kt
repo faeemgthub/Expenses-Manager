@@ -1,6 +1,7 @@
 package com.example.vault.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +29,10 @@ import com.example.ui.components.DatePickerField
 import com.example.ui.components.FintechCard
 import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.pdf.FamilyVaultPdfGenerator
+import com.example.vault.pdf.PdfPasswordEncryptor
+import com.example.vault.pdf.PdfPasswordStrength
+import com.example.vault.pdf.PdfPasswordValidation
+import com.example.vault.pdf.VaultDossierDataBuilder
 import com.example.vault.pdf.VaultPdfCategory
 import com.example.vault.pdf.VaultPdfConfig
 import com.example.vault.pdf.VaultReportType
@@ -35,6 +41,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class PdfExportAction { SAVE_DEVICE, SHARE }
+
+internal data class PdfExportSuccessInfo(
+    val reportName: String,
+    val fileName: String,
+    val fileLocation: String,
+    val encryptionSpec: String,
+    val shareUri: Uri?
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,33 +62,52 @@ fun VaultPdfExportSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var reportType by remember { mutableStateOf(VaultReportType.COMPLETE_FAMILY) }
+    var reportType by remember { mutableStateOf(VaultReportType.COMPLETE_DOSSIER) }
+    var reportTitle by remember { mutableStateOf(VaultReportType.COMPLETE_DOSSIER.title) }
+    var familyName by remember { mutableStateOf(VaultDossierDataBuilder.deriveDefaultFamilyName(state.members)) }
     var selectedMemberIds by remember {
         mutableStateOf(
             if (state.selectedMemberId != null) setOf(state.selectedMemberId) else emptySet()
         )
     }
     var includedCategories by remember { mutableStateOf(VaultPdfCategory.entries.toSet()) }
-    var maskAccountNumbers by remember { mutableStateOf(true) }
-    var includePersonalIdentifiers by remember { mutableStateOf(false) }
-    var includeDocumentReferences by remember { mutableStateOf(true) }
-    var includeLastVerifiedDates by remember { mutableStateOf(true) }
-    var includeConfidentialityNotice by remember { mutableStateOf(true) }
+    var includeTableOfContents by remember { mutableStateOf(true) }
+    var includeCharts by remember { mutableStateOf(true) }
+    var includeVerificationHistory by remember { mutableStateOf(true) }
     var reportDateYmd by remember { mutableStateOf(MoneyUtils.todayYmd()) }
+
+    // Mandatory password setup fields (never logged, always cleared after generation)
     var pdfPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var passwordTouched by remember { mutableStateOf(false) }
+
     var isGenerating by remember { mutableStateOf(false) }
     var pendingConfirmAction by remember { mutableStateOf<PdfExportAction?>(null) }
+    var successInfo by remember { mutableStateOf<PdfExportSuccessInfo?>(null) }
+
+    val passwordValidation = remember(pdfPassword, confirmPassword) {
+        PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+    }
+
+    fun clearPasswordFields() {
+        pdfPassword = ""
+        confirmPassword = ""
+        showPassword = false
+        showConfirmPassword = false
+        passwordTouched = false
+    }
 
     fun currentConfig(): VaultPdfConfig = VaultPdfConfig(
         reportType = reportType,
+        reportTitle = reportTitle.trim(),
+        familyName = familyName.trim(),
         selectedMemberIds = selectedMemberIds,
         includedCategories = includedCategories,
-        maskAccountNumbers = maskAccountNumbers,
-        includePersonalIdentifiers = includePersonalIdentifiers,
-        includeDocumentReferences = includeDocumentReferences,
-        includeLastVerifiedDates = includeLastVerifiedDates,
-        includeConfidentialityNotice = includeConfidentialityNotice,
+        includeTableOfContents = includeTableOfContents,
+        includeCharts = includeCharts,
+        includeVerificationHistory = includeVerificationHistory,
         reportDateYmd = reportDateYmd.ifBlank { MoneyUtils.todayYmd() },
         pdfPassword = pdfPassword.trim()
     )
@@ -84,6 +117,12 @@ fun VaultPdfExportSheet(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val cfg = currentConfig()
+        val check = PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+        if (!check.isValid) {
+            passwordTouched = true
+            onShowToast(check.errorMessage ?: "A valid password is required.")
+            return@rememberLauncherForActivityResult
+        }
         isGenerating = true
         scope.launch {
             try {
@@ -92,59 +131,67 @@ fun VaultPdfExportSheet(
                         FamilyVaultPdfGenerator.writeToStream(context, state, cfg, out)
                     } ?: throw IllegalStateException("Could not open destination file")
                 }
-                onExportedAudit(
-                    cfg.reportType.title,
-                    cfg.pdfPassword.isNotBlank(),
-                    cfg.maskAccountNumbers
+                onExportedAudit(cfg.resolvedTitle, true, false)
+                val suggestedName = FamilyVaultPdfGenerator.suggestedFileName(cfg)
+                successInfo = PdfExportSuccessInfo(
+                    reportName = cfg.resolvedTitle,
+                    fileName = suggestedName,
+                    fileLocation = uri.lastPathSegment?.ifBlank { "Selected Device Folder" } ?: "Selected Device Folder",
+                    encryptionSpec = PdfPasswordEncryptor.ENCRYPTION_SPEC_LABEL,
+                    shareUri = uri
                 )
-                onShowToast(
-                    if (cfg.pdfPassword.isNotBlank()) "Password-protected PDF saved"
-                    else "Family Financial PDF saved"
-                )
-                onDismiss()
             } catch (e: Exception) {
                 onShowToast("PDF save failed: ${e.message}")
             } finally {
+                clearPasswordFields()
                 isGenerating = false
             }
         }
     }
 
     fun executeConfirmedAction(action: PdfExportAction) {
+        val check = PdfPasswordEncryptor.validatePassword(pdfPassword, confirmPassword)
+        if (!check.isValid) {
+            passwordTouched = true
+            onShowToast(check.errorMessage ?: "A valid password is required.")
+            return
+        }
         val cfg = currentConfig()
-        val slug = cfg.reportType.name.lowercase().replace('_', '-')
         when (action) {
             PdfExportAction.SAVE_DEVICE -> {
-                savePdfLauncher.launch("Family-Legacy-Vault-$slug-${cfg.reportDateYmd}.pdf")
+                savePdfLauncher.launch(FamilyVaultPdfGenerator.suggestedFileName(cfg))
             }
             PdfExportAction.SHARE -> {
                 isGenerating = true
                 scope.launch {
                     try {
-                        val file = withContext(Dispatchers.IO) {
-                            FamilyVaultPdfGenerator.generateToTempFile(context, state, cfg)
+                        val result = withContext(Dispatchers.IO) {
+                            FamilyVaultPdfGenerator.generateEncryptedFileWithMetadata(context, state, cfg)
                         }
                         val uri = FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
-                            file
+                            result.file
                         )
-                        onExportedAudit(
-                            cfg.reportType.title,
-                            cfg.pdfPassword.isNotBlank(),
-                            cfg.maskAccountNumbers
+                        onExportedAudit(cfg.resolvedTitle, true, false)
+                        successInfo = PdfExportSuccessInfo(
+                            reportName = result.reportTitle,
+                            fileName = result.fileName,
+                            fileLocation = result.displayLocation,
+                            encryptionSpec = result.encryptionSpec,
+                            shareUri = uri
                         )
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "application/pdf"
                             putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "Family Legacy Vault — ${cfg.reportType.title}")
+                            putExtra(Intent.EXTRA_SUBJECT, "Family Legacy Vault — ${result.reportTitle}")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share ${cfg.reportType.title}"))
-                        onDismiss()
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Encrypted ${result.reportTitle}"))
                     } catch (e: Exception) {
-                        onShowToast("PDF share failed: ${e.message}")
+                        onShowToast("PDF export failed: ${e.message}")
                     } finally {
+                        clearPasswordFields()
                         isGenerating = false
                     }
                 }
@@ -153,7 +200,12 @@ fun VaultPdfExportSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!isGenerating) onDismiss() },
+        onDismissRequest = {
+            if (!isGenerating) {
+                clearPasswordFields()
+                onDismiss()
+            }
+        },
         containerColor = mc.cardBackground
     ) {
         Column(
@@ -164,6 +216,7 @@ fun VaultPdfExportSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Sheet Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -181,19 +234,26 @@ fun VaultPdfExportSheet(
                 }
                 Column {
                     Text(
-                        text = "Family Legacy PDF Report",
+                        text = "Family Legacy Dossier PDF",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Institutional A4 dossier with cover page & table of contents",
+                        text = "Executive wealth-management dossier · Mandatory AES-256 protection",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
                 }
             }
 
-            // Report Type Selector
+            // Full Unmasked Information Notice
+            VaultLegalNoticeCard(
+                title = "Full Unmasked Family Dossier",
+                body = "This PDF displays complete, unmasked personal and financial identifiers (bank account numbers, IFSC, Aadhaar, PAN, Passport, policy numbers, UAN, PRAN, loan & nominee details) so authorised family members can act immediately without missing information. Mandatory AES-256 password encryption is enforced on every file.",
+                icon = Icons.Rounded.VerifiedUser
+            )
+
+            // 1. Report Type Selector (4 types)
             Text(
                 "1. Report Type",
                 style = MaterialTheme.typography.labelLarge,
@@ -212,7 +272,13 @@ fun VaultPdfExportSheet(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { reportType = type }
+                            .clickable {
+                                val prevDefault = reportType.title
+                                reportType = type
+                                if (reportTitle.isBlank() || reportTitle == prevDefault) {
+                                    reportTitle = type.title
+                                }
+                            }
                             .testTag("pdf_type_${type.name.lowercase()}")
                     ) {
                         Row(
@@ -220,7 +286,16 @@ fun VaultPdfExportSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            RadioButton(selected = selected, onClick = { reportType = type })
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    val prevDefault = reportType.title
+                                    reportType = type
+                                    if (reportTitle.isBlank() || reportTitle == prevDefault) {
+                                        reportTitle = type.title
+                                    }
+                                }
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(type.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(type.subtitle, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
@@ -230,10 +305,42 @@ fun VaultPdfExportSheet(
                 }
             }
 
-            // Family Member Filter
+            // 2. Dossier Details
+            Text(
+                "2. Dossier Cover & Date",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            OutlinedTextField(
+                value = reportTitle,
+                onValueChange = { reportTitle = it },
+                label = { Text("Report Title") },
+                placeholder = { Text(reportType.title) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("pdf_report_title_input")
+            )
+            OutlinedTextField(
+                value = familyName,
+                onValueChange = { familyName = it },
+                label = { Text("Family Name (Cover Page)") },
+                placeholder = { Text("e.g., Sharma Family") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("pdf_family_name_input")
+            )
+            DatePickerField(
+                label = "Report Date (DD-MM-YYYY)",
+                dateYmd = reportDateYmd,
+                onDateSelected = { reportDateYmd = it },
+                placeholder = "Select report date (DD-MM-YYYY)"
+            )
+
+            // 3. Family Member Filter
             if (state.members.isNotEmpty()) {
                 Text(
-                    "2. Family Members Included",
+                    "3. Family Members Included",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -260,9 +367,7 @@ fun VaultPdfExportSheet(
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = {
-                                        selectedMemberIds = if (reportType == VaultReportType.INDIVIDUAL_MEMBER) {
-                                            setOf(member.id)
-                                        } else if (isSelected) {
+                                        selectedMemberIds = if (isSelected) {
                                             selectedMemberIds - member.id
                                         } else {
                                             selectedMemberIds + member.id
@@ -278,10 +383,10 @@ fun VaultPdfExportSheet(
                 }
             }
 
-            // Category Inclusion (for Complete Family / Individual)
-            if (reportType == VaultReportType.COMPLETE_FAMILY || reportType == VaultReportType.INDIVIDUAL_MEMBER) {
+            // 4. Custom Section Picker (for Custom Report)
+            if (reportType == VaultReportType.CUSTOM_REPORT) {
                 Text(
-                    "3. Sections Included",
+                    "4. Custom Sections Included",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -313,9 +418,9 @@ fun VaultPdfExportSheet(
                 }
             }
 
-            // Privacy & Formatting Toggles
+            // 5. Dossier Options
             Text(
-                "4. Privacy & Report Formatting",
+                "Report Options",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -323,78 +428,49 @@ fun VaultPdfExportSheet(
             FintechCard(contentPadding = 12.dp, cornerRadius = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     PdfToggleRow(
-                        title = "Mask Account & Policy Numbers",
-                        subtitle = "Shows last 4 digits (e.g., XXXX 4821) — recommended",
-                        checked = maskAccountNumbers,
-                        onCheckedChange = { maskAccountNumbers = it }
+                        title = "Include Table of Contents",
+                        subtitle = "Two-pass exact section & page directory",
+                        checked = includeTableOfContents,
+                        onCheckedChange = { includeTableOfContents = it }
                     )
                     HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
                     PdfToggleRow(
-                        title = "Include Personal ID References",
-                        subtitle = "Includes masked/stored PAN, Passport, Aadhaar references",
-                        checked = includePersonalIdentifiers,
-                        onCheckedChange = { includePersonalIdentifiers = it }
+                        title = "Include Visual Financial Charts",
+                        subtitle = "Assets vs Liabilities, Allocation, Insurance, Loan & Readiness visuals",
+                        checked = includeCharts,
+                        onCheckedChange = { includeCharts = it }
                     )
                     HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
                     PdfToggleRow(
-                        title = "Include Document Directory",
-                        subtitle = "Lists physical file locations & encrypted vault references",
-                        checked = includeDocumentReferences,
-                        onCheckedChange = { includeDocumentReferences = it }
-                    )
-                    HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
-                    PdfToggleRow(
-                        title = "Show Last Verified Dates",
-                        subtitle = "Distinguishes Verified vs. Manual Estimate per record",
-                        checked = includeLastVerifiedDates,
-                        onCheckedChange = { includeLastVerifiedDates = it }
-                    )
-                    HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
-                    PdfToggleRow(
-                        title = "Confidentiality & Legal Notices",
-                        subtitle = "Adds family confidentiality header & nomination/Will disclaimer",
-                        checked = includeConfidentialityNotice,
-                        onCheckedChange = { includeConfidentialityNotice = it }
+                        title = "Include Verification History",
+                        subtitle = "Last updated, last verified date, method & verification source per record",
+                        checked = includeVerificationHistory,
+                        onCheckedChange = { includeVerificationHistory = it }
                     )
                 }
             }
 
-            DatePickerField(
-                label = "Report Date",
-                dateYmd = reportDateYmd,
-                onDateSelected = { reportDateYmd = it },
-                placeholder = "Select report date (DD-MM-YYYY)"
-            )
-
-            // Optional PDF Password Protection
-            OutlinedTextField(
-                value = pdfPassword,
-                onValueChange = { pdfPassword = it },
-                label = { Text("Optional PDF Password (Recommended for Sharing)") },
-                placeholder = { Text("Leave blank for standard PDF") },
-                singleLine = true,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showPassword) "Hide password" else "Show password"
-                        )
-                    }
+            // 6. Mandatory AES-256 PDF Password Setup (NO BYPASS)
+            MandatoryPdfPasswordCard(
+                password = pdfPassword,
+                confirmPassword = confirmPassword,
+                showPassword = showPassword,
+                showConfirmPassword = showConfirmPassword,
+                validation = passwordValidation,
+                showErrors = passwordTouched || confirmPassword.isNotEmpty() || pdfPassword.isNotEmpty(),
+                onPasswordChange = {
+                    pdfPassword = it
+                    passwordTouched = true
                 },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pdf_password_input")
+                onConfirmPasswordChange = {
+                    confirmPassword = it
+                    passwordTouched = true
+                },
+                onToggleShowPassword = { showPassword = !showPassword },
+                onToggleShowConfirmPassword = { showConfirmPassword = !showConfirmPassword }
             )
-            if (pdfPassword.isNotBlank()) {
-                VaultLegalNoticeCard(
-                    title = "128-bit PDF Password Protection Active",
-                    body = "Anyone opening this PDF will be prompted for this password. Always share the password through a separate channel (e.g., phone call or sealed envelope), never in the same message as the PDF.",
-                    icon = Icons.Rounded.EnhancedEncryption
-                )
-            }
 
+            // Action Buttons (gated on valid password — no unencrypted bypass)
             if (isGenerating) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -403,7 +479,7 @@ fun VaultPdfExportSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("Generating institutional PDF dossier…", style = MaterialTheme.typography.bodyMedium)
+                    Text("Generating AES-256 encrypted PDF dossier…", style = MaterialTheme.typography.bodyMedium)
                 }
             } else {
                 Row(
@@ -411,7 +487,15 @@ fun VaultPdfExportSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { pendingConfirmAction = PdfExportAction.SAVE_DEVICE },
+                        onClick = {
+                            passwordTouched = true
+                            if (passwordValidation.isValid) {
+                                pendingConfirmAction = PdfExportAction.SAVE_DEVICE
+                            } else {
+                                onShowToast(passwordValidation.errorMessage ?: "Set and confirm a valid PDF password.")
+                            }
+                        },
+                        enabled = passwordValidation.isValid,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -423,7 +507,15 @@ fun VaultPdfExportSheet(
                         Text("Save PDF", fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = { pendingConfirmAction = PdfExportAction.SHARE },
+                        onClick = {
+                            passwordTouched = true
+                            if (passwordValidation.isValid) {
+                                pendingConfirmAction = PdfExportAction.SHARE
+                            } else {
+                                onShowToast(passwordValidation.errorMessage ?: "Set and confirm a valid PDF password.")
+                            }
+                        },
+                        enabled = passwordValidation.isValid,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -439,36 +531,35 @@ fun VaultPdfExportSheet(
         }
     }
 
-    // Mandatory Explicit Export Confirmation Dialog
+    // Explicit Export Confirmation Dialog (never displays password)
     val confirmAction = pendingConfirmAction
     if (confirmAction != null) {
-        val hasPwd = pdfPassword.trim().isNotBlank()
         AlertDialog(
             onDismissRequest = { pendingConfirmAction = null },
             icon = {
                 Icon(
-                    if (hasPwd) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
+                    Icons.Rounded.EnhancedEncryption,
                     contentDescription = null,
-                    tint = if (hasPwd) mc.income else mc.warning
+                    tint = mc.income
                 )
             },
-            title = { Text("Confirm Confidential Export") },
+            title = { Text("Confirm Encrypted PDF Export") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "You are about to ${if (confirmAction == PdfExportAction.SAVE_DEVICE) "save" else "share"} '${reportType.title}' containing private family financial records."
+                        "You are about to ${if (confirmAction == PdfExportAction.SAVE_DEVICE) "save" else "share"} '${reportTitle.trim().ifBlank { reportType.title }}' containing full unmasked family financial records."
                     )
                     Text(
                         buildString {
-                            append("• Account numbers: ${if (maskAccountNumbers) "Masked (last 4 digits)" else "FULL NUMBERS REVEALED"}\n")
-                            append("• Personal IDs: ${if (includePersonalIdentifiers) "Included" else "Hidden"}\n")
-                            append("• PDF Password: ${if (hasPwd) "Enabled (128-bit encrypted)" else "None (unencrypted PDF)"}")
+                            append("• PDF Encryption: Mandatory ${PdfPasswordEncryptor.ENCRYPTION_SPEC_LABEL}\n")
+                            append("• Personal & Account Identifiers: Full unmasked details\n")
+                            append("• Password Protection: Active (required to open PDF)")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
                     Text(
-                        "All exported files leave the app's encrypted vault storage. Only share with authorised family members.",
+                        "Always share the PDF password through a separate channel (e.g., voice call or in person) — never in the same message as the PDF.",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium
                     )
@@ -482,7 +573,7 @@ fun VaultPdfExportSheet(
                     },
                     modifier = Modifier.testTag("pdf_confirm_export_button")
                 ) {
-                    Text(if (confirmAction == PdfExportAction.SAVE_DEVICE) "Confirm & Save" else "Confirm & Share")
+                    Text(if (confirmAction == PdfExportAction.SAVE_DEVICE) "Encrypt & Save" else "Encrypt & Share")
                 }
             },
             dismissButton = {
@@ -492,6 +583,325 @@ fun VaultPdfExportSheet(
             }
         )
     }
+
+    // Post-Generation Success Confirmation Dialog (never displays password)
+    val generated = successInfo
+    if (generated != null) {
+        EncryptedPdfSuccessDialog(
+            info = generated,
+            onShareAgain = generated.shareUri?.let { uri ->
+                {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "Family Legacy Vault — ${generated.reportName}")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share Encrypted PDF"))
+                }
+            },
+            onDismiss = {
+                successInfo = null
+                onDismiss()
+            }
+        )
+    }
+}
+
+/**
+ * Shared mandatory AES-256 PDF Password Setup UI used across ALL Family Legacy Vault PDF exports
+ * (Complete Dossier, Emergency Quick Reference, Financial Summary, Custom Report, and Readiness Report).
+ */
+@Composable
+internal fun MandatoryPdfPasswordCard(
+    password: String,
+    confirmPassword: String,
+    showPassword: Boolean,
+    showConfirmPassword: Boolean,
+    validation: PdfPasswordValidation,
+    showErrors: Boolean,
+    onPasswordChange: (String) -> Unit,
+    onConfirmPasswordChange: (String) -> Unit,
+    onToggleShowPassword: () -> Unit,
+    onToggleShowConfirmPassword: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Mandatory Security Message Banner
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "SECURE FAMILY VAULT PDF",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "This report contains confidential family, personal and financial information. It is protected with a password. You will need this password to open the PDF.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        // Password Input
+        OutlinedTextField(
+            value = password,
+            onValueChange = onPasswordChange,
+            label = { Text("Enter PDF Password (Required) *") },
+            placeholder = { Text("Minimum ${PdfPasswordEncryptor.MIN_PASSWORD_LENGTH} characters") },
+            singleLine = true,
+            isError = showErrors && password.trim().length < PdfPasswordEncryptor.MIN_PASSWORD_LENGTH,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = onToggleShowPassword) {
+                    Icon(
+                        if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showPassword) "Hide password" else "Show password"
+                    )
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pdf_password_input")
+        )
+
+        // Password Strength Guidance Bar
+        val strength = validation.strength
+        val strengthFraction = when (strength) {
+            PdfPasswordStrength.EMPTY -> 0f
+            PdfPasswordStrength.WEAK -> 0.25f
+            PdfPasswordStrength.FAIR -> 0.50f
+            PdfPasswordStrength.GOOD -> 0.75f
+            PdfPasswordStrength.STRONG -> 1.0f
+        }
+        val strengthColor = when (strength) {
+            PdfPasswordStrength.EMPTY -> mc.mutedText
+            PdfPasswordStrength.WEAK -> mc.danger
+            PdfPasswordStrength.FAIR -> mc.warning
+            PdfPasswordStrength.GOOD -> Color(0xFF0F766E)
+            PdfPasswordStrength.STRONG -> mc.income
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Password Strength: ${strength.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = strengthColor
+                )
+                Text(
+                    PdfPasswordEncryptor.ENCRYPTION_SPEC_LABEL,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mc.mutedText
+                )
+            }
+            LinearProgressIndicator(
+                progress = { strengthFraction },
+                color = strengthColor,
+                trackColor = mc.dividerLine.copy(alpha = 0.4f),
+                modifier = Modifier.fillMaxWidth().height(6.dp)
+            )
+            Text(
+                strength.guidance,
+                style = MaterialTheme.typography.labelSmall,
+                color = mc.mutedText
+            )
+        }
+
+        // Confirm Password Input
+        OutlinedTextField(
+            value = confirmPassword,
+            onValueChange = onConfirmPasswordChange,
+            label = { Text("Confirm PDF Password *") },
+            placeholder = { Text("Re-enter password to confirm") },
+            singleLine = true,
+            isError = showErrors && (confirmPassword.isEmpty() || password != confirmPassword),
+            visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = onToggleShowConfirmPassword) {
+                    Icon(
+                        if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
+                    )
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pdf_confirm_password_input")
+        )
+
+        // Validation Status Message
+        if (showErrors && validation.errorMessage != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = mc.danger,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = validation.errorMessage,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = mc.danger,
+                    modifier = Modifier.testTag("pdf_password_error_text")
+                )
+            }
+        } else if (validation.isValid) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = mc.income,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Passwords match · AES-256 PDF encryption ready",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = mc.income,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // Password Recovery Notice
+        VaultLegalNoticeCard(
+            title = "Password Recovery Notice",
+            body = "If you forget the PDF password, it cannot be recovered from the encrypted PDF file. You can always open Family Legacy Vault in this app and generate a new encrypted PDF with a fresh password.",
+            icon = Icons.Rounded.Info
+        )
+    }
+}
+
+/**
+ * Post-Generation Success Confirmation Dialog.
+ * Shows report name, file location, AES-256 encryption confirmation, and Share option.
+ * Security invariant: NEVER displays the PDF password.
+ */
+@Composable
+internal fun EncryptedPdfSuccessDialog(
+    info: PdfExportSuccessInfo,
+    onShareAgain: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                Icons.Rounded.VerifiedUser,
+                contentDescription = null,
+                tint = mc.income,
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Text(
+                "PDF Successfully Generated",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = mc.income.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = mc.income,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "Password protection enabled (AES-256)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = mc.income
+                        )
+                    }
+                }
+                Text(
+                    "Report Name: ${info.reportName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "File Name: ${info.fileName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+                Text(
+                    "File Location: ${info.fileLocation}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+                Text(
+                    "Encryption: ${info.encryptionSpec}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mc.mutedText
+                )
+                Text(
+                    "Remember: You will need your password to open this PDF. For security, the password is not displayed here. Share the password separately from the PDF file.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mc.mutedText
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onShareAgain != null) {
+                    OutlinedButton(onClick = onShareAgain) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share")
+                    }
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("pdf_success_done_button")
+                ) {
+                    Text("Done")
+                }
+            }
+        }
+    )
 }
 
 @Composable

@@ -219,21 +219,31 @@ class FamilyVaultUnitTest {
         val plainPdf = buildMinimalClassicPdf()
         val encrypted = PdfPasswordEncryptor.encryptPdf(
             plainPdfBytes = plainPdf,
-            userPassword = "FamilyVault2026",
-            ownerPassword = "FamilyVault2026"
+            userPassword = "FamilyVault2026!",
+            ownerPassword = "FamilyVault2026!"
         )
         val encText = String(encrypted, StandardCharsets.ISO_8859_1)
 
-        assertTrue(encText.startsWith("%PDF-1.4"))
+        assertTrue(encText.startsWith("%PDF-1.7"))
         assertTrue(encText.contains("/Filter /Standard"))
-        assertTrue(encText.contains("/V 2"))
-        assertTrue(encText.contains("/R 3"))
-        assertTrue(encText.contains("/Length 128"))
+        assertTrue(encText.contains("/V 5"))
+        assertTrue(encText.contains("/R 6"))
+        assertTrue(encText.contains("/Length 256"))
+        assertTrue(encText.contains("/CFM /AESV3"))
         assertTrue(encText.contains("/Encrypt "))
         assertTrue(encText.contains("/ID ["))
         assertTrue(encText.trimEnd().endsWith("%%EOF"))
         // Plaintext stream content must no longer appear in the clear
         assertFalse(encText.contains("Family Legacy Secret"))
+
+        // Correct password unwraps the 32-byte AES-256 FEK; wrong password is rejected
+        val fek = PdfPasswordEncryptor.verifyPasswordAndUnwrapFek(encrypted, "FamilyVault2026!")
+        assertNotNull("Correct password must unwrap AES-256 FEK", fek)
+        assertEquals(32, fek!!.size)
+        assertNull(
+            "Wrong password must be rejected",
+            PdfPasswordEncryptor.verifyPasswordAndUnwrapFek(encrypted, "WrongPassword99")
+        )
 
         // Verify startxref actually points to "xref"
         val startXrefIdx = encText.lastIndexOf("startxref")
