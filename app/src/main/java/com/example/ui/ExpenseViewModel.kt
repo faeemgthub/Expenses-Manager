@@ -260,8 +260,10 @@ data class ExpenseUiState(
 
     fun transactionsForMonth(year: Int = viewYear, month: Int = viewMonth): List<TransactionEntity> {
         val pre = MoneyUtils.yearMonthKey(year, month)
-        return transactions.filter { it.date.startsWith(pre) }
-            .sortedWith(compareByDescending<TransactionEntity> { it.date }.thenByDescending { it.id })
+        return transactions
+            .distinctBy { it.id }
+            .filter { it.date.trim().startsWith(pre) }
+            .sortedWith(compareByDescending<TransactionEntity> { it.date.trim().take(10) }.thenByDescending { it.id })
     }
 
     fun transactionsForPrevMonth(year: Int = viewYear, month: Int = viewMonth): List<TransactionEntity> {
@@ -359,17 +361,17 @@ data class ExpenseUiState(
             val skippedForMonth = !postedForMonth && ("${r.id}:$viewYm" in prefs.skippedRecurringKeys)
             val clampedDue = min(r.dayOfMonth.coerceAtLeast(1), maxDayInView)
             val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
-            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
+            val dueDateStr = MoneyUtils.formatDueShortDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !postedForMonth && !skippedForMonth
 
             val (dueLabel, dueSoon) = when {
                 postedForMonth -> "Paid · $dueDateStr" to false
                 skippedForMonth -> "Skipped · $dueDateStr" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · $dueDateStr" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(r.dayOfMonth)
-                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
+                    "${info.label} · $dueDateStr" to (info.daysUntil <= 3)
                 }
                 else -> "Due $dueDateStr" to false
             }
@@ -405,16 +407,16 @@ data class ExpenseUiState(
             val dueDay = loan.dueDay.coerceIn(1, 31)
             val clampedDue = min(dueDay, maxDayInView)
             val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
-            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
+            val dueDateStr = MoneyUtils.formatDueShortDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !emiPaidThisMonth && loan.outstanding > 0.0
 
             val (dueLabel, dueSoon) = when {
                 emiPaidThisMonth -> "Paid · $dueDateStr" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · $dueDateStr" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(dueDay)
-                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
+                    "${info.label} · $dueDateStr" to (info.daysUntil <= 3)
                 }
                 else -> "Due $dueDateStr" to false
             }
@@ -449,16 +451,16 @@ data class ExpenseUiState(
             val dueDay = card.dueDay.coerceIn(1, 31)
             val clampedDue = min(dueDay, maxDayInView)
             val dueYmd = MoneyUtils.formatYmd(year, month, clampedDue)
-            val dueDateStr = MoneyUtils.formatDisplayDate(dueYmd)
+            val dueDateStr = MoneyUtils.formatDueShortDate(dueYmd)
             val isDueOrOverdueNow = viewYm == curYm && clampedDue <= todayDay
             val pendingConfirmation = isDueOrOverdueNow && !isFullyPaid && remainingDue > 0.01
 
             val (dueLabel, dueSoon) = when {
                 isFullyPaid -> "Paid · $dueDateStr" to false
-                pendingConfirmation -> (if (clampedDue == todayDay) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
+                pendingConfirmation -> (if (clampedDue == todayDay) "Due today · $dueDateStr" else "Overdue · $dueDateStr") to true
                 viewYm == curYm -> {
                     val info = MoneyUtils.dueInfo(dueDay)
-                    "Due $dueDateStr (${info.label})" to (info.daysUntil <= 3)
+                    "${info.label} · $dueDateStr" to (info.daysUntil <= 3)
                 }
                 else -> "Due $dueDateStr" to false
             }
@@ -495,13 +497,13 @@ data class ExpenseUiState(
             if (!inViewedMonth && !dueSoonOnCurrent && !paidThisMonth) return@mapNotNull null
 
             val effectiveDueYmd = if (dueYmdRaw.length == 10) dueYmdRaw else (paidInsTx?.date?.trim()?.take(10) ?: MoneyUtils.formatYmd(year, month, 1))
-            val dueDateStr = MoneyUtils.formatDisplayDate(effectiveDueYmd)
+            val dueDateStr = MoneyUtils.formatDueShortDate(effectiveDueYmd)
             val dueDayNum = effectiveDueYmd.takeLast(2).toIntOrNull()?.coerceIn(1, 31) ?: 1
             val isOverdueOrToday = !paidThisMonth && daysUntil != null && daysUntil <= 0
             val (dueLabel, dueSoon) = when {
                 paidThisMonth -> "Paid · $dueDateStr" to false
-                isOverdueOrToday -> (if (daysUntil == 0) "Due today ($dueDateStr)" else "Overdue · $dueDateStr") to true
-                daysUntil != null -> "Due $dueDateStr (in ${daysUntil}d)" to (daysUntil <= 15)
+                isOverdueOrToday -> (if (daysUntil == 0) "Due today · $dueDateStr" else "Overdue · $dueDateStr") to true
+                daysUntil != null -> "In ${daysUntil}d · $dueDateStr" to (daysUntil <= 15)
                 else -> "Due $dueDateStr" to false
             }
             RecurringItemStatus(
@@ -1159,11 +1161,22 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setPalette(key: String) {
-        viewModelScope.launch { repo.setPalette(key) }
+        viewModelScope.launch {
+            if (key == "oled" && uiState.value.prefs.themeMode == "light") {
+                showToast("Midnight OLED is available in Dark or System mode")
+                return@launch
+            }
+            repo.setPalette(key)
+        }
     }
 
     fun setThemeMode(mode: String) {
-        viewModelScope.launch { repo.setThemeMode(mode) }
+        viewModelScope.launch {
+            if (mode == "light" && uiState.value.prefs.paletteKey == "oled") {
+                repo.setPalette("espresso")
+            }
+            repo.setThemeMode(mode)
+        }
     }
 
     fun toggleHideBalances() {

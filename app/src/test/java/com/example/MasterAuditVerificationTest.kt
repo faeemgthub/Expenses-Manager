@@ -18,12 +18,27 @@ import com.example.domain.PdfStatementGenerator
 import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.RecurringItemSource
+import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.AppPalettes
+import com.example.ui.theme.DangerRedDark
+import com.example.ui.theme.DangerRedLight
+import com.example.ui.theme.IncomeGreen
+import com.example.ui.theme.IncomeGreenDeep
+import com.example.ui.theme.KeptGoldDark
+import com.example.ui.theme.KeptGoldLight
+import com.example.ui.theme.TransferBlueDark
+import com.example.ui.theme.TransferBlueLight
+import com.example.ui.theme.WarningAmberDark
+import com.example.ui.theme.WarningAmberLight
 import com.example.vault.data.VaultAsset
 import com.example.vault.data.VaultBankAccount
 import com.example.vault.data.VaultInvestment
 import com.example.vault.data.VaultLiability
 import com.example.vault.pdf.PdfPasswordEncryptor
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -404,7 +419,7 @@ class MasterAuditVerificationTest {
         val firstThree = summary.items.take(3)
         assertTrue(firstThree.all { !it.isPostedForMonth })
         assertEquals(listOf("2026-12-10", "2026-12-15", "2026-12-20"), firstThree.map { it.dueDateYmd })
-        assertTrue(firstThree.any { it.source == RecurringItemSource.INSURANCE && it.dueLabel.contains("15-12-2026") })
+        assertTrue(firstThree.any { it.source == RecurringItemSource.INSURANCE && it.dueLabel.contains("15 Dec") })
         // Paid item comes last
         assertTrue(summary.items.last().isPostedForMonth)
         assertEquals("Internet Bill", summary.items.last().name)
@@ -449,5 +464,128 @@ class MasterAuditVerificationTest {
             threwOnEmpty = true
         }
         assertTrue(threwOnEmpty)
+    }
+
+    @Test
+    fun phase5TopSpendingCategoryShareNeverExceeds100PercentAndMatchesSummary() {
+        val loans = listOf(LoanEntity(1L, "Home Loan", 4_000_000.0, 3_500_000.0, 29_285.0, 8.5, 10))
+        val emi = TransactionEntity(1L, 29_285.0, "Bills", false, "EMI – Home Loan", "emi,loan:1", "2026-12-10", "a:1", principalPart = 4_493.33, interestPart = 24_791.67)
+        val ppf = TransactionEntity(2L, 500.0, "Bills", false, "PPF deposit", "", "2026-12-11", "a:1")
+        val electricity = TransactionEntity(3L, 1_800.0, "Bills", false, "Electricity bill", "", "2026-12-12", "a:1")
+        val groceries = TransactionEntity(4L, 600.0, "Food", false, "Groceries", "", "2026-12-13", "a:1")
+        val salary = TransactionEntity(5L, 50_000.0, "Income", true, "Salary", "", "2026-12-01", "a:1")
+        // Include an intentional duplicate ID to ensure deduplication matches summarizePeriod
+        val txs = listOf(emi, ppf, electricity, electricity, groceries, salary)
+
+        val summary = FinancialAnalyticsEngine.summarizePeriod(
+            transactions = txs,
+            transfers = emptyList(),
+            accounts = listOf(AccountEntity(1L, "Bank", 50_000.0)),
+            startYmd = "2026-12-01",
+            endYmd = "2026-12-31",
+            loans = loans
+        )
+        val top = FinancialAnalyticsEngine.computeTopSpendingCategory(
+            transactions = txs,
+            startYmd = "2026-12-01",
+            endYmd = "2026-12-31",
+            summary = summary
+        )
+        assertNotNull(top)
+        assertEquals("Bills", top!!.category)
+        assertEquals(1_800.0, top.amount, 0.01)
+        assertTrue("Top share must be in 0..100, got ${top.sharePct}", top.sharePct in 0.0..100.0)
+        // Denominator is max(totalSpendingCategories = 2400, totalRealExpenses = 27191.67) = 27191.67 -> ~6.62%
+        val expectedPct = MoneyUtils.round2((1_800.0 / summary.totalRealExpenses) * 100.0)
+        assertEquals(expectedPct, top.sharePct, 0.01)
+    }
+
+    @Test
+    fun phase5ShortDateFormatsAndPeriodSummaryAlignment() {
+        assertEquals("Sun, 13 Dec", MoneyUtils.formatShortDate("2026-12-13"))
+        assertEquals("3 Jan", MoneyUtils.formatDueShortDate("2026-01-03"))
+
+        val state = ExpenseUiState(
+            viewYear = 2026,
+            viewMonth = 11,
+            accounts = listOf(AccountEntity(1L, "Bank", 20_000.0)),
+            transactions = listOf(
+                TransactionEntity(1L, 40_000.0, "Income", true, "Salary", "", "2026-12-01", "a:1"),
+                TransactionEntity(2L, 10_000.0, "Rent", false, "House Rent", "", "2026-12-05", "a:1"),
+                TransactionEntity(3L, 2_000.0, "Food", false, "Groceries", "", "2026-12-06", "a:1")
+            )
+        )
+        val summary = state.periodSummary()
+        assertEquals(12_000.0, summary.totalRealExpenses, 0.01)
+        assertEquals(70.0, summary.savingsRatePercent!!, 0.01)
+        val top = FinancialAnalyticsEngine.computeTopSpendingCategory(
+            transactions = state.transactions,
+            startYmd = "2026-12-01",
+            endYmd = "2026-12-31",
+            summary = summary
+        )
+        assertEquals("Rent", top!!.category)
+        assertEquals(83.33, top.sharePct, 0.01)
+    }
+
+    @Test
+    fun phase5LightAndDarkThemeContrastMeetsWcagAA() {
+        fun channelLum(c: Float): Double {
+            val v = c.toDouble()
+            return if (v <= 0.03928) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        }
+        fun relativeLuminance(color: Color): Double =
+            0.2126 * channelLum(color.red) + 0.7152 * channelLum(color.green) + 0.0722 * channelLum(color.blue)
+        fun contrastRatio(fg: Color, bg: Color): Double {
+            val l1 = relativeLuminance(fg)
+            val l2 = relativeLuminance(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        // Verify all palettes in dark mode meet >= 4.5:1 for muted text on darkCard & darkBg
+        for (p in AppPalettes) {
+            val mutedOnCard = contrastRatio(p.darkMuted, p.darkCard)
+            assertTrue("${p.key} darkMuted on darkCard ($mutedOnCard) < 4.5", mutedOnCard >= 4.5)
+            val accentOnCard = contrastRatio(p.darkAccent, p.darkCard)
+            assertTrue("${p.key} darkAccent on darkCard ($accentOnCard) < 4.5", accentOnCard >= 4.5)
+        }
+
+        // Verify all non-OLED palettes in light mode meet >= 4.5:1 on lightCard AND lightBg
+        for (p in AppPalettes.filter { !it.forceDark }) {
+            val mutedOnCard = contrastRatio(p.lightMuted, p.lightCard)
+            val mutedOnBg = contrastRatio(p.lightMuted, p.lightBg)
+            val accentOnCard = contrastRatio(p.lightAccent, p.lightCard)
+            val accentOnBg = contrastRatio(p.lightAccent, p.lightBg)
+            assertTrue("${p.key} lightMuted on lightCard ($mutedOnCard) < 4.5", mutedOnCard >= 4.5)
+            assertTrue("${p.key} lightMuted on lightBg ($mutedOnBg) < 4.5", mutedOnBg >= 4.5)
+            assertTrue("${p.key} lightAccent on lightCard ($accentOnCard) < 4.5", accentOnCard >= 4.5)
+            assertTrue("${p.key} lightAccent on lightBg ($accentOnBg) < 4.5", accentOnBg >= 4.5)
+        }
+
+        // Verify light & dark semantic tokens (income, warning, gold, transfer, danger)
+        val lightWhite = Color.White
+        val espressoLightBg = AppPalettes.first { it.key == "espresso" }.lightBg
+        val espressoDarkCard = AppPalettes.first { it.key == "espresso" }.darkCard
+        assertTrue(contrastRatio(IncomeGreenDeep, lightWhite) >= 4.5)
+        assertTrue(contrastRatio(IncomeGreenDeep, espressoLightBg) >= 4.5)
+        assertTrue(contrastRatio(WarningAmberLight, lightWhite) >= 4.5)
+        assertTrue(contrastRatio(WarningAmberLight, espressoLightBg) >= 4.5)
+        assertTrue(contrastRatio(KeptGoldLight, lightWhite) >= 4.5)
+        assertTrue(contrastRatio(TransferBlueLight, lightWhite) >= 4.5)
+        assertTrue(contrastRatio(DangerRedLight, lightWhite) >= 4.5)
+        assertTrue(contrastRatio(DangerRedLight, espressoLightBg) >= 4.5)
+
+        assertTrue(contrastRatio(IncomeGreen, espressoDarkCard) >= 4.5)
+        assertTrue(contrastRatio(WarningAmberDark, espressoDarkCard) >= 4.5)
+        assertTrue(contrastRatio(KeptGoldDark, espressoDarkCard) >= 4.5)
+        assertTrue(contrastRatio(TransferBlueDark, espressoDarkCard) >= 4.5)
+        assertTrue(contrastRatio(DangerRedDark, espressoDarkCard) >= 4.5)
+
+        // Verify Material You label and distinct Rose Terracotta vs Copper & Espresso
+        assertEquals("Material You (Android 12+)", AppPalettes.first { it.key == "material_you" }.displayName)
+        val espresso = AppPalettes.first { it.key == "espresso" }
+        val terra = AppPalettes.first { it.key == "terra" }
+        assertTrue(espresso.lightAccent != terra.lightAccent)
+        assertTrue(terra.displayName == "Rose Terracotta")
     }
 }

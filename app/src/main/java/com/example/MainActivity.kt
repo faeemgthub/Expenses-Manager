@@ -694,47 +694,56 @@ private fun ExpenseManagerApp(
                     },
                     bottomBar = {
                         if (!isExpanded) {
-                            Column {
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = mc.dividerLine.copy(alpha = 0.65f)
-                                )
-                                NavigationBar(
-                                    containerColor = mc.navBarBackground,
-                                    tonalElevation = 0.dp,
-                                    windowInsets = NavigationBarDefaults.windowInsets
-                                ) {
-                                    MainTab.entries.forEach { tab ->
-                                        val selected = uiState.selectedTab == tab
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { viewModel.selectTab(tab) },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = tabIcon(tab),
-                                                    contentDescription = tab.title,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.title,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Clip,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                indicatorColor = mc.navIndicator,
-                                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                unselectedIconColor = mc.mutedText,
-                                                unselectedTextColor = mc.mutedText
-                                            ),
-                                            modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
-                                        )
+                            Surface(
+                                color = mc.navBarBackground,
+                                tonalElevation = 0.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    HorizontalDivider(
+                                        thickness = 0.75.dp,
+                                        color = mc.dividerLine.copy(alpha = 0.65f)
+                                    )
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = NavigationBarDefaults.windowInsets,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp)
+                                    ) {
+                                        MainTab.entries.forEach { tab ->
+                                            val selected = uiState.selectedTab == tab
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { viewModel.selectTab(tab) },
+                                                icon = {
+                                                    Icon(
+                                                        imageVector = tabIcon(tab),
+                                                        contentDescription = tab.title,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = tab.title,
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    indicatorColor = mc.navIndicator,
+                                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                    unselectedIconColor = mc.mutedText,
+                                                    unselectedTextColor = mc.mutedText
+                                                ),
+                                                modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
+                                            )
+                                        }
                                     }
                                 }
                             }

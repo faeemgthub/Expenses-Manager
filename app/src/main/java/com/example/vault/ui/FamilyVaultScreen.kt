@@ -38,7 +38,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.MoneyUtils
 import com.example.ui.components.AdaptiveMoneyText
 import com.example.ui.components.FintechCard
+import com.example.ui.components.FintechHairlineDivider
 import com.example.ui.components.FintechSectionHeader
+import com.example.ui.components.FintechSettingsRow
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
@@ -168,7 +170,7 @@ fun FamilyVaultScreen(
         state.selectedMemberId ?: state.members.firstOrNull()?.id ?: 0L
     }
 
-    val vaultBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp
+    val vaultBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 132.dp
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -1097,10 +1099,12 @@ private fun VaultExecutiveDashboard(
 
                 HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.55f))
 
-                // 2x2 Financial Pillars (Life Cover & Health Cover kept strictly separate)
+                // 2x2 Financial Pillars (flat hairline-divided grid — no cards nested inside cards)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeroMetricPill(
                         label = "Life Cover",
@@ -1108,6 +1112,11 @@ private fun VaultExecutiveDashboard(
                         accent = if (lifeCover > 0.0) mc.income else mc.mutedText,
                         onClick = { onNavigateSection(VaultSection.INSURANCE) },
                         modifier = Modifier.weight(1f)
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight().padding(vertical = 4.dp),
+                        thickness = 0.75.dp,
+                        color = mc.dividerLine.copy(alpha = 0.55f)
                     )
                     HeroMetricPill(
                         label = "Health Cover",
@@ -1117,9 +1126,12 @@ private fun VaultExecutiveDashboard(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.55f))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeroMetricPill(
                         label = "Investments",
@@ -1127,6 +1139,11 @@ private fun VaultExecutiveDashboard(
                         accent = if (s.investmentCount > 0 || s.totalInvestments > 0.0) MaterialTheme.colorScheme.primary else mc.mutedText,
                         onClick = { onNavigateSection(VaultSection.INVESTMENTS) },
                         modifier = Modifier.weight(1f)
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight().padding(vertical = 4.dp),
+                        thickness = 0.75.dp,
+                        color = mc.dividerLine.copy(alpha = 0.55f)
                     )
                     HeroMetricPill(
                         label = "Liabilities",
@@ -1287,7 +1304,7 @@ private fun VaultExecutiveDashboard(
                             icon = Icons.Rounded.EventAvailable,
                             accent = if (alert.isUrgent) mc.danger else mc.warning,
                             title = alert.title,
-                            subtitle = "${alert.subtitle} · ${MoneyUtils.formatDisplayDate(alert.dateYmd)}",
+                            subtitle = "${alert.subtitle} · ${MoneyUtils.formatShortDate(alert.dateYmd)}",
                             onClick = {
                                 val target = when (alert.category) {
                                     "RENEWAL" -> VaultSection.INSURANCE
@@ -1304,7 +1321,7 @@ private fun VaultExecutiveDashboard(
         }
 
         // ============================================================
-        // 4. KEY RECORD COUNTS GRID
+        // 4. KEY RECORD DIRECTORY (FULL-WIDTH ROWS — ZERO TRUNCATION)
         // ============================================================
         FintechSectionHeader(
             title = "Family Records Directory",
@@ -1313,67 +1330,30 @@ private fun VaultExecutiveDashboard(
         val tiles = listOf(
             VaultModuleTile("Family Profiles", "${s.memberCount} members", Icons.Rounded.Groups, MaterialTheme.colorScheme.primary, VaultSection.MEMBERS),
             VaultModuleTile("Banks & Deposits", "${s.bankAccountCount} accounts", Icons.Rounded.AccountBalance, mc.income, VaultSection.BANKS),
-            VaultModuleTile("Investments", "${s.investmentCount} (${s.retirementAccountCount} ret.)", Icons.Rounded.ShowChart, MaterialTheme.colorScheme.primary, VaultSection.INVESTMENTS),
-            VaultModuleTile("Insurance", "${s.insurancePolicyCount} policies", Icons.Rounded.HealthAndSafety, mc.income, VaultSection.INSURANCE),
-            VaultModuleTile("Property & Assets", "${s.physicalAssetCount} assets", Icons.Rounded.HomeWork, mc.warning, VaultSection.ASSETS),
-            VaultModuleTile("Liabilities", "${s.liabilityCount} active", Icons.Rounded.CreditScore, mc.danger, VaultSection.LIABILITIES),
+            VaultModuleTile("Investments & Retirement", "${s.investmentCount} (${s.retirementAccountCount} ret.)", Icons.Rounded.ShowChart, MaterialTheme.colorScheme.primary, VaultSection.INVESTMENTS),
+            VaultModuleTile("Insurance Policies", "${s.insurancePolicyCount} policies", Icons.Rounded.HealthAndSafety, mc.income, VaultSection.INSURANCE),
+            VaultModuleTile("Property & Physical Assets", "${s.physicalAssetCount} assets", Icons.Rounded.HomeWork, mc.warning, VaultSection.ASSETS),
+            VaultModuleTile("Liabilities & Loans", "${s.liabilityCount} active", Icons.Rounded.CreditScore, mc.danger, VaultSection.LIABILITIES),
             VaultModuleTile("Document Vault", "${s.documentCount} files", Icons.Rounded.FolderSpecial, MaterialTheme.colorScheme.primary, VaultSection.DOCUMENTS),
             VaultModuleTile("Nominee Audit", "${s.missingNomineeCount} missing", Icons.Rounded.FactCheck, if (s.missingNomineeCount > 0) mc.danger else mc.income, VaultSection.NOMINEES),
             VaultModuleTile("Emergency Contacts", "${s.contactCount} contacts", Icons.Rounded.ContactPhone, mc.income, VaultSection.CONTACTS),
-            VaultModuleTile("Emergency Guide", "${state.instructions.size} items", Icons.Rounded.Checklist, mc.warning, VaultSection.INSTRUCTIONS),
-            VaultModuleTile("Access & Audit", "${state.trustedContacts.count { !it.isRevoked }} trusted", Icons.Rounded.Shield, MaterialTheme.colorScheme.primary, VaultSection.SECURITY)
+            VaultModuleTile("Emergency Instructions", "${state.instructions.size} items", Icons.Rounded.Checklist, mc.warning, VaultSection.INSTRUCTIONS),
+            VaultModuleTile("Access & Security Audit", "${state.trustedContacts.count { !it.isRevoked }} trusted", Icons.Rounded.Shield, MaterialTheme.colorScheme.primary, VaultSection.SECURITY)
         )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            tiles.chunked(2).forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    pair.forEach { tile ->
-                        FintechCard(
-                            contentPadding = 14.dp,
-                            cornerRadius = 18.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onNavigateSection(tile.section) }
-                                .testTag("vault_tile_${tile.section.name.lowercase()}")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = tile.accent.copy(alpha = 0.14f)
-                                ) {
-                                    Icon(
-                                        tile.icon,
-                                        contentDescription = null,
-                                        tint = tile.accent,
-                                        modifier = Modifier.padding(8.dp).size(19.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        tile.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        tile.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = mc.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
+        FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+            tiles.forEachIndexed { idx, tile ->
+                if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
+                FintechSettingsRow(
+                    icon = tile.icon,
+                    iconTint = tile.accent,
+                    title = tile.title,
+                    subtitle = tile.subtitle,
+                    titleMaxLines = 2,
+                    subtitleMaxLines = 1,
+                    showChevron = true,
+                    onClick = { onNavigateSection(tile.section) },
+                    modifier = Modifier.testTag("vault_tile_${tile.section.name.lowercase()}")
+                )
             }
         }
 
@@ -1403,25 +1383,27 @@ private fun HeroMetricPill(
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = mc.surfacePill,
-        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.5f)),
-        modifier = modifier.clickable(onClick = onClick)
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = mc.mutedText, maxLines = 1)
-            Text(
-                value,
-                style = MoneyTextStyles.kpiAmount.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = mc.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            value,
+            style = MoneyTextStyles.kpiAmount.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1434,21 +1416,37 @@ private fun DashboardAlertRow(
     onClick: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.09f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = mc.dividerLine.copy(alpha = 0.55f)
+        )
         Row(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .heightIn(min = 52.dp)
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = mc.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mc.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(18.dp))
         }

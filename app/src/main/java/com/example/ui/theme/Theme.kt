@@ -73,9 +73,14 @@ fun ExpenseManagerTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val spec = paletteByKey(paletteKey)
+    val requestedSpec = paletteByKey(paletteKey)
     val systemDark = isSystemInDarkTheme()
-    val useDark = spec.forceDark || themeMode == "dark" || (themeMode == "auto" && systemDark)
+    val useDark = when (themeMode) {
+        "light" -> false
+        "dark" -> true
+        else -> requestedSpec.forceDark || systemDark
+    }
+    val spec = if (!useDark && requestedSpec.forceDark) paletteByKey("espresso") else requestedSpec
     val useDynamic = paletteKey == "material_you" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     val colorScheme = when {
@@ -144,14 +149,14 @@ fun ExpenseManagerTheme(
             heroPrimary = heroPrimary,
             heroSecondary = heroSecondary,
             heroDeep = heroDeep,
-            cardBackground = colorScheme.surfaceContainerLow,
+            cardBackground = if (useDark) colorScheme.surfaceContainerLow else colorScheme.surfaceContainerLowest,
             surfacePill = colorScheme.surfaceContainerHigh,
             dividerLine = colorScheme.outlineVariant,
             mutedText = colorScheme.onSurfaceVariant,
-            income = IncomeGreen,
-            warning = WarningAmber,
-            keptGold = KeptGold,
-            transfer = TransferBlue,
+            income = if (useDark) IncomeGreen else IncomeGreenDeep,
+            warning = if (useDark) WarningAmberDark else WarningAmberLight,
+            keptGold = if (useDark) KeptGoldDark else KeptGoldLight,
+            transfer = if (useDark) TransferBlueDark else TransferBlueLight,
             danger = if (useDark) DangerRedDark else DangerRedLight,
             navBarBackground = colorScheme.surfaceContainer,
             navIndicator = colorScheme.secondaryContainer,
@@ -169,9 +174,9 @@ fun ExpenseManagerTheme(
             dividerLine = if (useDark) spec.darkLine else spec.lightLine,
             mutedText = if (useDark) spec.darkMuted else spec.lightMuted,
             income = if (useDark) IncomeGreen else IncomeGreenDeep,
-            warning = WarningAmber,
-            keptGold = KeptGold,
-            transfer = TransferBlue,
+            warning = if (useDark) WarningAmberDark else WarningAmberLight,
+            keptGold = if (useDark) KeptGoldDark else KeptGoldLight,
+            transfer = if (useDark) TransferBlueDark else TransferBlueLight,
             danger = if (useDark) DangerRedDark else DangerRedLight,
             navBarBackground = if (useDark) lerp(spec.darkBg, spec.darkCard, 0.45f) else spec.lightCard,
             navIndicator = if (useDark) spec.darkAccent.copy(alpha = 0.20f) else spec.lightAccent.copy(alpha = 0.14f),

@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -239,6 +240,8 @@ fun TransactionsScreen(
             }
     }
 
+    var collapseRepeatedMerchants by remember { mutableStateOf(false) }
+
     val groupedTransactions = remember(filteredTransactions, sortBy) {
         val grouped = groupTransactionsByDate(filteredTransactions)
         when (sortBy) {
@@ -355,7 +358,7 @@ fun TransactionsScreen(
             }
         }
 
-        val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
+        val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -396,11 +399,11 @@ fun TransactionsScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     IconButton(
                                         onClick = onPrevMonth,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             Icons.Rounded.ChevronLeft,
@@ -417,7 +420,7 @@ fun TransactionsScreen(
                                     )
                                     IconButton(
                                         onClick = onNextMonth,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             Icons.Rounded.ChevronRight,
@@ -510,7 +513,7 @@ fun TransactionsScreen(
                         onValueChange = { query = it },
                         placeholder = {
                             Text(
-                                text = "Search merchant, category, account, notes",
+                                text = "Search transactions",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = mc.mutedText,
                                 maxLines = 1,
@@ -567,7 +570,7 @@ fun TransactionsScreen(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         activeTab = tab
@@ -580,7 +583,12 @@ fun TransactionsScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                                ) {
                                     Text(
                                         text = tab.label,
                                         style = MaterialTheme.typography.labelMedium,
@@ -597,65 +605,90 @@ fun TransactionsScreen(
             }
 
             // ============================================================
-            // D. COMPACT FILTER CHIPS + SORT & ADVANCED DATE/AMOUNT FILTER
+            // D. COMPACT FILTER CHIPS (WITH RIGHT-EDGE SCROLL FADE)
             // ============================================================
             item(key = "activity_filter_chips") {
                 val accOptions = uiState.accountOptions()
                 val hasAdvanced = fromDateFilter.isNotBlank() || toDateFilter.isNotBlank() ||
                     minAmtFilter.isNotBlank() || maxAmtFilter.isNotBlank()
+                val chipScroll = rememberScrollState()
+                val screenBg = MaterialTheme.colorScheme.background
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPillChip(
-                            label = "Sort: ${sortBy.label}",
-                            selected = sortBy != LedgerSort.NEWEST,
-                            onClick = {
-                                val nextOrd = (sortBy.ordinal + 1) % LedgerSort.entries.size
-                                sortBy = LedgerSort.entries[nextOrd]
-                            }
-                        )
-                        FilterPillChip(
-                            label = if (hasAdvanced) "Date/Amt •" else "Date & Amt",
-                            selected = showAdvancedFilters || hasAdvanced,
-                            onClick = { showAdvancedFilters = !showAdvancedFilters }
-                        )
-                        if (selectedCategory != null || selectedAccountKey != null || hasAdvanced) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(chipScroll)
+                                .padding(end = 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FilterPillChip(
-                                label = "Clear all",
-                                selected = true,
+                                label = "Sort: ${sortBy.label}",
+                                selected = sortBy != LedgerSort.NEWEST,
                                 onClick = {
-                                    selectedCategory = null
-                                    selectedAccountKey = null
-                                    fromDateFilter = ""
-                                    toDateFilter = ""
-                                    minAmtFilter = ""
-                                    maxAmtFilter = ""
+                                    val nextOrd = (sortBy.ordinal + 1) % LedgerSort.entries.size
+                                    sortBy = LedgerSort.entries[nextOrd]
                                 }
                             )
-                        }
-                        accOptions.forEach { acc ->
                             FilterPillChip(
-                                label = acc.label,
-                                selected = selectedAccountKey == acc.key,
-                                onClick = {
-                                    selectedAccountKey = if (selectedAccountKey == acc.key) null else acc.key
-                                }
+                                label = if (hasAdvanced) "Date/Amt •" else "Date & Amt",
+                                selected = showAdvancedFilters || hasAdvanced,
+                                onClick = { showAdvancedFilters = !showAdvancedFilters }
                             )
-                        }
-                        if (activeTab == LedgerTab.ALL || activeTab == LedgerTab.EXPENSES) {
-                            uiState.categories.forEach { cat ->
+                            if (activeTab != LedgerTab.TRANSFERS) {
                                 FilterPillChip(
-                                    label = cat.name,
-                                    selected = selectedCategory == cat.name,
+                                    label = if (collapseRepeatedMerchants) "Grouped" else "Group repeats",
+                                    selected = collapseRepeatedMerchants,
+                                    onClick = { collapseRepeatedMerchants = !collapseRepeatedMerchants }
+                                )
+                            }
+                            if (selectedCategory != null || selectedAccountKey != null || hasAdvanced) {
+                                FilterPillChip(
+                                    label = "Clear all",
+                                    selected = true,
                                     onClick = {
-                                        selectedCategory = if (selectedCategory == cat.name) null else cat.name
+                                        selectedCategory = null
+                                        selectedAccountKey = null
+                                        fromDateFilter = ""
+                                        toDateFilter = ""
+                                        minAmtFilter = ""
+                                        maxAmtFilter = ""
                                     }
                                 )
                             }
+                            accOptions.forEach { acc ->
+                                FilterPillChip(
+                                    label = acc.label,
+                                    selected = selectedAccountKey == acc.key,
+                                    onClick = {
+                                        selectedAccountKey = if (selectedAccountKey == acc.key) null else acc.key
+                                    }
+                                )
+                            }
+                            if (activeTab == LedgerTab.ALL || activeTab == LedgerTab.EXPENSES) {
+                                uiState.categories.forEach { cat ->
+                                    FilterPillChip(
+                                        label = cat.name,
+                                        selected = selectedCategory == cat.name,
+                                        onClick = {
+                                            selectedCategory = if (selectedCategory == cat.name) null else cat.name
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (chipScroll.maxValue > 0 && chipScroll.value < chipScroll.maxValue) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(34.dp)
+                                    .height(44.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(Color.Transparent, screenBg)
+                                        )
+                                    )
+                            )
                         }
                     }
 
@@ -804,8 +837,9 @@ fun TransactionsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
-                                    style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.0.sp),
+                                    text = MoneyUtils.formatShortDate(dateStr),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = mc.mutedText
                                 )
                                 Text(
@@ -853,11 +887,22 @@ fun TransactionsScreen(
                             (if (dayNet >= 0.0) "+" else "−") + MoneyUtils.formatMoney(abs(dayNet), uiState.currency)
                         }
 
+                        // Optional opt-in grouping of repeated identical merchants
+                        val displayClusters = remember(dayItems, collapseRepeatedMerchants, isMultiSelect) {
+                            if (!collapseRepeatedMerchants || isMultiSelect) {
+                                dayItems.map { listOf(it) }
+                            } else {
+                                dayItems.groupBy { tx ->
+                                    "${tx.note.trim().lowercase()}|${tx.category}|${tx.isIncome}|${tx.paymentMode}"
+                                }.values.toList()
+                            }
+                        }
+
                         Column(
                             modifier = Modifier.animateItem(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Crisp Date & Daily Total Header directly on dark background
+                            // Crisp Date & Daily Total Header using unified "Sun, 13 Dec" format
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -866,8 +911,9 @@ fun TransactionsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (dateStr == "HIGHEST") "SORTED BY HIGHEST AMOUNT" else MoneyUtils.friendlyDateHeader(dateStr).uppercase(),
-                                    style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.0.sp),
+                                    text = if (dateStr == "HIGHEST") "Highest Amount" else MoneyUtils.formatShortDate(dateStr),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = mc.mutedText
                                 )
                                 Text(
@@ -880,39 +926,111 @@ fun TransactionsScreen(
 
                             // Unified day container with clean hairline dividers between rows
                             FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
-                                dayItems.forEachIndexed { idx, tx ->
+                                displayClusters.forEachIndexed { idx, cluster ->
                                     if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
-                                    val isSelected = tx.id in selectedIds
-                                    SwipeableTimelineRow(
-                                        tx = tx,
-                                        uiState = uiState,
-                                        isMultiSelect = isMultiSelect,
-                                        isSelected = isSelected,
-                                        onClick = {
-                                            if (isMultiSelect) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
-                                            } else {
-                                                detailTx = tx
+                                    val tx = cluster.first()
+                                    if (cluster.size > 1) {
+                                        val clusterTotal = cluster.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) }
+                                        val cat = uiState.categoryInfo(tx.category)
+                                        val catColor = parseHexColor(cat.colorHex)
+                                        val pm = uiState.paymentModeName(tx.paymentMode)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { detailTx = tx }
+                                                .heightIn(min = 56.dp)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            CategoryIconTile(
+                                                categoryName = tx.category,
+                                                emoji = cat.emoji,
+                                                color = if (tx.isIncome) mc.income else catColor,
+                                                size = 42.dp,
+                                                cornerRadius = 13.dp
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = tx.note.ifBlank { tx.category },
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = mc.surfacePill
+                                                    ) {
+                                                        Text(
+                                                            text = "×${cluster.size}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = mc.mutedText,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = buildString {
+                                                        append(tx.category)
+                                                        if (pm.isNotBlank()) append(" · $pm")
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = mc.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
-                                        },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
-                                        },
-                                        onEdit = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onEditTransaction(tx)
-                                        },
-                                        onDuplicate = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onDuplicateTransaction(tx)
-                                        },
-                                        onDelete = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onDeleteTransaction(tx)
+                                            Text(
+                                                text = if (uiState.hideBalances) "${uiState.currency}••••" else {
+                                                    (if (tx.isIncome) "+" else "−") + MoneyUtils.formatMoney(clusterTotal, uiState.currency)
+                                                },
+                                                style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
+                                                color = if (tx.isIncome) mc.income else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
                                         }
-                                    )
+                                    } else {
+                                        val isSelected = tx.id in selectedIds
+                                        SwipeableTimelineRow(
+                                            tx = tx,
+                                            uiState = uiState,
+                                            isMultiSelect = isMultiSelect,
+                                            isSelected = isSelected,
+                                            onClick = {
+                                                if (isMultiSelect) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
+                                                } else {
+                                                    detailTx = tx
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
+                                            },
+                                            onEdit = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onEditTransaction(tx)
+                                            },
+                                            onDuplicate = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onDuplicateTransaction(tx)
+                                            },
+                                            onDelete = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onDeleteTransaction(tx)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -964,7 +1082,7 @@ private fun FilterPillChip(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = Modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,

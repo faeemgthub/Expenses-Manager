@@ -295,7 +295,7 @@ fun MoreSettingsSheetHost(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = MoneyUtils.friendlyDateHeader(tr.date),
+                                            text = MoneyUtils.formatShortDate(tr.date),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = mc.mutedText
                                         )
@@ -820,6 +820,91 @@ fun MoreSettingsSheetHost(
 
                 is MoreSheetState.Appearance -> {
                     Text("Appearance", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+                    // Live preview card reflecting current theme mode & palette immediately
+                    FintechCard(
+                        contentPadding = 16.dp,
+                        cornerRadius = 20.dp,
+                        containerColor = mc.cardBackground,
+                        modifier = Modifier.testTag("appearance_live_preview")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "LIVE PREVIEW",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.mutedText,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = MoneyUtils.formatMoneyExact2(48250.0, uiState.currency),
+                                    style = MoneyTextStyles.kpiAmount.copy(fontSize = 22.sp),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = mc.warning.copy(alpha = if (mc.isDark) 0.16f else 0.12f)
+                            ) {
+                                Text(
+                                    text = "Due soon",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.warning,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = mc.income.copy(alpha = if (mc.isDark) 0.16f else 0.12f)
+                            ) {
+                                Text(
+                                    text = "+${MoneyUtils.formatMoney(12000.0, uiState.currency)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.income,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = mc.danger.copy(alpha = if (mc.isDark) 0.16f else 0.12f)
+                            ) {
+                                Text(
+                                    text = "−${MoneyUtils.formatMoney(3450.0, uiState.currency)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.danger,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "Active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Text("Theme Mode", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("auto" to "System", "dark" to "Dark", "light" to "Light").forEach { (key, label) ->
@@ -833,31 +918,66 @@ fun MoreSettingsSheetHost(
                     }
 
                     Text("Color Palette", style = MaterialTheme.typography.labelLarge, color = mc.mutedText)
-                    FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                    val isExplicitLight = uiState.prefs.themeMode == "light"
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp, containerColor = mc.cardBackground) {
                         AppPalettes.forEachIndexed { idx, palette ->
                             val selected = uiState.prefs.paletteKey == palette.key
+                            val disabledInLight = isExplicitLight && palette.forceDark
+                            val subtitleText = when {
+                                disabledInLight -> "Dark mode only — switch to Dark or System"
+                                palette.forceDark -> "Pure black AMOLED theme"
+                                palette.key == "material_you" -> "Adapts to wallpaper on Android 12+"
+                                else -> null
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectPalette(palette.key) }
+                                    .heightIn(min = 56.dp)
+                                    .clickable(enabled = !disabledInLight) { onSelectPalette(palette.key) }
                                     .padding(horizontal = 14.dp, vertical = 12.dp)
                                     .testTag("palette_${palette.key}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                val swatchPrimary = if (mc.isDark || palette.forceDark) palette.darkAccent else palette.lightAccent
+                                val swatchBg = if (mc.isDark || palette.forceDark) palette.darkCard else palette.lightBg
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(if (mc.isDark) palette.darkAccent else palette.lightAccent)
-                                )
-                                Text(
-                                    text = palette.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selected) {
+                                        .background(swatchBg.copy(alpha = if (disabledInLight) 0.45f else 1f))
+                                        .padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(swatchPrimary.copy(alpha = if (disabledInLight) 0.45f else 1f))
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = palette.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (disabledInLight) {
+                                            mc.mutedText.copy(alpha = 0.7f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                    if (subtitleText != null) {
+                                        Text(
+                                            text = subtitleText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (selected && !disabledInLight) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -869,21 +989,17 @@ fun MoreSettingsSheetHost(
                 is MoreSheetState.AppUpdates -> {
                     val updateInfo = uiState.updateInfo
                     val hasUpdate = updateInfo?.hasUpdate == true
+                    var showAdvanced by remember { mutableStateOf(false) }
                     val shaLabel = if (BuildConfig.APP_COMMIT_SHA.isNotBlank() && BuildConfig.APP_COMMIT_SHA != "local") {
                         " · ${BuildConfig.APP_COMMIT_SHA}"
                     } else ""
 
                     Text("App Version & Updates", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp, containerColor = mc.surfacePill) {
                         Text(
                             text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})$shaLabel",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (uiState.prefs.githubRepo.isNotBlank()) "GitHub: ${uiState.prefs.githubRepo}" else "No GitHub repository configured",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = mc.mutedText
                         )
                         if (uiState.updateStatusMsg.isNotBlank()) {
                             Spacer(modifier = Modifier.height(6.dp))
@@ -903,24 +1019,81 @@ fun MoreSettingsSheetHost(
                             }
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (uiState.prefs.githubRepo.isBlank()) onNavigate(MoreSheetState.EditGitHubRepo)
-                                else onCheckUpdates()
-                            },
-                            enabled = !uiState.isCheckingUpdate,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("check_updates_btn")
-                        ) {
-                            Text(if (uiState.isCheckingUpdate) "Checking..." else "Check Updates", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { onNavigate(MoreSheetState.EditGitHubRepo) },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edit_github_repo_btn")
-                        ) { Text("Configure Repo", fontWeight = FontWeight.SemiBold) }
+                    Button(
+                        onClick = {
+                            if (uiState.prefs.githubRepo.isBlank()) onNavigate(MoreSheetState.EditGitHubRepo)
+                            else onCheckUpdates()
+                        },
+                        enabled = !uiState.isCheckingUpdate,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("check_updates_btn")
+                    ) {
+                        Text(
+                            if (uiState.isCheckingUpdate) "Checking..." else "Check Updates",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
+
+                    // Collapsible Advanced section containing Configure Repo
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAdvanced = !showAdvanced }
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("updates_advanced_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Advanced",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Icon(
+                                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (showAdvanced) "Collapse advanced options" else "Expand advanced options",
+                                tint = mc.mutedText
+                            )
+                        }
+                        if (showAdvanced) {
+                            FintechHairlineDivider(horizontalInset = 16.dp)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.prefs.githubRepo.isNotBlank()) "Repository: ${uiState.prefs.githubRepo}" else "No repository configured",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mc.mutedText
+                                )
+                                OutlinedButton(
+                                    onClick = { onNavigate(MoreSheetState.EditGitHubRepo) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("edit_github_repo_btn")
+                                ) {
+                                    Text(
+                                        "Configure Repo",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Text(
                         text = "Updates install in-place over your current app so all transactions, cards, loans, and settings stay intact.",
                         style = MaterialTheme.typography.bodySmall,

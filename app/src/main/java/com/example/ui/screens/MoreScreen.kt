@@ -131,7 +131,7 @@ fun MoreScreen(
         val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
         raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
     }
-    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
     LazyColumn(
         state = listState,

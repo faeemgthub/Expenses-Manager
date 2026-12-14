@@ -147,18 +147,21 @@ fun AdaptiveMoneyText(
 fun FintechCard(
     modifier: Modifier = Modifier,
     contentPadding: Dp = 18.dp,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 20.dp,
     containerColor: Color = LocalMoneyColors.current.cardBackground,
-    borderColor: Color = LocalMoneyColors.current.dividerLine.copy(alpha = 0.72f),
+    borderColor: Color = LocalMoneyColors.current.dividerLine.copy(
+        alpha = if (LocalMoneyColors.current.isDark) 0.72f else 0.95f
+    ),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val isDark = LocalMoneyColors.current.isDark
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        shadowElevation = if (isDark) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
@@ -169,6 +172,7 @@ fun FintechCard(
 
 /**
  * Crisp section header with optional right-aligned action label (e.g. "View all", "+ Add").
+ * Unified style used across Home, Accounts, Reports, More, and Vault.
  */
 @Composable
 fun FintechSectionHeader(
@@ -179,6 +183,7 @@ fun FintechSectionHeader(
     onAction: (() -> Unit)? = null
 ) {
     val mc = LocalMoneyColors.current
+    val isPrimaryAction = actionLabel?.trim()?.startsWith("+") == true
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -196,7 +201,7 @@ fun FintechSectionHeader(
                     letterSpacing = (-0.2).sp
                 ),
                 color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -212,14 +217,14 @@ fun FintechSectionHeader(
         if (actionLabel != null && onAction != null) {
             TextButton(
                 onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 36.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (isPrimaryAction) MaterialTheme.colorScheme.primary else mc.mutedText
                 )
             }
         }
@@ -243,7 +248,7 @@ fun FintechHairlineDivider(
 }
 
 /**
- * Clean grouped list container with crisp overline label — ideal for Settings & Accounts.
+ * Clean grouped list container with unified section header style matching FintechSectionHeader.
  */
 @Composable
 fun FintechGroupedSection(
@@ -252,7 +257,6 @@ fun FintechGroupedSection(
     trailingHeader: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val mc = LocalMoneyColors.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -260,17 +264,22 @@ fun FintechGroupedSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = overline.uppercase(),
-                style = MoneyTextStyles.sectionOverline.copy(
-                    letterSpacing = 1.2.sp,
-                    fontWeight = FontWeight.Bold
+                text = overline,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = OutfitDisplay,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    letterSpacing = (-0.2).sp
                 ),
-                color = mc.mutedText
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             if (trailingHeader != null) trailingHeader()
         }

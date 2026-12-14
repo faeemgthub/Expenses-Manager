@@ -333,6 +333,46 @@ object FinancialAnalyticsEngine {
         }
     }
 
+    data class TopSpendingCategoryResult(
+        val category: String,
+        val amount: Double,
+        val sharePct: Double
+    )
+
+    /**
+     * Computes the largest true spending category for [startYmd..endYmd] using the exact same
+     * deduplication, date-range, and spending-category predicate as [summarizePeriod].
+     * Guarantees [TopSpendingCategoryResult.sharePct] is always strictly in 0.0..100.0.
+     */
+    fun computeTopSpendingCategory(
+        transactions: List<TransactionEntity>,
+        startYmd: String,
+        endYmd: String,
+        summary: PeriodFinancialSummary
+    ): TopSpendingCategoryResult? {
+        val spendingTxs = transactions
+            .distinctBy { it.id }
+            .filter {
+                val d = it.date.trim().take(10)
+                d >= startYmd && d <= endYmd && isSpendingCategoryTransaction(it)
+            }
+        if (spendingTxs.isEmpty()) return null
+        val byCat = spendingTxs
+            .groupBy { it.category }
+            .mapValues { (_, list) -> list.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) } }
+        val top = byCat.maxByOrNull { it.value } ?: return null
+        val totalSpendingCategories = byCat.values.fold(0.0) { acc, v -> MoneyUtils.addMoney(acc, v) }
+        val denominator = max(totalSpendingCategories, summary.totalRealExpenses)
+        val pct = if (denominator > 0.005) {
+            MoneyUtils.round2(((top.value / denominator) * 100.0).coerceIn(0.0, 100.0))
+        } else 0.0
+        return TopSpendingCategoryResult(
+            category = top.key,
+            amount = top.value,
+            sharePct = pct
+        )
+    }
+
     fun summarizePeriod(
         transactions: List<TransactionEntity>,
         transfers: List<TransferEntity>,

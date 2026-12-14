@@ -70,7 +70,7 @@ object PdfStatementGenerator {
                 val cal = Calendar.getInstance().apply { set(year, monthZeroBased, 1) }
                 val fallbackEnd = MoneyUtils.formatYmd(year, monthZeroBased, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
                 val end = customEndYmd.ifBlank { fallbackEnd }
-                val label = "${MoneyUtils.formatDisplayDate(start)} to ${MoneyUtils.formatDisplayDate(end)}"
+                val label = "${MoneyUtils.formatShortDate(start)} to ${MoneyUtils.formatShortDate(end)}"
                 Triple(minOf(start, end), maxOf(start, end), label)
             }
             else -> {
@@ -359,7 +359,7 @@ object PdfStatementGenerator {
                 c.drawLine(MARGIN_L, 58f, MARGIN_R, 58f, pStroke)
 
                 // Meta strip
-                text(c, "Period: ${MoneyUtils.formatDisplayDate(startYmd)} to ${MoneyUtils.formatDisplayDate(endYmd)}", MARGIN_L, 73f, 8.2f, false, TEXT_MUTED)
+                text(c, "Period: ${MoneyUtils.formatShortDate(startYmd)} to ${MoneyUtils.formatShortDate(endYmd)}", MARGIN_L, 73f, 8.2f, false, TEXT_MUTED)
                 text(c, "Entries: ${ledgerTxs.size} · Currency: $currencyCode", MARGIN_R, 73f, 8.2f, false, TEXT_MUTED, Paint.Align.RIGHT)
                 y = 88f
             } else {
@@ -738,7 +738,7 @@ object PdfStatementGenerator {
                     val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
                     val catText = if (kind == TransactionKind.CONSUMPTION_EXPENSE) tx.category else "${tx.category} (${kind.label})"
                     text(c, "${idx + 1}", MARGIN_L + 6f, y + 12f, 8f, true, COPPER)
-                    text(c, MoneyUtils.formatDisplayDate(tx.date), MARGIN_L + 26f, y + 12f, 7.8f, false, TEXT_MUTED)
+                    text(c, MoneyUtils.formatShortDate(tx.date), MARGIN_L + 26f, y + 12f, 7.6f, false, TEXT_MUTED)
                     text(c, tx.note.ifBlank { tx.category }, MARGIN_L + 92f, y + 12f, 8f, true, ESPRESSO, maxWidth = 212f)
                     text(c, catText, MARGIN_L + 312f, y + 12f, 7.6f, false, TEXT_MUTED, maxWidth = 115f)
                     text(c, fmt(tx.amount), MARGIN_R - 6f, y + 12f, 8.3f, true, RED, Paint.Align.RIGHT)
@@ -790,7 +790,7 @@ object PdfStatementGenerator {
                 val accName = state.paymentModeName(tx.paymentMode).ifBlank { "-" }
                 val amtStr = (if (tx.isIncome) "+" else "-") + fmt(tx.amount)
 
-                text(c, MoneyUtils.formatDisplayDate(tx.date), MARGIN_L + 6f, y + 11.8f, 7.8f, false, TEXT_MUTED)
+                text(c, MoneyUtils.formatShortDate(tx.date), MARGIN_L + 6f, y + 11.8f, 7.5f, false, TEXT_MUTED)
                 text(c, tx.note.ifBlank { tx.category }, MARGIN_L + 68f, y + 11.8f, 8f, false, ESPRESSO, maxWidth = 188f)
                 text(c, catCol, MARGIN_L + 262f, y + 11.8f, 7.6f, false, TEXT_MUTED, maxWidth = 110f)
                 text(c, accName, MARGIN_L + 378f, y + 11.8f, 7.6f, false, TEXT_MUTED, maxWidth = 90f)

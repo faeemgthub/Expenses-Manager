@@ -213,7 +213,7 @@ fun InsightsScreen(
         if (nwPoints.size >= 2) MoneyUtils.subMoney(nwPoints.last().second, nwPoints.first().second) else 0.0
     }
 
-    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
     LazyColumn(
         state = listState,
@@ -224,66 +224,30 @@ fun InsightsScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // ============================================================
-        // A. CLEAN REPORT HEADER (Single Month Control + Filter Sheet)
+        // A. CLEAN REPORT HEADER (Month Selector First + Single Export Button)
         // ============================================================
         item(key = "reports_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Reports",
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = OutfitDisplay,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 26.sp,
-                        letterSpacing = (-0.5).sp
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+            var showExportSheet by remember { mutableStateOf(false) }
 
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = mc.cardBackground,
-                        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
-                        ) {
-                            IconButton(
-                                onClick = onPrevMonth,
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .testTag("prev_month_btn")
-                            ) {
-                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month", tint = mc.mutedText, modifier = Modifier.size(18.dp))
-                            }
-                            Text(
-                                text = monthShort,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                            IconButton(
-                                onClick = onNextMonth,
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .testTag("next_month_btn")
-                            ) {
-                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month", tint = mc.mutedText, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-
+                    Text(
+                        text = "Reports",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = OutfitDisplay,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
                     Surface(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable { showFilterSheet = true }
                             .testTag("reports_filter_btn"),
@@ -299,56 +263,153 @@ fun InsightsScreen(
                                 imageVector = Icons.Rounded.FilterList,
                                 contentDescription = "Tag and date range filter",
                                 tint = if (hasCustomFilter) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
-            }
-        }
 
-        // Compact Export & Flow Strip
-        item(key = "reports_export_bar") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReportToolChip(
-                    icon = Icons.Rounded.AccountTree,
-                    label = "Flow",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = onOpenSpendingFlow,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insights_spending_flow_button")
-                )
-                ReportToolChip(
-                    icon = Icons.Rounded.Description,
-                    label = "PDF",
-                    tint = mc.danger,
-                    onClick = { onOpenPdfReport(uiState.viewYear, uiState.viewMonth) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insights_pdf_report_button")
-                )
-                ReportToolChip(
-                    icon = Icons.Rounded.TableChart,
-                    label = "Excel",
-                    tint = mc.income,
-                    onClick = onExportExcel,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insights_excel_export_button")
-                )
-                ReportToolChip(
-                    icon = Icons.Rounded.Download,
-                    label = "CSV",
-                    tint = mc.transfer,
-                    onClick = onExportAllCsv,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insights_csv_export_button")
-                )
+                // Controls row: Month selector FIRST, single Export button on the right
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = mc.cardBackground,
+                        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            IconButton(
+                                onClick = onPrevMonth,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("prev_month_btn")
+                            ) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month", tint = mc.mutedText, modifier = Modifier.size(20.dp))
+                            }
+                            Text(
+                                text = monthShort,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                            IconButton(
+                                onClick = onNextMonth,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("next_month_btn")
+                            ) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month", tint = mc.mutedText, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showExportSheet = true },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.85f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = mc.cardBackground,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("insights_export_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.IosShare,
+                            contentDescription = null,
+                            tint = mc.mutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Export",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (showExportSheet) {
+                ModalBottomSheet(
+                    onDismissRequest = { showExportSheet = false },
+                    containerColor = mc.cardBackground
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Reports & Export",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = OutfitDisplay,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                            FintechSettingsRow(
+                                icon = Icons.Rounded.AccountTree,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                title = "Spending Flow Diagram",
+                                subtitle = "Interactive Sankey flow from income to categories",
+                                onClick = {
+                                    showExportSheet = false
+                                    onOpenSpendingFlow()
+                                },
+                                modifier = Modifier.testTag("insights_spending_flow_button")
+                            )
+                            FintechHairlineDivider()
+                            FintechSettingsRow(
+                                icon = Icons.Rounded.Description,
+                                iconTint = mc.danger,
+                                title = "PDF Financial Statement",
+                                subtitle = "12 report templates with full paginated ledger",
+                                onClick = {
+                                    showExportSheet = false
+                                    onOpenPdfReport(uiState.viewYear, uiState.viewMonth)
+                                },
+                                modifier = Modifier.testTag("insights_pdf_report_button")
+                            )
+                            FintechHairlineDivider()
+                            FintechSettingsRow(
+                                icon = Icons.Rounded.TableChart,
+                                iconTint = mc.income,
+                                title = "Export Excel Workbook (.xls)",
+                                subtitle = "Multi-sheet summary, accounts & transactions",
+                                onClick = {
+                                    showExportSheet = false
+                                    onExportExcel()
+                                },
+                                modifier = Modifier.testTag("insights_excel_export_button")
+                            )
+                            FintechHairlineDivider()
+                            FintechSettingsRow(
+                                icon = Icons.Rounded.Download,
+                                iconTint = mc.transfer,
+                                title = "Export CSV Transactions",
+                                subtitle = "Standard comma-separated file for spreadsheets",
+                                onClick = {
+                                    showExportSheet = false
+                                    onExportAllCsv()
+                                },
+                                modifier = Modifier.testTag("insights_csv_export_button")
+                            )
+                        }
+                    }
+                }
             }
         }
 

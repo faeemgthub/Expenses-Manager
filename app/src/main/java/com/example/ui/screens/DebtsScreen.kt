@@ -159,7 +159,7 @@ fun DebtsScreen(
         if (nwTrend.hasEnoughHistory) nwTrend.points.map { it.second } else emptyList()
     }
 
-    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
     LazyColumn(
         state = listState,
@@ -230,7 +230,7 @@ fun DebtsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("accounts_net_worth_card"),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = cardBg,
                 border = BorderStroke(1.dp, accent.copy(alpha = if (mc.isDark) 0.28f else 0.18f))
             ) {
@@ -1062,29 +1062,31 @@ private fun FintechLoanCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Phase 4: Pay EMI is the ONLY filled primary button; secondary actions are neutral text buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             if (!isPaidOff) {
-                Surface(
-                    modifier = Modifier
-                        .weight(1.15f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onPayEmi)
-                        .testTag("loan_pay_emi_${loan.id}"),
+                Button(
+                    onClick = onPayEmi,
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primary
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("loan_pay_emi_${loan.id}")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "Pay EMI",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    }
+                    Text(
+                        text = "Pay EMI",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
             LoanSecondaryActionChip(
@@ -1119,24 +1121,19 @@ private fun LoanSecondaryActionChip(
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
-    Surface(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = mc.surfacePill,
-        border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.7f))
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = mc.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

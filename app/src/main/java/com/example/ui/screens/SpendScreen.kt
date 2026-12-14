@@ -145,38 +145,15 @@ fun SpendScreen(
         uiState.recurringMonthSummary()
     }
 
-    // Reconstruct a real 7-point balance trend backwards from current liquid balance over recent 6 days
-    val balanceSparklinePoints = remember(totalLiquid, uiState.transactions) {
-        val pts = DoubleArray(7)
-        var running = totalLiquid
-        val cal = Calendar.getInstance()
-        val dayNetMap = mutableMapOf<String, Double>()
-        uiState.transactions.forEach { tx ->
-            val skipBal = tx.tags.split(',').any { it.trim().equals("no-bal", ignoreCase = true) }
-            if (skipBal || tx.paymentMode.startsWith("c:")) return@forEach
-            val key = tx.date.trim().take(10)
-            val delta = if (tx.isIncome) tx.amount else -tx.amount
-            dayNetMap[key] = (dayNetMap[key] ?: 0.0) + delta
-        }
-        for (i in 6 downTo 0) {
-            pts[i] = running
-            val ymd = MoneyUtils.formatYmd(
-                cal.get(Calendar.YEAR),
-                cal.get(Calendar.MONTH),
-                cal.get(Calendar.DAY_OF_MONTH)
-            )
-            val dayDelta = dayNetMap[ymd] ?: 0.0
-            running = MoneyUtils.subMoney(running, dayDelta)
-            cal.add(Calendar.DAY_OF_MONTH, -1)
-        }
-        pts.toList()
-    }
-
-    val topCategory = remember(monthItems, uiState.categories) {
-        monthItems.filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) }
-            .groupBy { it.category }
-            .mapValues { e -> e.value.fold(0.0) { acc, t -> MoneyUtils.addMoney(acc, t.amount) } }
-            .maxByOrNull { it.value }
+    val topCategory = remember(uiState.transactions, periodSummary, uiState.viewYear, uiState.viewMonth) {
+        val startYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, 1)
+        val endYmd = MoneyUtils.formatYmd(uiState.viewYear, uiState.viewMonth, MoneyUtils.daysInMonth(uiState.viewYear, uiState.viewMonth))
+        FinancialAnalyticsEngine.computeTopSpendingCategory(
+            transactions = uiState.transactions,
+            startYmd = startYmd,
+            endYmd = endYmd,
+            summary = periodSummary
+        )
     }
 
     val latestFive = remember(uiState.transactions) {
@@ -196,12 +173,12 @@ fun SpendScreen(
     }
     val monthShort = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
 
+    // Phase 4: show ONLY unpaid commitments on Home, soonest first
     val upcomingCommitments = remember(recurringSummary.items) {
-        // Already sorted unpaid-first by earliest dueDateYmd in recurringMonthSummary()
-        recurringSummary.items.filter { !it.isSkippedForMonth }
+        recurringSummary.items.filter { !it.isPostedForMonth && !it.isSkippedForMonth }
     }
 
-    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 148.dp
+    val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
     LazyColumn(
         state = listState,
@@ -227,13 +204,13 @@ fun SpendScreen(
                 ) {
                     Surface(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onGoToMore)
                             .testTag("home_profile_btn"),
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -259,16 +236,18 @@ fun SpendScreen(
                         Text(
                             text = "${uiState.accounts.size} ${if (uiState.accounts.size == 1) "account" else "accounts"}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = mc.mutedText
+                            color = mc.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Compact Month Selector Pill
+                    // Compact Month Selector Pill (48dp touch targets)
                     Surface(
                         shape = CircleShape,
                         color = mc.cardBackground,
@@ -276,12 +255,12 @@ fun SpendScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             IconButton(
                                 onClick = onPrevMonth,
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("home_prev_month_btn")
                             ) {
                                 Icon(
@@ -295,13 +274,12 @@ fun SpendScreen(
                                 text = monthShort,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             IconButton(
                                 onClick = onNextMonth,
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("home_next_month_btn")
                             ) {
                                 Icon(
@@ -314,11 +292,11 @@ fun SpendScreen(
                         }
                     }
 
-                    // Notification Bell with Alert Indicator
+                    // Notification Bell with Alert Indicator (48dp touch target)
                     Box(contentAlignment = Alignment.TopEnd) {
                         Surface(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable { showAlertsSheet = true }
                                 .testTag("home_alerts_btn"),
@@ -338,7 +316,7 @@ fun SpendScreen(
                         if (alerts.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .padding(2.dp)
+                                    .padding(4.dp)
                                     .size(10.dp)
                                     .clip(CircleShape)
                                     .background(mc.danger)
@@ -445,23 +423,22 @@ fun SpendScreen(
         }
 
         // ============================================================
-        // B. MAIN BALANCE HERO
+        // B. MAIN BALANCE HERO (CLEAN HIERARCHY, ZERO NESTED CARDS)
         // ============================================================
         item(key = "home_balance_hero") {
             val heroGlow = MaterialTheme.colorScheme.primary
             val heroSurface = mc.cardBackground
             val heroDeep = mc.heroDeep
-            val sparkColor = if (monthNet >= 0.0) mc.income else MaterialTheme.colorScheme.primary
+            val useHeroCompact = abs(totalLiquid) >= 1_000_000.0
 
-            Surface(
+            FintechCard(
+                contentPadding = 0.dp,
+                cornerRadius = 20.dp,
+                borderColor = heroGlow.copy(alpha = if (mc.isDark) 0.28f else 0.20f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onAdjustBalances)
-                    .testTag("home_balance_hero"),
-                shape = RoundedCornerShape(26.dp),
-                color = heroSurface,
-                border = BorderStroke(1.dp, heroGlow.copy(alpha = if (mc.isDark) 0.28f else 0.20f))
+                    .testTag("home_balance_hero")
             ) {
                 Box(
                     modifier = Modifier
@@ -477,7 +454,7 @@ fun SpendScreen(
                                 )
                                 drawCircle(
                                     brush = Brush.radialGradient(
-                                        colors = listOf(heroGlow.copy(alpha = 0.22f), Color.Transparent),
+                                        colors = listOf(heroGlow.copy(alpha = 0.20f), Color.Transparent),
                                         center = Offset(size.width * 0.88f, size.height * 0.14f),
                                         radius = size.width * 0.65f
                                     ),
@@ -486,32 +463,31 @@ fun SpendScreen(
                                 )
                             }
                         }
-                        .padding(22.dp)
+                        .padding(20.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "AVAILABLE BALANCE",
-                                style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.3.sp),
+                                text = "Available Balance",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
                                 color = mc.mutedText
                             )
                             IconButton(
                                 onClick = onToggleHideBalances,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(mc.surfacePill.copy(alpha = 0.7f))
+                                    .size(48.dp)
                                     .testTag("home_hide_balance_btn")
                             ) {
                                 Icon(
                                     imageVector = if (uiState.hideBalances) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                     contentDescription = if (uiState.hideBalances) "Show balances" else "Hide balances",
                                     tint = mc.mutedText,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -526,186 +502,137 @@ fun SpendScreen(
                                 letterSpacing = (-1.1).sp
                             ),
                             color = if (totalLiquid < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                            compactThreshold = 10_000_000.0,
+                            forceCompact = useHeroCompact,
+                            compactThreshold = 1_000_000.0,
                             labelForDialog = "Available Liquid Balance",
                             minFontSize = 20.sp,
-                            enableExactDialog = false,
+                            enableExactDialog = true,
                             modifier = Modifier.testTag("home_available_balance")
                         )
 
-                        // Bank & Cash Breakdown Strip
+                        // Single clear summary line under balance (no sparkline, no crowded red pill)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_bank_balance"),
-                                shape = RoundedCornerShape(16.dp),
-                                color = mc.surfacePill.copy(alpha = if (mc.isDark) 0.72f else 0.85f),
-                                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.75f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AccountBalance,
-                                            contentDescription = "Bank balance",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (bankCashSplit.bankCount > 1) "Bank (${bankCashSplit.bankCount})" else "Bank",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = mc.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        AdaptiveMoneyText(
-                                            amount = bankCashSplit.bankTotal,
-                                            currency = uiState.currency,
-                                            hideBalances = uiState.hideBalances,
-                                            style = MoneyTextStyles.rowAmount.copy(
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = if (bankCashSplit.bankTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                                            compactThreshold = 100_000.0,
-                                            labelForDialog = "Bank Balance"
-                                        )
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_cash_balance"),
-                                shape = RoundedCornerShape(16.dp),
-                                color = mc.surfacePill.copy(alpha = if (mc.isDark) 0.72f else 0.85f),
-                                border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.75f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(mc.income.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Payments,
-                                            contentDescription = "Cash balance",
-                                            tint = mc.income,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (bankCashSplit.cashCount > 1) "Cash (${bankCashSplit.cashCount})" else "Cash",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = mc.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        AdaptiveMoneyText(
-                                            amount = bankCashSplit.cashTotal,
-                                            currency = uiState.currency,
-                                            hideBalances = uiState.hideBalances,
-                                            style = MoneyTextStyles.rowAmount.copy(
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = if (bankCashSplit.cashTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
-                                            compactThreshold = 100_000.0,
-                                            labelForDialog = "Cash Balance"
-                                        )
-                                    }
-                                }
-                            }
+                            Icon(
+                                imageVector = if (monthNet >= 0.0) Icons.Rounded.NorthEast else Icons.Rounded.SouthEast,
+                                contentDescription = if (monthNet >= 0.0) "Monthly surplus" else "Monthly deficit",
+                                tint = if (monthNet >= 0.0) mc.income else mc.danger,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            val netSign = if (monthNet >= 0.0) "+" else "−"
+                            val netFormatted = MoneyUtils.displayMoney(
+                                abs(monthNet),
+                                uiState.currency,
+                                uiState.hideBalances,
+                                compact = useHeroCompact
+                            )
+                            Text(
+                                text = "Net in $monthShort: $netSign$netFormatted",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (monthNet >= 0.0) mc.income else mc.danger,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                // Monthly net comparison pill
-                                Surface(
-                                    shape = CircleShape,
-                                    color = (if (monthNet >= 0.0) mc.income else mc.danger).copy(alpha = 0.15f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (monthNet >= 0.0) Icons.Rounded.NorthEast else Icons.Rounded.SouthEast,
-                                            contentDescription = null,
-                                            tint = if (monthNet >= 0.0) mc.income else mc.danger,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = (if (monthNet >= 0.0) "+" else "−") +
-                                                MoneyUtils.displayMoney(abs(monthNet), uiState.currency, uiState.hideBalances, compact = true) +
-                                                " net in $monthShort",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (monthNet >= 0.0) mc.income else mc.danger,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = mc.dividerLine.copy(alpha = 0.65f)
+                        )
 
-                                if (recurringSummary.upcomingAmount > 0.01) {
+                        // Flat Bank & Cash split row (no nested cards inside hero)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                                    .testTag("home_bank_balance"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountBalance,
+                                    contentDescription = "Bank balance",
+                                    tint = mc.mutedText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "After dues: ${MoneyUtils.displayMoney(recurringSummary.inHandAfterRecurring, uiState.currency, uiState.hideBalances, compact = true)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        text = if (bankCashSplit.bankCount > 1) "Bank (${bankCashSplit.bankCount})" else "Bank",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = mc.mutedText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    Text(
-                                        text = "Tap to reconcile bank & cash",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = mc.mutedText
+                                    AdaptiveMoneyText(
+                                        amount = bankCashSplit.bankTotal,
+                                        currency = uiState.currency,
+                                        hideBalances = uiState.hideBalances,
+                                        style = MoneyTextStyles.rowAmount.copy(
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (bankCashSplit.bankTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                                        forceCompact = useHeroCompact,
+                                        compactThreshold = 1_000_000.0,
+                                        labelForDialog = "Bank Balance"
                                     )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(12.dp))
-
-                            // Real 7-point Balance Trend Sparkline
-                            FintechSparkline(
-                                points = balanceSparklinePoints,
-                                lineColor = sparkColor,
+                            VerticalDivider(
                                 modifier = Modifier
-                                    .width(96.dp)
-                                    .height(42.dp)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp),
+                                thickness = 0.75.dp,
+                                color = mc.dividerLine.copy(alpha = 0.65f)
                             )
+
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 12.dp)
+                                    .testTag("home_cash_balance"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Payments,
+                                    contentDescription = "Cash balance",
+                                    tint = mc.mutedText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (bankCashSplit.cashCount > 1) "Cash (${bankCashSplit.cashCount})" else "Cash",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    AdaptiveMoneyText(
+                                        amount = bankCashSplit.cashTotal,
+                                        currency = uiState.currency,
+                                        hideBalances = uiState.hideBalances,
+                                        style = MoneyTextStyles.rowAmount.copy(
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (bankCashSplit.cashTotal < 0.0) mc.danger else MaterialTheme.colorScheme.onSurface,
+                                        forceCompact = useHeroCompact,
+                                        compactThreshold = 1_000_000.0,
+                                        labelForDialog = "Cash Balance"
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -808,7 +735,7 @@ fun SpendScreen(
         }
 
         // ============================================================
-        // E. MONTHLY SPENDING PROGRESS MODULE
+        // E. MONTHLY SPENDING PROGRESS MODULE (COMPACT ROW WHEN NO CAP)
         // ============================================================
         item(key = "home_monthly_spending") {
             val budget = uiState.prefs.monthlyBudget
@@ -822,166 +749,249 @@ fun SpendScreen(
                 else -> mc.income
             }
 
-            FintechCard(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(22.dp))
-                    .clickable(onClick = onEditBudget)
-                    .testTag("home_monthly_budget_card")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            if (!hasBudget) {
+                FintechCard(
+                    contentPadding = 14.dp,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onEditBudget)
+                        .testTag("home_monthly_budget_card")
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Monthly Spending",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (hasBudget) {
-                                if (remaining >= 0.0) "${MoneyUtils.displayMoney(remaining, uiState.currency, uiState.hideBalances)} left of ${MoneyUtils.displayMoney(budget, uiState.currency, uiState.hideBalances)}"
-                                else "Over budget by ${MoneyUtils.displayMoney(abs(remaining), uiState.currency, uiState.hideBalances)}"
-                            } else {
-                                "Tap to set a monthly spending cap"
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = if (hasBudget && remaining < 0.0) mc.danger else mc.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = barColor.copy(alpha = 0.14f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = if (hasBudget) "${(ratio * 100f).roundToInt()}%" else "Set cap",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = barColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Spent ${MoneyUtils.displayMoney(monthExpense, uiState.currency, uiState.hideBalances)} · Set a cap",
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Set a monthly spending cap",
+                            tint = mc.mutedText,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                AnimatedProgressBar(
-                    fraction = if (hasBudget) ratio.coerceIn(0f, 1f) else 0f,
-                    color = barColor,
-                    height = 9.dp
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+            } else {
+                FintechCard(
+                    cornerRadius = 20.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onEditBudget)
+                        .testTag("home_monthly_budget_card")
                 ) {
-                    Text(
-                        text = "Spent ${MoneyUtils.displayMoney(monthExpense, uiState.currency, uiState.hideBalances)}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Monthly Spending",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (remaining >= 0.0) {
+                                    "${MoneyUtils.displayMoney(remaining, uiState.currency, uiState.hideBalances)} left of ${MoneyUtils.displayMoney(budget, uiState.currency, uiState.hideBalances)}"
+                                } else {
+                                    "Over budget by ${MoneyUtils.displayMoney(abs(remaining), uiState.currency, uiState.hideBalances)}"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (remaining < 0.0) mc.danger else mc.mutedText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = barColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "${(ratio * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = barColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    AnimatedProgressBar(
+                        fraction = ratio.coerceIn(0f, 1f),
+                        color = barColor,
+                        height = 9.dp
                     )
-                    Text(
-                        text = if (hasBudget) "Limit ${MoneyUtils.displayMoney(budget, uiState.currency, uiState.hideBalances)}" else "No limit",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = mc.mutedText
-                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Spent ${MoneyUtils.displayMoney(monthExpense, uiState.currency, uiState.hideBalances)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Limit ${MoneyUtils.displayMoney(budget, uiState.currency, uiState.hideBalances)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = mc.mutedText
+                        )
+                    }
                 }
             }
         }
 
         // ============================================================
-        // F. UPCOMING COMMITMENTS (HORIZONTAL SCROLLING ROW)
+        // F. UPCOMING COMMITMENTS (UNPAID ONLY, OR ONE-LINE ALL PAID)
         // ============================================================
         item(key = "home_commitments_section") {
+            val allPaidThisMonth = upcomingCommitments.isEmpty() && recurringSummary.postedCount > 0
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
                     title = "Upcoming Commitments",
-                    subtitle = if (upcomingCommitments.isEmpty()) {
-                        "Bills, EMIs, cards & insurance renewals"
-                    } else {
-                        "${MoneyUtils.displayMoney(recurringSummary.upcomingAmount, uiState.currency, uiState.hideBalances)} left · ${recurringSummary.postedCount}/${recurringSummary.items.size} paid"
+                    subtitle = when {
+                        allPaidThisMonth -> null
+                        upcomingCommitments.isEmpty() -> "Bills, EMIs, cards & insurance renewals"
+                        else -> "${MoneyUtils.displayMoney(recurringSummary.upcomingAmount, uiState.currency, uiState.hideBalances)} left · ${upcomingCommitments.size} due"
                     },
-                    actionLabel = if (upcomingCommitments.isEmpty()) "+ Add" else "View all",
+                    actionLabel = if (recurringSummary.items.isEmpty()) "+ Add" else "View all",
                     onAction = {
-                        if (upcomingCommitments.isEmpty()) onAddRecurring()
+                        if (recurringSummary.items.isEmpty()) onAddRecurring()
                         else showAllCommitmentsSheet = true
                     }
                 )
 
-                if (upcomingCommitments.isEmpty()) {
-                    FintechCard(
-                        contentPadding = 16.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .clickable(onClick = onAddRecurring)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                when {
+                    allPaidThisMonth -> {
+                        FintechCard(
+                            contentPadding = 14.dp,
+                            cornerRadius = 20.dp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { showAllCommitmentsSheet = true }
+                                .testTag("home_commitments_all_paid")
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .heightIn(min = 32.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.EventRepeat,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "All commitments paid",
+                                    tint = mc.income,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "All ${recurringSummary.postedCount} paid this month",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "View all commitments",
+                                    tint = mc.mutedText,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Track rent, SIPs, EMIs & renewals",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Get reminders and confirm payments in one tap",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = mc.mutedText
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = mc.mutedText
-                            )
                         }
                     }
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_commitments_row")
-                    ) {
-                        items(upcomingCommitments, key = { it.key }) { item ->
-                            CommitmentHorizontalCard(
-                                item = item,
-                                currency = uiState.currency,
-                                hideBalances = uiState.hideBalances,
-                                onPrimaryAction = {
-                                    when (item.source) {
-                                        RecurringItemSource.MANUAL -> item.entity?.let {
-                                            if (item.isPostedForMonth) onEditRecurring(it) else onConfirmRecurring(it)
-                                        }
-                                        RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
-                                        RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
-                                        RecurringItemSource.INSURANCE -> item.insurance?.let(onPayInsurance)
-                                    }
+                    upcomingCommitments.isEmpty() -> {
+                        FintechCard(
+                            contentPadding = 16.dp,
+                            cornerRadius = 20.dp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(onClick = onAddRecurring)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EventRepeat,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Track rent, SIPs, EMIs & renewals",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Get reminders and mark payments as paid in one tap",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = mc.mutedText
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = mc.mutedText
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_commitments_row")
+                        ) {
+                            items(upcomingCommitments, key = { it.key }) { item ->
+                                CommitmentHorizontalCard(
+                                    item = item,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
+                                    onPrimaryAction = {
+                                        when (item.source) {
+                                            RecurringItemSource.MANUAL -> item.entity?.let(onConfirmRecurring)
+                                            RecurringItemSource.LOAN_EMI -> item.loan?.let(onPayLoan)
+                                            RecurringItemSource.CREDIT_CARD -> item.card?.let(onPayCard)
+                                            RecurringItemSource.INSURANCE -> item.insurance?.let(onPayInsurance)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1002,14 +1012,13 @@ fun SpendScreen(
                     hideBalances = uiState.hideBalances
                 ).firstOrNull()
             }
-            val topSharePct = if (monthExpense > 0.0 && topCategory != null) {
-                ((topCategory.value / monthExpense) * 100.0).roundToInt()
-            } else 0
+            val topSharePct = topCategory?.sharePct?.roundToInt()?.coerceIn(0, 100) ?: 0
 
             FintechCard(
                 contentPadding = 0.dp,
+                cornerRadius = 20.dp,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onGoToReports)
                     .testTag("home_insight_card")
             ) {
@@ -1017,7 +1026,7 @@ fun SpendScreen(
                     icon = Icons.Rounded.AutoGraph,
                     iconTint = if (topInsight?.isWarning == true) mc.danger else MaterialTheme.colorScheme.primary,
                     title = if (topCategory != null) {
-                        "Top spend: ${topCategory.key} ($topSharePct%)"
+                        "Top spend: ${topCategory.category} ($topSharePct%)"
                     } else {
                         "Financial Insights"
                     },
@@ -1243,7 +1252,7 @@ fun SpendScreen(
                                     )
                                 } else if (!item.isPostedForMonth) {
                                     Text(
-                                        text = if (item.source == RecurringItemSource.MANUAL) "Confirm" else "Pay",
+                                        text = "Mark as paid",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
@@ -1403,18 +1412,33 @@ private fun CommitmentHorizontalCard(
         item.isDueSoon -> mc.danger
         else -> MaterialTheme.colorScheme.primary
     }
+    val duePillText = when {
+        item.isPostedForMonth -> "Paid"
+        item.dueDateYmd.isNotBlank() -> "Due ${MoneyUtils.formatDueShortDate(item.dueDateYmd)}"
+        else -> item.dueLabel
+    }
+    val formattedAmount = if (hideBalances) {
+        "${currency}••••"
+    } else {
+        MoneyUtils.formatMoneyExact2(item.amount, currency)
+    }
 
     Surface(
         modifier = Modifier
-            .width(166.dp)
+            .width(178.dp)
             .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onPrimaryAction)
             .testTag("home_commitment_${item.key}"),
         shape = RoundedCornerShape(20.dp),
         color = mc.cardBackground,
+        shadowElevation = if (mc.isDark) 0.dp else 2.dp,
         border = BorderStroke(
             width = 1.dp,
-            color = if (item.isPendingConfirmation) mc.warning.copy(alpha = 0.55f) else mc.dividerLine.copy(alpha = 0.72f)
+            color = if (item.isPendingConfirmation) {
+                mc.warning.copy(alpha = 0.60f)
+            } else {
+                mc.dividerLine.copy(alpha = if (mc.isDark) 0.72f else 0.95f)
+            }
         )
     ) {
         Column(
@@ -1426,16 +1450,17 @@ private fun CommitmentHorizontalCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val explicitDate = if (item.dueDateYmd.isNotBlank()) MoneyUtils.formatDisplayDate(item.dueDateYmd) else "Day ${item.dayOfMonth}"
                 Surface(
                     shape = CircleShape,
-                    color = statusColor.copy(alpha = 0.15f)
+                    color = statusColor.copy(alpha = if (mc.isDark) 0.16f else 0.12f)
                 ) {
                     Text(
-                        text = if (item.isPostedForMonth) "Paid" else explicitDate,
+                        text = duePillText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -1457,26 +1482,47 @@ private fun CommitmentHorizontalCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                minLines = 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
             Text(
-                text = MoneyUtils.displayMoney(item.amount, currency, hideBalances, compact = abs(item.amount) >= 100000),
-                style = MoneyTextStyles.rowAmount.copy(fontSize = 16.sp),
+                text = formattedAmount,
+                style = MoneyTextStyles.rowAmount.copy(fontSize = 15.5.sp),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Text(
-                text = item.dueLabel,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (item.isPendingConfirmation) FontWeight.Bold else FontWeight.Medium,
-                color = if (item.isPendingConfirmation) mc.warning else mc.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = mc.dividerLine.copy(alpha = 0.6f)
             )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = if (item.isPostedForMonth) Icons.Rounded.CheckCircle else Icons.Rounded.TaskAlt,
+                    contentDescription = null,
+                    tint = if (item.isPostedForMonth) mc.income else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (item.isPostedForMonth) "Paid" else "Mark as paid",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (item.isPostedForMonth) mc.income else MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -1491,10 +1537,10 @@ private fun HomeTransactionRow(
     val cat = uiState.categoryInfo(tx.category)
     val catColor = parseHexColor(cat.colorHex)
     val pmName = uiState.paymentModeName(tx.paymentMode)
+    // Phase 4: clean "Category · Account" subtitle on Home (no truncated dates)
     val subtitle = buildString {
         append(tx.category)
         if (pmName.isNotBlank()) append(" · $pmName")
-        append(" · ${MoneyUtils.friendlyDateHeader(tx.date.trim().take(10))}")
     }
     val amountColor = if (tx.isIncome) mc.income else MaterialTheme.colorScheme.onSurface
     val amountText = if (uiState.hideBalances) {
@@ -1507,7 +1553,8 @@ private fun HomeTransactionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("home_tx_${tx.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1526,7 +1573,7 @@ private fun HomeTransactionRow(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
@@ -1539,11 +1586,20 @@ private fun HomeTransactionRow(
             )
         }
 
-        Text(
-            text = amountText,
-            style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
-            color = amountColor,
-            maxLines = 1
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = amountText,
+                style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
+                color = amountColor,
+                maxLines = 1
+            )
+            if (tx.isIncome) {
+                Text(
+                    text = "Income",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = mc.income
+                )
+            }
+        }
     }
 }

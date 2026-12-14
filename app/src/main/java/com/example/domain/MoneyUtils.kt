@@ -673,6 +673,26 @@ object MoneyUtils {
         return "$dow, ${formatDisplayDate(clean)}"
     }
 
+    /** Standardized app-wide human-readable date format: "Sun, 13 Dec". */
+    fun formatShortDate(ymd: String): String {
+        val clean = ymd.trim().take(10)
+        if (!isValidYmd(clean)) return formatDisplayDate(ymd)
+        val parts = clean.split("-")
+        val c = Calendar.getInstance()
+        c.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
+        return SimpleDateFormat("EEE, d MMM", Locale.US).format(c.time)
+    }
+
+    /** Compact day + month due date format: "3 Jan". */
+    fun formatDueShortDate(ymd: String): String {
+        val clean = ymd.trim().take(10)
+        if (!isValidYmd(clean)) return formatDisplayDate(ymd)
+        val parts = clean.split("-")
+        val c = Calendar.getInstance()
+        c.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
+        return SimpleDateFormat("d MMM", Locale.US).format(c.time)
+    }
+
     fun todayDayOfMonth(): Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
 
     data class DueInfo(val daysUntil: Int, val label: String)
