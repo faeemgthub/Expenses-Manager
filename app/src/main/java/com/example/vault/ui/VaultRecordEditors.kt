@@ -20,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountEntity
+import com.example.domain.MoneyUtils
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.data.*
@@ -87,7 +89,13 @@ fun VaultMemberEditorSheet(
                 relationship = it
                 if (it == "Self") consentConfirmed = true
             }
-            VaultFormField(dob, { dob = it }, "Date of Birth", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Date of Birth",
+                dateYmd = dob,
+                onDateSelected = { dob = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select DOB (DD-MM-YYYY)"
+            )
             VaultFormField(mobile, { mobile = it }, "Mobile Number", keyboardType = KeyboardType.Phone)
             VaultFormField(email, { email = it }, "Email Address", keyboardType = KeyboardType.Email)
             VaultFormField(address, { address = it }, "Residential Address", singleLine = false, minLines = 2)
@@ -239,7 +247,12 @@ fun VaultBankAccountEditorSheet(
             VaultFormField(jointHolder, { jointHolder = it }, "Joint Account Holder (Optional)")
             VaultFormField(balanceText, { balanceText = it }, "Approximate Current Balance", keyboardType = KeyboardType.Decimal)
             if (accountType.contains("Deposit", ignoreCase = true)) {
-                VaultFormField(maturityDate, { maturityDate = it }, "FD / RD Maturity Date", placeholder = "YYYY-MM-DD")
+                DatePickerField(
+                    label = "FD / RD Maturity Date",
+                    dateYmd = maturityDate,
+                    onDateSelected = { maturityDate = it },
+                    placeholder = "Select date (DD-MM-YYYY)"
+                )
             }
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
@@ -247,7 +260,13 @@ fun VaultBankAccountEditorSheet(
             VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
             VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
             VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact", keyboardType = KeyboardType.Phone)
-            VaultFormField(nomineeVerified, { nomineeVerified = it }, "Nomination Last Verified Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Nomination Last Verified Date",
+                dateYmd = nomineeVerified,
+                onDateSelected = { nomineeVerified = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             VaultFormField(webUrl, { webUrl = it }, "Internet Banking Website", placeholder = "https://...")
@@ -375,15 +394,32 @@ fun VaultInvestmentEditorSheet(
             VaultFormField(holder, { holder = it }, "Holder Name")
             VaultFormField(jointHolder, { jointHolder = it }, "Joint Holder (Optional)")
             VaultFormField(valueText, { valueText = it }, "Approximate Value / Corpus", keyboardType = KeyboardType.Decimal)
-            VaultFormField(statementDate, { statementDate = it }, "Latest Statement Date", placeholder = "YYYY-MM-DD")
-            VaultFormField(maturityDate, { maturityDate = it }, "Maturity Date (PPF / Bonds / SGB)", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Latest Statement Date",
+                dateYmd = statementDate,
+                onDateSelected = { statementDate = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
+            DatePickerField(
+                label = "Maturity Date (PPF / Bonds / SGB)",
+                dateYmd = maturityDate,
+                onDateSelected = { maturityDate = it },
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             Text("Nominee & Support", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
             VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
             VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact")
-            VaultFormField(nomineeVerified, { nomineeVerified = it }, "Nomination Verified Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Nomination Verified Date",
+                dateYmd = nomineeVerified,
+                onDateSelected = { nomineeVerified = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
             VaultFormField(supportContact, { supportContact = it }, if (activeCat == "EPF") "Employer HR Contact" else "Support / Broker Contact")
             VaultFormField(notes, { notes = it }, "Notes", singleLine = false, minLines = 2)
             VaultVerificationSelector(status) { status = it }
@@ -500,16 +536,37 @@ fun VaultInsuranceEditorSheet(
             VaultFormField(sumAssuredText, { sumAssuredText = it }, if (section == "Health") "Sum Insured" else "Sum Assured", keyboardType = KeyboardType.Decimal)
             VaultFormField(premiumText, { premiumText = it }, "Premium Amount", keyboardType = KeyboardType.Decimal)
             VaultChipSelector("Premium Frequency", listOf("Yearly", "Half-Yearly", "Quarterly", "Monthly", "Single Pay"), frequency) { frequency = it }
-            VaultFormField(commencement, { commencement = it }, "Policy Commencement Date", placeholder = "YYYY-MM-DD")
-            VaultFormField(nextDue, { nextDue = it }, "Next Premium / Renewal Date", placeholder = "YYYY-MM-DD")
-            VaultFormField(expiry, { expiry = it }, "Policy Expiry / Maturity Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Policy Commencement Date",
+                dateYmd = commencement,
+                onDateSelected = { commencement = it },
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
+            DatePickerField(
+                label = "Next Premium / Renewal Date",
+                dateYmd = nextDue,
+                onDateSelected = { nextDue = it },
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
+            DatePickerField(
+                label = "Policy Expiry / Maturity Date",
+                dateYmd = expiry,
+                onDateSelected = { expiry = it },
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
 
             HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
             Text("Nominee & Claim Assistance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             VaultFormField(nomineeName, { nomineeName = it }, "Nominee Name")
             VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
             VaultFormField(nomineeContact, { nomineeContact = it }, "Nominee Contact")
-            VaultFormField(nomineeVerified, { nomineeVerified = it }, "Nominee Verified Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Nominee Verified Date",
+                dateYmd = nomineeVerified,
+                onDateSelected = { nomineeVerified = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
             VaultFormField(beneficiary, { beneficiary = it }, "Beneficiary / MWP Act Details (Optional)")
             if (section == "Health") {
                 VaultFormField(tpa, { tpa = it }, "TPA & Cashless Network Information")

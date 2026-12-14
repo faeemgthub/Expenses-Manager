@@ -82,7 +82,7 @@ fun buildCategoryBreakdown(
     uiState: ExpenseUiState,
     isIncome: Boolean = false
 ): List<CategoryBreakdownItem> {
-    val filtered = transactions.filter { it.isIncome == isIncome }
+    val filtered = transactions.filter { if (isIncome) it.isIncome else MoneyUtils.isOperatingExpense(it) }
     val grandTotal = filtered.sumOf { it.amount }
     if (grandTotal <= 0.0) return emptyList()
     return filtered.groupBy { it.category }

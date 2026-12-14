@@ -119,7 +119,7 @@ object PdfStatementGenerator {
         val (prevY, prevM) = MoneyUtils.prevYearMonth(year, month)
         val prevKey = MoneyUtils.yearMonthKey(prevY, prevM)
         val monthLabel = MoneyUtils.monthLongLabel(year, month)
-        val genDate = SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US).format(Date())
+        val genDate = MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis())
         val currencyCode = MoneyUtils.currencyCode(state.currency)
 
         val items = state.transactions
@@ -128,16 +128,16 @@ object PdfStatementGenerator {
         val prevItems = state.transactions.filter { it.date.startsWith(prevKey) }
 
         val inc = items.filter { it.isIncome }.sumOf { it.amount }
-        val exp = items.filter { !it.isIncome }.sumOf { it.amount }
+        val exp = items.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
         val net = inc - exp
         val prevInc = prevItems.filter { it.isIncome }.sumOf { it.amount }
-        val prevExp = prevItems.filter { !it.isIncome }.sumOf { it.amount }
+        val prevExp = prevItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
         val incDelta = MoneyUtils.pctChange(inc, prevInc)
         val expDelta = MoneyUtils.pctChange(exp, prevExp)
         val savingsRate = if (inc > 0) (net / inc * 100.0) else null
 
         data class CatRow(val name: String, val entries: Int, val amount: Double, val share: Double, val perEntry: Double, val colorInt: Int)
-        val expCats = items.filter { !it.isIncome }.groupBy { it.category }.map { (catName, list) ->
+        val expCats = items.filter { MoneyUtils.isOperatingExpense(it) }.groupBy { it.category }.map { (catName, list) ->
             val sum = list.sumOf { it.amount }
             val col = try { Color.parseColor(state.categoryInfo(catName).colorHex) } catch (_: Exception) { SLATE }
             CatRow(catName, list.size, sum, if (exp > 0) sum / exp * 100.0 else 0.0, sum / list.size, col)
@@ -323,7 +323,7 @@ object PdfStatementGenerator {
 
             items.take(((795f - y) / 18f).toInt().coerceAtLeast(0)).forEach { tx ->
                 y += 16f
-                drawText(c, tx.date, 34f, y, 8f, false, TEXT_DARK)
+                drawText(c, MoneyUtils.formatDisplayDate(tx.date), 34f, y, 8f, false, TEXT_DARK)
                 drawText(c, tx.note.ifBlank { tx.category }, 104f, y, 8f, false, TEXT_DARK, maxWidth = 156f)
                 drawText(c, tx.category, 268f, y, 8f, false, TEXT_DARK, maxWidth = 98f)
                 drawText(c, state.paymentModeName(tx.paymentMode).ifBlank { "-" }, 374f, y, 8f, false, TEXT_DARK, maxWidth = 100f)
@@ -396,7 +396,7 @@ object PdfStatementGenerator {
             val mList = state.transactions.filter { it.date.startsWith(mk) }
             if (mList.isEmpty() && offset != 0) continue
             val mInc = mList.filter { it.isIncome }.sumOf { it.amount }
-            val mExp = mList.filter { !it.isIncome }.sumOf { it.amount }
+            val mExp = mList.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
             val mNet = mInc - mExp
             totEntries += mList.size
             totInc6 += mInc
@@ -440,7 +440,7 @@ object PdfStatementGenerator {
             largest.forEach { tx ->
                 if (y2 > 790f) return@forEach
                 y2 += 17f
-                drawText(c, tx.date, 34f, y2, 8f, false, TEXT_DARK)
+                drawText(c, MoneyUtils.formatDisplayDate(tx.date), 34f, y2, 8f, false, TEXT_DARK)
                 drawText(c, tx.note.ifBlank { tx.category }, 104f, y2, 8f, false, TEXT_DARK, maxWidth = 156f)
                 drawText(c, tx.category, 268f, y2, 8f, false, TEXT_DARK, maxWidth = 98f)
                 drawText(c, state.paymentModeName(tx.paymentMode).ifBlank { "-" }, 374f, y2, 8f, false, TEXT_DARK, maxWidth = 100f)

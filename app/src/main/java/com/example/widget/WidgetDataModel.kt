@@ -158,12 +158,12 @@ fun computeWidgetFinancialSnapshot(
     val split = MoneyUtils.splitBankAndCash(accounts)
     val uniqueTxs = transactions.distinctBy { it.id }
 
-    val todayExpenses = uniqueTxs.filter { !it.isIncome && it.date.trim().take(10) == todayYmd }
+    val todayExpenses = uniqueTxs.filter { MoneyUtils.isOperatingExpense(it) && it.date.trim().take(10) == todayYmd }
     val todaySpent = MoneyUtils.round2(todayExpenses.sumOf { it.amount })
     val todayCount = todayExpenses.size
 
     val yesterdaySpent = MoneyUtils.round2(
-        uniqueTxs.filter { !it.isIncome && it.date.trim().take(10) == yesterdayYmd }.sumOf { it.amount }
+        uniqueTxs.filter { MoneyUtils.isOperatingExpense(it) && it.date.trim().take(10) == yesterdayYmd }.sumOf { it.amount }
     )
     val todayDeltaPct = if (yesterdaySpent > 0.01 && todaySpent > 0.0) {
         MoneyUtils.pctChange(todaySpent, yesterdaySpent)?.roundToInt()
@@ -171,7 +171,7 @@ fun computeWidgetFinancialSnapshot(
 
     val monthTxs = uniqueTxs.filter { it.date.trim().startsWith(monthPrefix) }
     val monthIncome = MoneyUtils.round2(monthTxs.filter { it.isIncome }.sumOf { it.amount })
-    val monthExpense = MoneyUtils.round2(monthTxs.filter { !it.isIncome }.sumOf { it.amount })
+    val monthExpense = MoneyUtils.round2(monthTxs.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount })
 
     val budgetRemaining = if (prefs.monthlyBudget > 0.0) {
         MoneyUtils.subMoney(prefs.monthlyBudget, monthExpense)

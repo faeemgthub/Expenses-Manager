@@ -117,7 +117,7 @@ fun InsightsScreen(
     }
 
     val curIncome = remember(monthTxs) { monthTxs.filter { it.isIncome }.sumOf { it.amount } }
-    val curExpense = remember(monthTxs) { monthTxs.filter { !it.isIncome }.sumOf { it.amount } }
+    val curExpense = remember(monthTxs) { monthTxs.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
     val curNet = MoneyUtils.subMoney(curIncome, curExpense)
     val savingsRatePct = if (curIncome > 0.0) ((curNet / curIncome) * 100.0).roundToInt() else null
 
@@ -129,7 +129,7 @@ fun InsightsScreen(
     // Previous month category totals for MoM % badges
     val prevCatMap = remember(prevMonthTxs, showIncomeBreakdown) {
         prevMonthTxs
-            .filter { it.isIncome == showIncomeBreakdown }
+            .filter { if (showIncomeBreakdown) it.isIncome else MoneyUtils.isOperatingExpense(it) }
             .groupBy { it.category }
             .mapValues { e -> e.value.sumOf { it.amount } }
     }
@@ -148,7 +148,8 @@ fun InsightsScreen(
             var exp = 0.0
             uiState.transactions.forEach { tx ->
                 if (tx.date.startsWith(k)) {
-                    if (tx.isIncome) inc += tx.amount else exp += tx.amount
+                    if (tx.isIncome) inc += tx.amount
+                    else if (MoneyUtils.isOperatingExpense(tx)) exp += tx.amount
                 }
             }
             MonthTrendPoint(MoneyUtils.monthShortLabel(y, m), inc, exp)
@@ -897,7 +898,7 @@ fun InsightsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${(ratio * 100f).roundToInt()}% reached" + if (goal.targetDate.isNotBlank()) " · ${goal.targetDate}$need" else "",
+                                        text = "${(ratio * 100f).roundToInt()}% reached" + if (goal.targetDate.isNotBlank()) " · ${MoneyUtils.formatDisplayDate(goal.targetDate)}$need" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = mc.mutedText,
                                         modifier = Modifier.weight(1f)

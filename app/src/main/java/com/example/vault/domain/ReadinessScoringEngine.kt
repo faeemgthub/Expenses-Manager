@@ -216,7 +216,8 @@ object ReadinessScoringEngine {
         confirmedChecklistKeys: Set<String> = emptySet(),
         lastVaultReportAt: Long = 0L,
         reviewIntervals: ReviewIntervalConfig = ReviewIntervalConfig(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        nominees: List<VaultNominee> = emptyList()
     ): FamilyReadinessAssessment {
         val scopeKey = scopeKeyFor(selectedMemberId)
         val selectedMember = selectedMemberId?.let { id -> members.firstOrNull { it.id == id } }
@@ -240,7 +241,8 @@ object ReadinessScoringEngine {
             confirmedChecklistKeys = confirmedChecklistKeys,
             lastVaultReportAt = lastVaultReportAt,
             reviewIntervals = reviewIntervals,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            nominees = nominees
         )
 
         // Compute per-member readiness scores (avoiding naive arithmetic averaging for family-wide score)
@@ -264,7 +266,8 @@ object ReadinessScoringEngine {
                 confirmedChecklistKeys = confirmedChecklistKeys,
                 lastVaultReportAt = lastVaultReportAt,
                 reviewIntervals = reviewIntervals,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                nominees = nominees
             )
             val memberRecords = countRecordsForMember(member, bankAccounts, investments, insurances, assets, liabilities, documents)
             MemberReadinessSummary(
@@ -302,7 +305,8 @@ object ReadinessScoringEngine {
         confirmedChecklistKeys: Set<String>,
         lastVaultReportAt: Long,
         reviewIntervals: ReviewIntervalConfig,
-        nowMillis: Long
+        nowMillis: Long,
+        nominees: List<VaultNominee> = emptyList()
     ): FamilyReadinessAssessment {
         // Filter records for the selected member (including shared/joint records where they are named)
         // For Entire Family (selectedMember == null), evaluate deduplicated unique records ONCE!
@@ -1165,9 +1169,30 @@ object ReadinessScoringEngine {
             note = "Nomination facilitates payout/transmission but does not automatically establish legal ownership under all succession laws."
         ) {
             val checks = mutableListOf<ReadinessCheckItem>()
+            val nomByKey = nominees.groupBy { it.recordType to it.recordId }
+
+            fun isRecordNomineeResolved(recordType: String, recordId: Long, legacyName: String): Boolean {
+                val list = nomByKey[recordType to recordId].orEmpty()
+                if (list.any { it.status == VaultNomineeStatus.NOT_APPLICABLE }) return true
+                val active = list.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }
+                if (active.isNotEmpty()) {
+                    return active.all { !it.isMinor || it.guardianName.isNotBlank() }
+                }
+                return legacyName.isNotBlank()
+            }
+
+            fun latestVerifiedDateForRecord(recordType: String, recordId: Long, legacyName: String, legacyVerifiedDate: String): String? {
+                val list = nomByKey[recordType to recordId].orEmpty()
+                if (list.any { it.status == VaultNomineeStatus.NOT_APPLICABLE }) return null
+                val active = list.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }
+                if (active.isNotEmpty()) {
+                    return active.map { it.verifiedDate }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
+                }
+                return if (legacyName.isNotBlank()) legacyVerifiedDate else null
+            }
 
             // 1. Bank nominees (2.5)
-            val banksWithNom = banks.count { it.nomineeName.isNotBlank() }
+            val banksWithNom = banks.count { isRecordNomineeResolved(VaultNomineeRecordType.BANK, it.id, it.nomineeName) }
             val bankNomRatio = ratio(banksWithNom, banks.size)
             checks += checkItem(
                 id = "nom_banks",
@@ -1183,7 +1208,7 @@ object ReadinessScoringEngine {
                 action = if (bankNomRatio >= 1.0) "" else "Record nominee on ${banks.size - banksWithNom} bank account(s)",
                 record = if (banks.isEmpty()) "No banks recorded" else "$banksWithNom/${banks.size} nominated"
             )
-            val missingBankNom = banks.filter { it.nomineeName.isBlank() }
+            val missingBankNom = banks.filter { !isRecordNomineeResolved(VaultNomineeRecordType.BANK, it.id, it.nomineeName) }
             if (missingBankNom.isNotEmpty()) {
                 criticalGaps += CriticalGapAlert(
                     id = "gap_bank_nominee",
@@ -1191,13 +1216,13 @@ object ReadinessScoringEngine {
                     detail = "Accounts without a registered nominee often require lengthy succession certificates to claim funds.",
                     affectedRecords = missingBankNom.take(3).joinToString { "${it.bankName} (${it.accountType})" },
                     legalClarification = "A bank nominee receives funds as custodian; final legal entitlement follows succession law or a valid Will.",
-                    targetSection = VaultSection.BANKS,
+                    targetSection = VaultSection.NOMINEES,
                     actionLabel = "Add Nominee"
                 )
             }
 
             // 2. Insurance nominees (2.5)
-            val insWithNom = ins.count { it.nomineeName.isNotBlank() }
+            val insWithNom = ins.count { isRecordNomineeResolved(VaultNomineeRecordType.INSURANCE, it.id, it.nomineeName) }
             val insNomRatio = ratio(insWithNom, ins.size)
             checks += checkItem(
                 id = "nom_insurance",
@@ -1213,14 +1238,14 @@ object ReadinessScoringEngine {
                 action = if (insNomRatio >= 1.0) "" else "Record nominee on ${ins.size - insWithNom} insurance policy(s)",
                 record = if (ins.isEmpty()) "No policies recorded" else "$insWithNom/${ins.size} nominated"
             )
-            val missingInsNom = ins.filter { it.nomineeName.isBlank() }
+            val missingInsNom = ins.filter { !isRecordNomineeResolved(VaultNomineeRecordType.INSURANCE, it.id, it.nomineeName) }
             if (missingInsNom.isNotEmpty()) {
                 criticalGaps += CriticalGapAlert(
                     id = "gap_ins_nominee",
                     title = "${missingInsNom.size} insurance policy(s) missing nominee details",
                     detail = "Claims on life and accident policies require clearly recorded nominee details.",
                     affectedRecords = missingInsNom.take(3).joinToString { "${it.insurer} (${it.section})" },
-                    targetSection = VaultSection.INSURANCE,
+                    targetSection = VaultSection.NOMINEES,
                     actionLabel = "Add Nominee"
                 )
                 val hasMissingTermNom = missingInsNom.any { it.section.contains("Term", true) || it.section.contains("Life", true) }
@@ -1231,14 +1256,14 @@ object ReadinessScoringEngine {
                     whatIsMissing = if (hasMissingTermNom) "Term life insurance nominee details missing" else "Insurance policy nominee details missing",
                     whyItMatters = "Clear nominee records prevent months of claim settlement delays for dependents.",
                     affectedRecord = missingInsNom.take(3).joinToString { "${it.insurer} (${it.section})" },
-                    howToFix = "Edit the policy and record nominee name, relationship, and verification date.",
-                    targetSection = VaultSection.INSURANCE,
-                    actionLabel = "Update Policy"
+                    howToFix = "Tap Add Nominee on the policy to record nominee name, relationship, allocation %, and verification date.",
+                    targetSection = VaultSection.NOMINEES,
+                    actionLabel = "Add Nominee"
                 )
             }
 
             // 3. Investments & Retirement nominees (2.5)
-            val invWithNom = invs.count { it.nomineeName.isNotBlank() }
+            val invWithNom = invs.count { isRecordNomineeResolved(VaultNomineeRecordType.INVESTMENT, it.id, it.nomineeName) }
             val invNomRatio = ratio(invWithNom, invs.size)
             checks += checkItem(
                 id = "nom_investments",
@@ -1254,7 +1279,7 @@ object ReadinessScoringEngine {
                 action = if (invNomRatio >= 1.0) "" else "Record nominee on ${invs.size - invWithNom} investment/retirement account(s)",
                 record = if (invs.isEmpty()) "No investments recorded" else "$invWithNom/${invs.size} nominated"
             )
-            val missingInvNom = invs.filter { it.nomineeName.isBlank() }
+            val missingInvNom = invs.filter { !isRecordNomineeResolved(VaultNomineeRecordType.INVESTMENT, it.id, it.nomineeName) }
             if (missingInvNom.isNotEmpty()) {
                 recommendations += ReadinessRecommendation(
                     id = "rec_inv_nominee",
@@ -1263,16 +1288,16 @@ object ReadinessScoringEngine {
                     whatIsMissing = "Investment / retirement nominee information missing (${missingInvNom.size} accounts)",
                     whyItMatters = "EPF e-nomination, NPS PRAN, Demat, and Mutual Fund nominations are vital for smooth transmission.",
                     affectedRecord = missingInvNom.take(3).joinToString { "${it.institutionName} (${it.category})" },
-                    howToFix = "Verify nomination with the institution and record nominee details in Investments.",
-                    targetSection = VaultSection.INVESTMENTS,
-                    actionLabel = "Review Investments"
+                    howToFix = "Verify nomination with the institution and tap Add Nominee in Nominees or Investments.",
+                    targetSection = VaultSection.NOMINEES,
+                    actionLabel = "Add Nominee"
                 )
             }
 
             // 4. Nominee verification date freshness (2.5)
-            val allNominatedDates = banks.filter { it.nomineeName.isNotBlank() }.map { it.nomineeVerifiedDate } +
-                ins.filter { it.nomineeName.isNotBlank() }.map { it.nomineeVerifiedDate } +
-                invs.filter { it.nomineeName.isNotBlank() }.map { it.nomineeVerifiedDate }
+            val allNominatedDates = banks.mapNotNull { latestVerifiedDateForRecord(VaultNomineeRecordType.BANK, it.id, it.nomineeName, it.nomineeVerifiedDate) } +
+                ins.mapNotNull { latestVerifiedDateForRecord(VaultNomineeRecordType.INSURANCE, it.id, it.nomineeName, it.nomineeVerifiedDate) } +
+                invs.mapNotNull { latestVerifiedDateForRecord(VaultNomineeRecordType.INVESTMENT, it.id, it.nomineeName, it.nomineeVerifiedDate) }
             val freshNomDates = allNominatedDates.count { !isDateStale(it, nomCutoffMs) }
             val nomDateRatio = ratio(freshNomDates, allNominatedDates.size)
             checks += checkItem(
@@ -1610,7 +1635,8 @@ object ReadinessScoringEngine {
             contacts = ctcs,
             instructions = instructions,
             lastVaultReportAt = lastVaultReportAt,
-            confirmedKeys = confirmedChecklistKeys
+            confirmedKeys = confirmedChecklistKeys,
+            nominees = nominees
         )
 
         val sortedRecs = recommendations.sortedWith(
@@ -1704,7 +1730,8 @@ object ReadinessScoringEngine {
         contacts: List<VaultContact>,
         instructions: List<VaultInstruction>,
         lastVaultReportAt: Long,
-        confirmedKeys: Set<String>
+        confirmedKeys: Set<String>,
+        nominees: List<VaultNominee> = emptyList()
     ): List<ReadinessChecklistItem> {
         fun item(
             key: String,
@@ -1714,10 +1741,6 @@ object ReadinessScoringEngine {
             evidence: String,
             requiresManual: Boolean = false
         ): ReadinessChecklistItem {
-            val done = if (requiresManual) hasEvidence && confirmedKeys.contains(key)
-            else hasEvidence && (confirmedKeys.contains(key) || true)
-            // Allow manual toggling only when supporting evidence exists; items default to auto-checked
-            // only if evidence is complete AND user hasn't unchecked or needs attestation
             val isCompleted = if (requiresManual) hasEvidence && confirmedKeys.contains(key) else hasEvidence
             return ReadinessChecklistItem(
                 key = key,
@@ -1731,12 +1754,20 @@ object ReadinessScoringEngine {
             )
         }
 
+        val nomByKey = nominees.groupBy { it.recordType to it.recordId }
+        fun hasNom(type: String, id: Long, legacyName: String): Boolean {
+            val list = nomByKey[type to id].orEmpty()
+            if (list.any { it.status == VaultNomineeStatus.NOT_APPLICABLE }) return true
+            if (list.any { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }) return true
+            return legacyName.isNotBlank()
+        }
+
         val hasTerm = insurances.any { it.section.contains("Term", true) || it.section.contains("Life", true) }
         val hasHealth = insurances.any { it.section.contains("Health", true) }
         val allNomineesSet = (banks.isNotEmpty() || insurances.isNotEmpty() || investments.isNotEmpty()) &&
-            banks.all { it.nomineeName.isNotBlank() } &&
-            insurances.all { it.nomineeName.isNotBlank() } &&
-            investments.all { it.nomineeName.isNotBlank() }
+            banks.all { hasNom(VaultNomineeRecordType.BANK, it.id, it.nomineeName) } &&
+            insurances.all { hasNom(VaultNomineeRecordType.INSURANCE, it.id, it.nomineeName) } &&
+            investments.all { hasNom(VaultNomineeRecordType.INVESTMENT, it.id, it.nomineeName) }
         val hasInstructions = instructions.any { !it.isChecklistItem && it.content.isNotBlank() }
         val hasReport = lastVaultReportAt > 0L
 
@@ -1751,7 +1782,7 @@ object ReadinessScoringEngine {
             item("chk_loans", "Loan information updated", ReadinessCategoryKey.LOANS_LIABILITIES, liabilities.isNotEmpty(), if (liabilities.isNotEmpty()) "${liabilities.size} loan/card record(s)" else "Add active loans or cards first", requiresManual = true),
             item("chk_contacts", "Emergency contacts available", ReadinessCategoryKey.EMERGENCY_PREP, contacts.isNotEmpty(), if (contacts.isNotEmpty()) "${contacts.size} emergency contact(s)" else "Add emergency contacts first"),
             item("chk_instructions", "Emergency instructions prepared", ReadinessCategoryKey.EMERGENCY_PREP, hasInstructions, if (hasInstructions) "Emergency instructions written" else "Write family emergency instructions first"),
-            item("chk_report", "Latest family report generated", ReadinessCategoryKey.EMERGENCY_PREP, hasReport, if (hasReport) "Generated on ${formatEpochYmd(lastVaultReportAt)}" else "Generate a Family PDF Report first"),
+            item("chk_report", "Latest family report generated", ReadinessCategoryKey.EMERGENCY_PREP, hasReport, if (hasReport) "Generated on ${MoneyUtils.formatTimestampDmy(lastVaultReportAt)}" else "Generate a Family PDF Report first"),
             item(
                 "family_knows_report_location",
                 "Family members know where the emergency report is stored",

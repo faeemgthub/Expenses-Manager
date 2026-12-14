@@ -65,6 +65,7 @@ data class VaultUiState(
     val contacts: List<VaultContact> = emptyList(),
     val instructions: List<VaultInstruction> = emptyList(),
     val trustedContacts: List<VaultTrustedContact> = emptyList(),
+    val nominees: List<VaultNominee> = emptyList(),
     val auditLogs: List<VaultAuditLog> = emptyList(),
     val expenseAccounts: List<AccountEntity> = emptyList(),
     val expenseLoans: List<LoanEntity> = emptyList(),
@@ -87,7 +88,7 @@ data class VaultUiState(
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ExpenseDatabase.getInstance(application)
-    private val vaultRepo = VaultRepository(db.vaultDao())
+    private val vaultRepo = VaultRepository(db.vaultDao(), db)
     private val expenseDao = db.expenseDao()
     private val prefsRepo = PreferencesRepository(application)
 
@@ -118,7 +119,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val trusted: List<VaultTrustedContact>,
         val audits: List<VaultAuditLog>,
         val snapshots: List<VaultReadinessSnapshotEntity> = emptyList(),
-        val naEntries: List<VaultReadinessNaEntity> = emptyList()
+        val naEntries: List<VaultReadinessNaEntity> = emptyList(),
+        val nominees: List<VaultNominee> = emptyList()
     )
 
     private data class ExpenseDataBundle(
@@ -155,6 +157,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         .combine(vaultRepo.auditLogsFlow) { bundle, logs -> bundle.copy(audits = logs) }
         .combine(vaultRepo.readinessSnapshotsFlow) { bundle, snaps -> bundle.copy(snapshots = snaps) }
         .combine(vaultRepo.readinessNaFlow) { bundle, na -> bundle.copy(naEntries = na) }
+        .combine(vaultRepo.nomineesFlow) { bundle, noms -> bundle.copy(nominees = noms) }
 
     private val expenseFlow = combine(
         expenseDao.observeAccounts(),
@@ -195,7 +198,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             documents = sec.documents,
             contacts = sec.contacts,
             selectedMemberId = ctrl.memberId,
-            lastVaultReportAt = exp.prefs.lastVaultReportAt
+            lastVaultReportAt = exp.prefs.lastVaultReportAt,
+            nominees = sec.nominees
         )
 
         val reviewIntervals = ReviewIntervalConfig(
@@ -225,7 +229,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             confirmedNaByScope = naByScope,
             confirmedChecklistKeys = exp.prefs.readinessChecklistKeys,
             lastVaultReportAt = exp.prefs.lastVaultReportAt,
-            reviewIntervals = reviewIntervals
+            reviewIntervals = reviewIntervals,
+            nominees = sec.nominees
         )
         val scopeSnapshots = sec.snapshots.filter { it.scopeKey == readiness.scopeKey }
         val previousSnapshot = scopeSnapshots.firstOrNull { it.dateYmd != readiness.assessedDateYmd }
@@ -256,6 +261,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             contacts = sec.contacts,
             instructions = sec.instructions,
             trustedContacts = sec.trusted,
+            nominees = sec.nominees,
             auditLogs = sec.audits,
             expenseAccounts = exp.accounts,
             expenseLoans = exp.loans,
@@ -842,6 +848,83 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 "EXPORT_READINESS_PDF",
                 "Generated Family Readiness Report (Score $score/100 · $secLabel)"
             )
+        }
+    }
+
+    // ---- Dedicated Family Legacy Vault Nominee Management ----
+
+    fun saveNominee(
+        nominee: VaultNominee,
+        sourceInsurance: VaultInsurance? = null,
+        onSaved: () -> Unit = {}
+    ) {
+        touchActivity()
+        VaultSecurityManager.detectProhibitedSecret(
+            nominee.notes, nominee.contact, nominee.address, nominee.guardianContact
+        )?.let {
+            showToast(it)
+            return
+        }
+        viewModelScope.launch {
+            // If attaching a nominee to a synced Expense Manager insurance (negative temporary ID),
+            // persist it cleanly in vault_insurances first so the nominee links to a real Vault record ID.
+            var resolvedRecordId = nominee.recordId
+            if (nominee.recordType == VaultNomineeRecordType.INSURANCE && resolvedRecordId < 0L) {
+                val baseIns = sourceInsurance
+                    ?: uiState.value.insurances.firstOrNull { it.id == resolvedRecordId }
+                if (baseIns != null) {
+                    resolvedRecordId = vaultRepo.saveInsuranceReturningId(
+                        baseIns.copy(id = 0L, isFromExpenseManager = false)
+                    )
+                }
+            }
+            val candidate = nominee.copy(recordId = resolvedRecordId)
+            val existingForRecord = vaultRepo.getNomineesForRecord(candidate.recordType, candidate.recordId)
+            val validation = VaultNomineeValidator.validate(candidate, existingForRecord)
+            if (!validation.isValid) {
+                showToast(validation.errorMessage ?: "Invalid nominee details")
+                return@launch
+            }
+            vaultRepo.saveNominee(candidate)
+            val msg = when {
+                candidate.status == VaultNomineeStatus.NOT_APPLICABLE -> "Nomination marked as Not Applicable"
+                validation.warningMessage != null -> "Saved ${candidate.fullName} · ${validation.warningMessage}"
+                else -> "Saved nominee ${candidate.fullName}"
+            }
+            showToast(msg)
+            onSaved()
+        }
+    }
+
+    fun deleteNominee(nominee: VaultNominee) {
+        touchActivity()
+        viewModelScope.launch {
+            vaultRepo.deleteNominee(nominee)
+            showToast("Removed nominee ${nominee.fullName.ifBlank { "entry" }}")
+        }
+    }
+
+    fun markRecordNomineeNotApplicable(
+        recordType: String,
+        recordId: Long,
+        memberId: Long,
+        reason: String = "",
+        sourceInsurance: VaultInsurance? = null
+    ) {
+        touchActivity()
+        viewModelScope.launch {
+            var resolvedRecordId = recordId
+            if (recordType == VaultNomineeRecordType.INSURANCE && resolvedRecordId < 0L) {
+                val baseIns = sourceInsurance
+                    ?: uiState.value.insurances.firstOrNull { it.id == resolvedRecordId }
+                if (baseIns != null) {
+                    resolvedRecordId = vaultRepo.saveInsuranceReturningId(
+                        baseIns.copy(id = 0L, isFromExpenseManager = false)
+                    )
+                }
+            }
+            vaultRepo.markRecordNomineeNotApplicable(recordType, resolvedRecordId, memberId, reason)
+            showToast("Marked nomination as Not Applicable")
         }
     }
 }

@@ -78,7 +78,7 @@ fun SpendingFlowScreen(
 
     val sourceTxs = remember(uiState.transactions, uiState.viewYear, uiState.viewMonth, allTime) {
         val base = if (allTime) uiState.transactions else uiState.transactionsForMonth()
-        base.filter { !it.isIncome && it.amount > 0 }
+        base.filter { MoneyUtils.isOperatingExpense(it) && it.amount > 0 }
     }
 
     val links = remember(sourceTxs, dimension, uiState.categories, uiState.accounts, uiState.cards, uiState.ious) {

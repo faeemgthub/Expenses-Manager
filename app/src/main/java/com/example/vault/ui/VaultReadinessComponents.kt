@@ -193,7 +193,7 @@ fun ReadinessScoreHeroCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Assessed: ${assessment.assessedDateYmd}",
+                        text = "Assessed: ${MoneyUtils.formatDisplayDate(assessment.assessedDateYmd)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = mc.mutedText
                     )
@@ -485,7 +485,7 @@ fun ReadinessCategoryDetailSheet(
                             }
                             Text(
                                 "Record: ${chk.relatedRecord}" +
-                                    if (chk.lastUpdatedAt > 0L) " · Updated ${ReadinessScoringEngine.formatEpochYmd(chk.lastUpdatedAt)}" else "",
+                                    if (chk.lastUpdatedAt > 0L) " · Updated ${MoneyUtils.formatDisplayDate(ReadinessScoringEngine.formatEpochYmd(chk.lastUpdatedAt))}" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = mc.mutedText
                             )
@@ -584,7 +584,7 @@ fun ReadinessTrendHistoryCard(
         val hist = snapshots
             .filter { it.recordedAt >= cutoff }
             .sortedBy { it.recordedAt }
-            .map { it.dateYmd.takeLast(5) to it.overallScore }
+            .map { MoneyUtils.formatDisplayDate(it.dateYmd).take(5) to it.overallScore }
         if (hist.isEmpty()) listOf("Now" to currentScore) else hist
     }
 
@@ -601,7 +601,7 @@ fun ReadinessTrendHistoryCard(
                         if (delta == null) "Save snapshots to track preparedness progress over time"
                         else {
                             val sign = if (delta.delta >= 0) "+" else ""
-                            "Previous (${delta.previousDateYmd}): ${delta.previousScore} → Now: ${delta.currentScore} ($sign${delta.delta} pts)"
+                            "Previous (${MoneyUtils.formatDisplayDate(delta.previousDateYmd)}): ${delta.previousScore} → Now: ${delta.currentScore} ($sign${delta.delta} pts)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {

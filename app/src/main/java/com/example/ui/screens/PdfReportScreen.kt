@@ -56,7 +56,7 @@ fun PdfReportScreen(
     val (prevY, prevM) = MoneyUtils.prevYearMonth(year, month)
     val prevKey = MoneyUtils.yearMonthKey(prevY, prevM)
     val monthLabel = MoneyUtils.monthLongLabel(year, month)
-    val genDate = remember { SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US).format(Date()) }
+    val genDate = remember { MoneyUtils.formatTimestampDmyTime(System.currentTimeMillis()) }
     val currencyCode = MoneyUtils.currencyCode(uiState.currency)
 
     val items = remember(uiState.transactions, key) {
@@ -68,17 +68,17 @@ fun PdfReportScreen(
     }
 
     val inc = items.filter { it.isIncome }.sumOf { it.amount }
-    val exp = items.filter { !it.isIncome }.sumOf { it.amount }
+    val exp = items.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
     val net = inc - exp
     val prevInc = prevItems.filter { it.isIncome }.sumOf { it.amount }
-    val prevExp = prevItems.filter { !it.isIncome }.sumOf { it.amount }
+    val prevExp = prevItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
     val incDelta = MoneyUtils.pctChange(inc, prevInc)
     val expDelta = MoneyUtils.pctChange(exp, prevExp)
     val savingsRate = if (inc > 0) (net / inc * 100.0) else null
 
     data class ReportCatRow(val name: String, val color: Color, val entries: Int, val amount: Double, val share: Double, val perEntry: Double)
     val expCats = remember(items, uiState.categories) {
-        items.filter { !it.isIncome }.groupBy { it.category }.map { (catName, list) ->
+        items.filter { MoneyUtils.isOperatingExpense(it) }.groupBy { it.category }.map { (catName, list) ->
             val sum = list.sumOf { it.amount }
             ReportCatRow(
                 name = catName,
@@ -119,7 +119,7 @@ fun PdfReportScreen(
             if (mList.isEmpty() && offset != 0) null
             else {
                 val mi = mList.filter { it.isIncome }.sumOf { it.amount }
-                val me = mList.filter { !it.isIncome }.sumOf { it.amount }
+                val me = mList.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
                 MonthlyFlowRow(MoneyUtils.monthLongLabel(cy, cm), mList.size, mi, me, mi - me)
             }
         }
@@ -620,7 +620,7 @@ private fun TransactionMiniTable(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${tx.date} · ${tx.category}",
+                            text = "${MoneyUtils.formatDisplayDate(tx.date)} · ${tx.category}",
                             fontSize = 9.sp,
                             color = Color(0xFF6B7280),
                             maxLines = 1

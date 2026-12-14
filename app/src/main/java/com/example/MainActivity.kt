@@ -93,7 +93,6 @@ private data class ExportPayload(
 class MainActivity : ComponentActivity() {
     private val viewModel: ExpenseViewModel by viewModels()
     private val vaultViewModel: VaultViewModel by viewModels()
-    private val pendingSharedSms = mutableStateOf<String?>(null)
     private val pendingOpenUpdate = mutableStateOf(false)
     private val pendingQuickAddMode = mutableStateOf<String?>(null)
     private val pendingWidgetRoute = mutableStateOf<Pair<Int, String>?>(null)
@@ -129,8 +128,6 @@ class MainActivity : ComponentActivity() {
                 ExpenseManagerApp(
                     viewModel = viewModel,
                     vaultViewModel = vaultViewModel,
-                    sharedSmsText = pendingSharedSms.value,
-                    onConsumeSharedSms = { pendingSharedSms.value = null },
                     openUpdateRequested = pendingOpenUpdate.value,
                     onConsumeOpenUpdate = { pendingOpenUpdate.value = false },
                     quickAddModeFromWidget = pendingQuickAddMode.value,
@@ -176,11 +173,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let {
-                pendingSharedSms.value = it
-            }
-        }
         if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE, false) == true) {
             pendingOpenUpdate.value = true
         }
@@ -213,8 +205,6 @@ class MainActivity : ComponentActivity() {
 private fun ExpenseManagerApp(
     viewModel: ExpenseViewModel,
     vaultViewModel: VaultViewModel,
-    sharedSmsText: String?,
-    onConsumeSharedSms: () -> Unit,
     openUpdateRequested: Boolean,
     onConsumeOpenUpdate: () -> Unit,
     quickAddModeFromWidget: String?,
@@ -288,7 +278,6 @@ private fun ExpenseManagerApp(
     var editingTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var addSheetInitialMode by remember { mutableStateOf(AddSheetMode.EXPENSE) }
     var addSheetInitialPm by remember { mutableStateOf<String?>(null) }
-    var smsPrefill by remember { mutableStateOf("") }
     var ocrAmountPrefill by remember { mutableStateOf("") }
     var ocrNotePrefill by remember { mutableStateOf("") }
     var ocrDatePrefill by remember { mutableStateOf("") }
@@ -347,7 +336,6 @@ private fun ExpenseManagerApp(
                     editingTx = null
                     addSheetInitialMode = AddSheetMode.EXPENSE
                     addSheetInitialPm = null
-                    smsPrefill = ""
                     ocrAmountPrefill = parsed.amount?.let {
                         if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
                     } ?: ""
@@ -366,18 +354,6 @@ private fun ExpenseManagerApp(
         receiptPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
-    }
-
-    // Open SMS sheet automatically when text is shared into app
-    LaunchedEffect(sharedSmsText) {
-        if (!sharedSmsText.isNullOrBlank()) {
-            editingTx = null
-            addSheetInitialMode = AddSheetMode.SMS
-            addSheetInitialPm = null
-            smsPrefill = sharedSmsText
-            showAddTxSheet = true
-            onConsumeSharedSms()
-        }
     }
 
     // Open update sheet when user taps the update notification
@@ -402,7 +378,6 @@ private fun ExpenseManagerApp(
     LaunchedEffect(quickAddModeFromWidget, uiState.isInitialized) {
         if (uiState.isInitialized && !quickAddModeFromWidget.isNullOrBlank()) {
             editingTx = null
-            smsPrefill = ""
             when (quickAddModeFromWidget) {
                 "INCOME" -> {
                     addSheetInitialMode = AddSheetMode.INCOME
@@ -462,7 +437,6 @@ private fun ExpenseManagerApp(
                 WidgetRoute.ADD_EXPENSE -> {
                     clearOcrPrefills()
                     editingTx = null
-                    smsPrefill = ""
                     addSheetInitialMode = AddSheetMode.EXPENSE
                     addSheetInitialPm = null
                     viewModel.selectTab(MainTab.SPEND)
@@ -471,7 +445,6 @@ private fun ExpenseManagerApp(
                 WidgetRoute.ADD_INCOME -> {
                     clearOcrPrefills()
                     editingTx = null
-                    smsPrefill = ""
                     addSheetInitialMode = AddSheetMode.INCOME
                     addSheetInitialPm = null
                     viewModel.selectTab(MainTab.SPEND)
@@ -773,7 +746,6 @@ private fun ExpenseManagerApp(
                                         editingTx = null
                                         addSheetInitialMode = AddSheetMode.EXPENSE
                                         addSheetInitialPm = null
-                                        smsPrefill = ""
                                         showAddTxSheet = true
                                     }
                                 },
@@ -835,7 +807,6 @@ private fun ExpenseManagerApp(
                                             editingTx = null
                                             addSheetInitialMode = mode
                                             addSheetInitialPm = pmKey
-                                            smsPrefill = ""
                                             showAddTxSheet = true
                                         },
                                         onOpenCardDetail = { card ->
@@ -918,7 +889,6 @@ private fun ExpenseManagerApp(
                                             editingTx = null
                                             addSheetInitialMode = AddSheetMode.EXPENSE
                                             addSheetInitialPm = "c:${card.id}"
-                                            smsPrefill = ""
                                             showAddTxSheet = true
                                         },
                                         onEditTransaction = { tx ->
@@ -997,13 +967,6 @@ private fun ExpenseManagerApp(
                                         onSetCategoryBudget = viewModel::setCategoryBudget,
                                         onAddRecurring = viewModel::addRecurring,
                                         onDeleteRecurring = viewModel::deleteRecurring,
-                                        onOpenSmsImport = {
-                                            clearOcrPrefills()
-                                            editingTx = null
-                                            addSheetInitialMode = AddSheetMode.SMS
-                                            smsPrefill = ""
-                                            showAddTxSheet = true
-                                        },
                                         onScanReceipt = { launchReceiptScanner() },
                                         onPickCsvFile = {
                                             csvPickerLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
@@ -1088,7 +1051,6 @@ private fun ExpenseManagerApp(
                     editing = editingTx,
                     initialMode = addSheetInitialMode,
                     initialPaymentMode = addSheetInitialPm,
-                    initialSmsText = smsPrefill,
                     initialAmount = ocrAmountPrefill,
                     initialNote = ocrNotePrefill,
                     initialDate = ocrDatePrefill,
@@ -1103,7 +1065,6 @@ private fun ExpenseManagerApp(
                     onDeleteTransaction = viewModel::deleteTransaction,
                     onSaveTransfer = viewModel::recordTransfer,
                     onSaveSplit = viewModel::saveSplit,
-                    onParseSms = viewModel::importSmsText,
                     onQuickAddCard = {
                         showAddTxSheet = false
                         viewModel.selectTab(MainTab.DEBTS)

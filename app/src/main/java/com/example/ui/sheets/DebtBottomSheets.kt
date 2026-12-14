@@ -44,9 +44,9 @@ fun DebtBottomSheetHost(
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onSaveAccount: (Long?, String, Double) -> Unit,
     onSaveLoan: (LoanEntity) -> Unit,
-    onPayEmi: (LoanEntity, Double, Double, String) -> Unit,
+    onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
     onSaveCard: (CreditCardEntity) -> Unit,
-    onPayCard: (CreditCardEntity, Double, Boolean, String) -> Unit,
+    onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
     onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
@@ -262,7 +262,7 @@ fun DebtBottomSheetHost(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${tx.date} · ${if (isPayment) "Bill payment" else tx.category}",
+                                            text = "${MoneyUtils.formatDisplayDate(tx.date)} · ${if (isPayment) "Bill payment" else tx.category}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = mc.mutedText
                                         )
@@ -429,21 +429,31 @@ fun DebtBottomSheetHost(
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.PayEmi -> {
+                val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
                 var emiAmt by remember { mutableStateOf(sheet.loan.emi.toString()) }
                 var extraAmt by remember { mutableStateOf("0") }
+                var paidFromKey by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull()?.key ?: "") }
                 var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
                 var err by remember { mutableStateOf("") }
 
                 Text("Pay EMI: ${sheet.loan.name}", style = MaterialTheme.typography.headlineSmall)
                 MoneyTextField(emiAmt, { emiAmt = it }, "EMI amount", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(extraAmt, { extraAmt = it }, "Extra prepayment (optional)", keyboardType = KeyboardType.Decimal)
+                if (bankOptions.isNotEmpty()) {
+                    AccountSelectorButtons(
+                        label = "Pay from account",
+                        options = bankOptions,
+                        selectedKey = paidFromKey,
+                        onSelect = { paidFromKey = it }
+                    )
+                }
                 QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Confirm payment", onClick = {
                     val a = emiAmt.toDoubleOrNull()
                     val x = extraAmt.toDoubleOrNull() ?: 0.0
                     if (a == null || a <= 0) err = "Enter the EMI amount."
-                    else onPayEmi(sheet.loan, a, max(0.0, x), date.ifBlank { MoneyUtils.todayYmd() })
+                    else onPayEmi(sheet.loan, a, max(0.0, x), date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey)
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
@@ -451,6 +461,7 @@ fun DebtBottomSheetHost(
                 val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
                 var payAmt by remember { mutableStateOf(sheet.card.outstanding.toString()) }
                 var paidFromKey by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull()?.key ?: "") }
+                var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
                 var logLedger by remember { mutableStateOf(true) }
                 var err by remember { mutableStateOf("") }
 
@@ -465,15 +476,16 @@ fun DebtBottomSheetHost(
                         onSelect = { paidFromKey = it }
                     )
                 }
+                QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = logLedger, onCheckedChange = { logLedger = it })
-                    Text("Also log this payment in the ledger as a Bills entry", style = MaterialTheme.typography.bodyMedium)
+                    Text("Log bill payment in Activity (excluded from expense totals to avoid double-counting)", style = MaterialTheme.typography.bodySmall)
                 }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Record payment", onClick = {
                     val a = payAmt.toDoubleOrNull()
                     if (a == null || a <= 0) err = "Enter an amount greater than 0."
-                    else onPayCard(sheet.card, a, logLedger, paidFromKey)
+                    else onPayCard(sheet.card, a, logLedger, paidFromKey, date.ifBlank { MoneyUtils.todayYmd() })
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }

@@ -153,7 +153,7 @@ fun TransactionsScreen(
         else scopedTransactions.filter { tx ->
             val tabOk = when (activeTab) {
                 LedgerTab.ALL -> true
-                LedgerTab.EXPENSES -> !tx.isIncome
+                LedgerTab.EXPENSES -> MoneyUtils.isOperatingExpense(tx)
                 LedgerTab.INCOME -> tx.isIncome
                 LedgerTab.TRANSFERS -> false
             }
@@ -205,7 +205,7 @@ fun TransactionsScreen(
         filteredTransactions.filter { it.isIncome }.sumOf { it.amount }
     }
     val summaryExpense = remember(filteredTransactions) {
-        filteredTransactions.filter { !it.isIncome }.sumOf { it.amount }
+        filteredTransactions.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount }
     }
     val summaryNet = MoneyUtils.subMoney(summaryIncome, summaryExpense)
     val summaryTransfer = remember(filteredTransfers) {

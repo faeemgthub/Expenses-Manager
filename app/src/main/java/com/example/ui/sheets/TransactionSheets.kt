@@ -39,7 +39,7 @@ import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
 
-enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT, SMS }
+enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,7 +48,6 @@ fun AddEditTransactionSheetContent(
     editing: TransactionEntity?,
     initialMode: AddSheetMode = AddSheetMode.EXPENSE,
     initialPaymentMode: String? = null,
-    initialSmsText: String = "",
     initialAmount: String = "",
     initialNote: String = "",
     initialDate: String = "",
@@ -60,7 +59,6 @@ fun AddEditTransactionSheetContent(
     onDeleteTransaction: (TransactionEntity) -> Unit = {},
     onSaveTransfer: (String, String, Double, String) -> Unit,
     onSaveSplit: (String, String, String, List<Pair<String, Double>>) -> Unit,
-    onParseSms: (String) -> String?,
     onQuickAddCard: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -141,23 +139,6 @@ fun AddEditTransactionSheetContent(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (mode == AddSheetMode.SPLIT) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else mcSheet.surfacePill,
-                        border = BorderStroke(1.dp, if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary else mcSheet.dividerLine.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { mode = AddSheetMode.SMS }
-                            .testTag("mode_sms")
-                    ) {
-                        Text(
-                            text = "SMS",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (mode == AddSheetMode.SMS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -263,17 +244,6 @@ fun AddEditTransactionSheetContent(
                     onSave = { note, dt, pm, parts ->
                         onSaveSplit(note, dt, pm, parts)
                         onDismiss()
-                    },
-                    onDismiss = onDismiss
-                )
-            }
-            AddSheetMode.SMS -> {
-                BankSmsForm(
-                    initialText = initialSmsText,
-                    onSubmit = { text ->
-                        val err = onParseSms(text)
-                        if (err == null) onDismiss()
-                        err
                     },
                     onDismiss = onDismiss
                 )
@@ -866,41 +836,6 @@ fun SplitBillForm(
             onSave(note.trim(), date.ifBlank { MoneyUtils.todayYmd() }, pmKey, parts)
         },
         modifier = Modifier.testTag("save_split_button")
-    )
-    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-        Text("Cancel", color = mc.mutedText)
-    }
-}
-
-@Composable
-fun BankSmsForm(
-    initialText: String = "",
-    onSubmit: (String) -> String?,
-    onDismiss: () -> Unit
-) {
-    val mc = LocalMoneyColors.current
-    var smsText by remember { mutableStateOf(initialText) }
-    var errorMsg by remember { mutableStateOf("") }
-
-    Text("Paste bank SMS", style = MaterialTheme.typography.titleMedium)
-    MoneyTextField(
-        value = smsText,
-        onValueChange = { smsText = it; errorMsg = "" },
-        label = "Messages (blank line between each)",
-        placeholder = "Rs. 450 debited at Swiggy on 11-12-2026...",
-        singleLine = false,
-        minLines = 5
-    )
-    if (errorMsg.isNotEmpty()) {
-        Text(errorMsg, color = mc.danger, style = MaterialTheme.typography.bodySmall)
-    }
-    PrimaryActionButton(
-        text = "Add",
-        onClick = {
-            val err = onSubmit(smsText)
-            if (err != null) errorMsg = err
-        },
-        modifier = Modifier.testTag("import_sms_button")
     )
     TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
         Text("Cancel", color = mc.mutedText)

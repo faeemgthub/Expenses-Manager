@@ -79,7 +79,6 @@ fun MoreSettingsSheetHost(
     onSetCategoryBudget: (String, Double) -> Unit,
     onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
-    onOpenSmsImport: () -> Unit,
     onPickCsvFile: () -> Unit,
     onExportAllCsv: () -> Unit,
     onExportExcel: () -> Unit,
@@ -652,13 +651,6 @@ fun MoreSettingsSheetHost(
                         )
                         FintechHairlineDivider(horizontalInset = 14.dp)
                         FintechSettingsRow(
-                            icon = Icons.Rounded.Sms,
-                            title = "Paste Bank SMS",
-                            subtitle = "Parse a single SMS alert",
-                            onClick = { onNavigate(null); onOpenSmsImport() }
-                        )
-                        FintechHairlineDivider(horizontalInset = 14.dp)
-                        FintechSettingsRow(
                             icon = Icons.Rounded.TableView,
                             title = "Export All as Excel (.xls)",
                             subtitle = "Spreadsheet with summary & categories",
@@ -923,9 +915,6 @@ private fun formatSyncTimestamp(epochMs: Long): String {
         diffSec < 60L -> "Synced just now"
         diffSec < 3600L -> "Synced ${diffSec / 60L}m ago"
         diffSec < 86_400L -> "Synced ${diffSec / 3600L}h ago"
-        else -> {
-            val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-            "Synced ${fmt.format(Date(epochMs))}"
-        }
+        else -> "Synced ${MoneyUtils.formatTimestampDmyTime(epochMs)}"
     }
 }

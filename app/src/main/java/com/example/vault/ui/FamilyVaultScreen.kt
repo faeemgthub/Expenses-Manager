@@ -92,6 +92,8 @@ fun FamilyVaultScreen(
     }
 
     var activeEditor by remember { mutableStateOf<VaultEditorState?>(null) }
+    var manageNomineesTarget by remember { mutableStateOf<NomineeTargetContext?>(null) }
+    var editNomineeRequest by remember { mutableStateOf<Pair<NomineeTargetContext, VaultNominee?>?>(null) }
     var showPdfExportSheet by remember { mutableStateOf(false) }
     var showChangePasscodeDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
@@ -99,6 +101,20 @@ fun FamilyVaultScreen(
     var pendingBackupPayload by remember { mutableStateOf<String?>(null) }
     var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
     var trustedPreviewTarget by remember { mutableStateOf<VaultTrustedContact?>(null) }
+
+    fun nomineeTargetFromItem(item: com.example.vault.domain.NomineeTrackerItem): NomineeTargetContext {
+        val srcIns = if (item.recordCategoryKey == VaultNomineeRecordType.INSURANCE) {
+            state.insurances.firstOrNull { it.id == item.recordId }
+        } else null
+        return NomineeTargetContext(
+            recordType = item.recordCategoryKey,
+            recordId = item.recordId,
+            memberId = item.memberId,
+            recordTitle = item.recordTitle,
+            recordSubtitle = "${item.recordType} · ${item.memberName}",
+            sourceInsurance = srcIns
+        )
+    }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -302,25 +318,62 @@ fun FamilyVaultScreen(
                     state = state,
                     onAddBank = { activeEditor = VaultEditorState.Bank(null) },
                     onEditBank = { activeEditor = VaultEditorState.Bank(it) },
-                    onDeleteBank = vaultViewModel::deleteBankAccount
+                    onDeleteBank = vaultViewModel::deleteBankAccount,
+                    onManageNominees = { b ->
+                        manageNomineesTarget = NomineeTargetContext(
+                            recordType = VaultNomineeRecordType.BANK,
+                            recordId = b.id,
+                            memberId = b.memberId,
+                            recordTitle = "${b.bankName} · ${b.accountType}",
+                            recordSubtitle = b.accountHolder.ifBlank { "Bank Account" }
+                        )
+                    }
                 )
                 VaultSection.INVESTMENTS -> VaultInvestmentsSection(
                     state = state,
                     onAddInvestment = { activeEditor = VaultEditorState.Investment(null) },
                     onEditInvestment = { activeEditor = VaultEditorState.Investment(it) },
-                    onDeleteInvestment = vaultViewModel::deleteInvestment
+                    onDeleteInvestment = vaultViewModel::deleteInvestment,
+                    onManageNominees = { inv ->
+                        manageNomineesTarget = NomineeTargetContext(
+                            recordType = VaultNomineeRecordType.INVESTMENT,
+                            recordId = inv.id,
+                            memberId = inv.memberId,
+                            recordTitle = inv.institutionName,
+                            recordSubtitle = inv.category
+                        )
+                    }
                 )
                 VaultSection.INSURANCE -> VaultInsuranceSection(
                     state = state,
                     onAddInsurance = { activeEditor = VaultEditorState.Insurance(null) },
                     onEditInsurance = { activeEditor = VaultEditorState.Insurance(it) },
-                    onDeleteInsurance = vaultViewModel::deleteInsurance
+                    onDeleteInsurance = vaultViewModel::deleteInsurance,
+                    onManageNominees = { ins ->
+                        manageNomineesTarget = NomineeTargetContext(
+                            recordType = VaultNomineeRecordType.INSURANCE,
+                            recordId = ins.id,
+                            memberId = ins.memberId,
+                            recordTitle = "${ins.insurer} · ${ins.section}",
+                            recordSubtitle = ins.planType.ifBlank { ins.section },
+                            sourceInsurance = ins
+                        )
+                    }
                 )
                 VaultSection.ASSETS -> VaultAssetsSection(
                     state = state,
                     onAddAsset = { activeEditor = VaultEditorState.Asset(null) },
                     onEditAsset = { activeEditor = VaultEditorState.Asset(it) },
-                    onDeleteAsset = vaultViewModel::deleteAsset
+                    onDeleteAsset = vaultViewModel::deleteAsset,
+                    onManageNominees = { a ->
+                        manageNomineesTarget = NomineeTargetContext(
+                            recordType = VaultNomineeRecordType.ASSET,
+                            recordId = a.id,
+                            memberId = a.memberId,
+                            recordTitle = a.description,
+                            recordSubtitle = a.assetType
+                        )
+                    }
                 )
                 VaultSection.LIABILITIES -> VaultLiabilitiesSection(
                     state = state,
@@ -352,7 +405,28 @@ fun FamilyVaultScreen(
                         }
                     }
                 )
-                VaultSection.NOMINEES -> VaultNomineesSection(state = state)
+                VaultSection.NOMINEES -> VaultNomineesSection(
+                    state = state,
+                    onAddNominee = { item ->
+                        editNomineeRequest = nomineeTargetFromItem(item) to null
+                    },
+                    onManageNominees = { item ->
+                        manageNomineesTarget = nomineeTargetFromItem(item)
+                    },
+                    onEditNominee = { item, nominee ->
+                        editNomineeRequest = nomineeTargetFromItem(item) to nominee
+                    },
+                    onDeleteNominee = vaultViewModel::deleteNominee,
+                    onMarkNotApplicable = { item ->
+                        val target = nomineeTargetFromItem(item)
+                        vaultViewModel.markRecordNomineeNotApplicable(
+                            recordType = target.recordType,
+                            recordId = target.recordId,
+                            memberId = target.memberId,
+                            sourceInsurance = target.sourceInsurance
+                        )
+                    }
+                )
                 VaultSection.CONTACTS -> VaultContactsSection(
                     state = state,
                     onAddContact = { activeEditor = VaultEditorState.Contact(null) },
@@ -493,6 +567,86 @@ fun FamilyVaultScreen(
             }
         )
         null -> Unit
+    }
+
+    // Nominee View/Management Sheet (shows all nominees linked to a record)
+    val activeManageTarget = manageNomineesTarget
+    if (activeManageTarget != null && editNomineeRequest == null) {
+        val recordNominees = state.nominees.filter {
+            it.recordType == activeManageTarget.recordType && it.recordId == activeManageTarget.recordId
+        }
+        val legacyInfo = when (activeManageTarget.recordType) {
+            VaultNomineeRecordType.BANK -> state.bankAccounts.firstOrNull { it.id == activeManageTarget.recordId }?.let {
+                listOf(it.nomineeName, it.nomineeRelationship, it.nomineeContact, it.nomineeVerifiedDate)
+            }
+            VaultNomineeRecordType.INVESTMENT -> state.investments.firstOrNull { it.id == activeManageTarget.recordId }?.let {
+                listOf(it.nomineeName, it.nomineeRelationship, it.nomineeContact, it.nomineeVerifiedDate)
+            }
+            VaultNomineeRecordType.INSURANCE -> state.insurances.firstOrNull { it.id == activeManageTarget.recordId }?.let {
+                listOf(it.nomineeName, it.nomineeRelationship, "", it.nomineeVerifiedDate)
+            }
+            VaultNomineeRecordType.ASSET -> state.assets.firstOrNull { it.id == activeManageTarget.recordId }?.let {
+                listOf(it.nomineeName, it.nomineeRelationship, "", it.nomineeVerifiedDate)
+            }
+            else -> null
+        } ?: listOf("", "", "", "")
+
+        VaultRecordNomineesSheet(
+            target = activeManageTarget,
+            nominees = recordNominees,
+            legacyNomineeName = legacyInfo[0],
+            legacyNomineeRelationship = legacyInfo[1],
+            legacyNomineeContact = legacyInfo[2],
+            legacyVerifiedDate = legacyInfo[3],
+            onDismiss = { manageNomineesTarget = null },
+            onAddNominee = { editNomineeRequest = activeManageTarget to null },
+            onEditNominee = { existingNominee -> editNomineeRequest = activeManageTarget to existingNominee },
+            onDeleteNominee = vaultViewModel::deleteNominee,
+            onMarkNotApplicable = {
+                vaultViewModel.markRecordNomineeNotApplicable(
+                    recordType = activeManageTarget.recordType,
+                    recordId = activeManageTarget.recordId,
+                    memberId = activeManageTarget.memberId,
+                    sourceInsurance = activeManageTarget.sourceInsurance
+                )
+                if (activeManageTarget.recordId < 0L) {
+                    manageNomineesTarget = null
+                }
+            }
+        )
+    }
+
+    // Add / Edit Single Nominee Sheet
+    val activeEditNominee = editNomineeRequest
+    if (activeEditNominee != null) {
+        val (target, existingNominee) = activeEditNominee
+        val recordNominees = state.nominees.filter {
+            it.recordType == target.recordType && it.recordId == target.recordId
+        }
+        VaultNomineeEditorSheet(
+            target = target,
+            existing = existingNominee,
+            existingForRecord = recordNominees,
+            onDismiss = { editNomineeRequest = null },
+            onSave = { saved ->
+                vaultViewModel.saveNominee(
+                    nominee = saved,
+                    sourceInsurance = target.sourceInsurance,
+                    onSaved = {
+                        editNomineeRequest = null
+                        if (target.recordId < 0L) {
+                            manageNomineesTarget = null
+                        }
+                    }
+                )
+            },
+            onDelete = existingNominee?.let { ex ->
+                {
+                    vaultViewModel.deleteNominee(ex)
+                    editNomineeRequest = null
+                }
+            }
+        )
     }
 
     // PDF Export Bottom Sheet

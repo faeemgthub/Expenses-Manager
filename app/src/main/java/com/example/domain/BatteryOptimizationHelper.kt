@@ -8,7 +8,7 @@ import android.provider.Settings
 
 /**
  * Checks Android Doze / Battery Optimization status and guides the user to System Battery
- * settings so background SMS & notification auto-detection stays reliable without requiring
+ * settings so scheduled bill reminders and home widget refreshes stay reliable without requiring
  * restricted Play-policy permissions.
  */
 object BatteryOptimizationHelper {

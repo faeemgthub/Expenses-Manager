@@ -234,3 +234,126 @@ data class VaultAuditLog(
     val actor: String,
     val summary: String
 )
+
+data class VaultNominee(
+    val id: Long = 0L,
+    val recordType: String, // VaultNomineeRecordType.*
+    val recordId: Long,
+    val memberId: Long,
+    val fullName: String,
+    val relationship: String = "",
+    val dateOfBirth: String = "", // Canonical YYYY-MM-DD
+    val contact: String = "",
+    val address: String = "",
+    val allocationPercent: Double = 100.0,
+    val isMinor: Boolean = false,
+    val guardianName: String = "",
+    val guardianRelationship: String = "",
+    val guardianContact: String = "",
+    val notes: String = "",
+    val status: String = VaultNomineeStatus.RECORDED,
+    val verifiedDate: String = "", // Canonical YYYY-MM-DD
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class NomineeValidationResult(
+    val isValid: Boolean,
+    val errorMessage: String? = null,
+    val warningMessage: String? = null,
+    val totalAllocationAfterSave: Double = 0.0
+)
+
+object VaultNomineeValidator {
+    fun validate(
+        candidate: VaultNominee,
+        existingForRecord: List<VaultNominee>,
+        todayYmd: String = com.example.domain.MoneyUtils.todayYmd()
+    ): NomineeValidationResult {
+        if (candidate.status == VaultNomineeStatus.NOT_APPLICABLE) {
+            return NomineeValidationResult(isValid = true, totalAllocationAfterSave = 0.0)
+        }
+        if (candidate.fullName.trim().isEmpty()) {
+            return NomineeValidationResult(false, "Enter the nominee's full name.")
+        }
+        if (candidate.relationship.trim().isEmpty()) {
+            return NomineeValidationResult(false, "Select or enter the nominee's relationship.")
+        }
+        if (candidate.dateOfBirth.isNotBlank()) {
+            val dob = candidate.dateOfBirth.trim()
+            if (!com.example.domain.MoneyUtils.isValidYmd(dob)) {
+                return NomineeValidationResult(false, "Select a valid date of birth.")
+            }
+            if (dob > todayYmd) {
+                return NomineeValidationResult(false, "Date of birth cannot be in the future.")
+            }
+        }
+        if (candidate.verifiedDate.isNotBlank() && !com.example.domain.MoneyUtils.isValidYmd(candidate.verifiedDate.trim())) {
+            return NomineeValidationResult(false, "Select a valid verification date.")
+        }
+        if (candidate.allocationPercent.isNaN() || candidate.allocationPercent <= 0.0 || candidate.allocationPercent > 100.0) {
+            return NomineeValidationResult(false, "Allocation percentage must be between 1% and 100%.")
+        }
+        if (candidate.isMinor) {
+            if (candidate.guardianName.trim().isEmpty()) {
+                return NomineeValidationResult(false, "Guardian full name is required for a minor nominee.")
+            }
+            if (candidate.guardianRelationship.trim().isEmpty()) {
+                return NomineeValidationResult(false, "Guardian relationship is required for a minor nominee.")
+            }
+        }
+        val otherActive = existingForRecord.filter {
+            it.id != candidate.id && it.status != VaultNomineeStatus.NOT_APPLICABLE
+        }
+        val otherSum = otherActive.sumOf { it.allocationPercent.coerceAtLeast(0.0) }
+        val newTotal = com.example.domain.MoneyUtils.round2(otherSum + candidate.allocationPercent)
+        if (newTotal > 100.01) {
+            val remaining = com.example.domain.MoneyUtils.round2((100.0 - otherSum).coerceAtLeast(0.0))
+            return NomineeValidationResult(
+                isValid = false,
+                errorMessage = "Total nominee allocation cannot exceed 100% (remaining available: ${remaining.toInt()}%).",
+                totalAllocationAfterSave = newTotal
+            )
+        }
+        val warning = if (newTotal < 99.99) {
+            "Total allocation is ${com.example.domain.MoneyUtils.round2(newTotal)}% — ${com.example.domain.MoneyUtils.round2(100.0 - newTotal)}% unallocated."
+        } else null
+        return NomineeValidationResult(
+            isValid = true,
+            warningMessage = warning,
+            totalAllocationAfterSave = newTotal
+        )
+    }
+
+    /** Computes an honest status for a nominee record based on completeness. */
+    fun deriveEffectiveStatus(nominee: VaultNominee): String {
+        if (nominee.status == VaultNomineeStatus.NOT_APPLICABLE) return VaultNomineeStatus.NOT_APPLICABLE
+        if (nominee.fullName.isBlank()) return VaultNomineeStatus.MISSING
+        if (nominee.relationship.isBlank() || (nominee.isMinor && nominee.guardianName.isBlank())) {
+            return VaultNomineeStatus.INCOMPLETE
+        }
+        if (nominee.status == VaultNomineeStatus.VERIFICATION_REQUIRED) return VaultNomineeStatus.VERIFICATION_REQUIRED
+        if (nominee.verifiedDate.isBlank() && nominee.contact.isBlank()) return VaultNomineeStatus.VERIFICATION_REQUIRED
+        return VaultNomineeStatus.RECORDED
+    }
+
+    /** Computes the aggregate nominee status for a parent Vault record across dedicated nominees + legacy fallback. */
+    fun deriveEffectiveStatus(nominees: List<VaultNominee>, legacyNomineeName: String): String {
+        if (nominees.any { it.status == VaultNomineeStatus.NOT_APPLICABLE }) {
+            return VaultNomineeStatus.NOT_APPLICABLE
+        }
+        val active = nominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }
+        if (active.isNotEmpty()) {
+            val statuses = active.map { deriveEffectiveStatus(it) }
+            val totalAlloc = active.sumOf { it.allocationPercent.coerceAtLeast(0.0) }
+            return when {
+                statuses.any { it == VaultNomineeStatus.INCOMPLETE } -> VaultNomineeStatus.INCOMPLETE
+                totalAlloc < 99.99 -> VaultNomineeStatus.INCOMPLETE
+                statuses.any { it == VaultNomineeStatus.VERIFICATION_REQUIRED } -> VaultNomineeStatus.VERIFICATION_REQUIRED
+                else -> VaultNomineeStatus.RECORDED
+            }
+        }
+        return if (legacyNomineeName.isNotBlank()) VaultNomineeStatus.RECORDED else VaultNomineeStatus.MISSING
+    }
+}
+

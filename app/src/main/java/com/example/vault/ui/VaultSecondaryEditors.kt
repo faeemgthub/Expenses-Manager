@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.domain.MoneyUtils
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.data.*
@@ -65,13 +67,25 @@ fun VaultAssetEditorSheet(
             VaultFormField(description, { description = it; errorMsg = null }, "Asset Description *", placeholder = "e.g., 3BHK Flat, Honda City, 120g Gold")
             VaultFormField(ownerName, { ownerName = it }, "Owner Name")
             VaultFormField(jointOwner, { jointOwner = it }, "Joint Owner (Optional)")
-            VaultFormField(purchaseDate, { purchaseDate = it }, "Purchase Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Purchase Date",
+                dateYmd = purchaseDate,
+                onDateSelected = { purchaseDate = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
             VaultFormField(approxValueText, { approxValueText = it }, "Approximate Value", keyboardType = KeyboardType.Decimal)
             VaultFormField(docRef, { docRef = it }, "Registry / Document Reference")
             VaultFormField(storageLoc, { storageLoc = it }, "Physical Storage Location", placeholder = "e.g., Home Safe / Bank Locker #42")
             VaultFormField(nomineeName, { nomineeName = it }, "Nominee (if applicable)")
             VaultFormField(nomineeRel, { nomineeRel = it }, "Nominee Relationship")
-            VaultFormField(nomineeVerified, { nomineeVerified = it }, "Nomination Verified Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Nomination Verified Date",
+                dateYmd = nomineeVerified,
+                onDateSelected = { nomineeVerified = it },
+                maxDateYmd = MoneyUtils.todayYmd(),
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
             VaultFormField(successionNotes, { successionNotes = it }, "Succession / Will Notes", singleLine = false, minLines = 2)
             VaultFormField(contact, { contact = it }, "Important Contact (Society / Dealer / Lawyer)")
             VaultFormField(notes, { notes = it }, "Additional Notes", singleLine = false, minLines = 2)
@@ -160,8 +174,18 @@ fun VaultLiabilityEditorSheet(
             VaultFormField(outstandingText, { outstandingText = it }, "Outstanding Principal", keyboardType = KeyboardType.Decimal)
             VaultFormField(emiText, { emiText = it }, "Monthly EMI", keyboardType = KeyboardType.Decimal)
             VaultFormField(rateText, { rateText = it }, "Interest Rate (% p.a.)", keyboardType = KeyboardType.Decimal)
-            VaultFormField(nextDue, { nextDue = it }, "Next Due Date", placeholder = "YYYY-MM-DD or Day of Month")
-            VaultFormField(maturity, { maturity = it }, "Loan Maturity Date", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Next Due Date",
+                dateYmd = nextDue,
+                onDateSelected = { nextDue = it },
+                placeholder = "Select due date (DD-MM-YYYY)"
+            )
+            DatePickerField(
+                label = "Loan Maturity Date",
+                dateYmd = maturity,
+                onDateSelected = { maturity = it },
+                placeholder = "Select maturity date (DD-MM-YYYY)"
+            )
             VaultFormField(coBorrower, { coBorrower = it }, "Co-Borrower (Optional)")
             VaultFormField(guarantor, { guarantor = it }, "Guarantor (Optional)")
             VaultFormField(lenderContact, { lenderContact = it }, "Lender Contact / RM")
@@ -273,7 +297,12 @@ fun VaultDocumentEditorSheet(
 
             VaultFormField(title, { title = it; errorMsg = null }, "Document Name *", placeholder = "e.g., Term Policy Schedule, House Sale Deed")
             VaultFormField(physicalLoc, { physicalLoc = it }, "Physical Original Storage Location", placeholder = "e.g., Bedroom Locker · Blue File")
-            VaultFormField(expiry, { expiry = it }, "Expiry / Renewal Date (Optional)", placeholder = "YYYY-MM-DD")
+            DatePickerField(
+                label = "Expiry / Renewal Date (Optional)",
+                dateYmd = expiry,
+                onDateSelected = { expiry = it },
+                placeholder = "Select date (DD-MM-YYYY)"
+            )
             VaultFormField(notes, { notes = it }, "Notes", singleLine = false, minLines = 2)
             VaultVerificationSelector(status) { status = it }
             if (!errorMsg.isNullOrBlank()) Text(errorMsg!!, color = mc.danger, style = MaterialTheme.typography.labelMedium)

@@ -107,12 +107,14 @@ object ReadinessReportPdfGenerator {
         val pFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val pStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.8f; color = BORDER }
 
+        val reportDateDisplay = MoneyUtils.formatDisplayDate(config.reportDateYmd)
+
         fun finishCurrentPage() {
             currentPage?.let { page ->
                 pFill.color = BORDER
                 canvas.drawLine(MARGIN_X, FOOTER_Y - 12f, PAGE_W - MARGIN_X, FOOTER_Y - 12f, pStroke)
                 canvas.drawText(
-                    "CONFIDENTIAL — FAMILY FINANCIAL READINESS REPORT · ${config.reportDateYmd}",
+                    "CONFIDENTIAL — FAMILY FINANCIAL READINESS REPORT · $reportDateDisplay",
                     MARGIN_X,
                     FOOTER_Y,
                     pFooter
@@ -139,7 +141,7 @@ object ReadinessReportPdfGenerator {
                 canvas.drawText("FAMILY FINANCIAL READINESS REPORT", MARGIN_X, 42f, pTitle)
                 canvas.drawText("How prepared is your family for tomorrow? · Scope: ${r.scopeLabel}", MARGIN_X, 62f, pSub)
                 canvas.drawText(
-                    "Assessment Date: ${config.reportDateYmd}  ·  Denominator: ${r.effectiveDenominator}/100" +
+                    "Assessment Date: $reportDateDisplay  ·  Denominator: ${r.effectiveDenominator}/100" +
                         if (r.excludedCategories.isNotEmpty()) " (${r.excludedCategories.size} N/A excluded)" else "",
                     MARGIN_X,
                     82f,
@@ -224,7 +226,7 @@ object ReadinessReportPdfGenerator {
         canvas.drawText("${r.overallScore}/100", MARGIN_X + 16f, y + 46f, pBigScore)
         val pClass = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = scoreColor; textSize = 11f; isFakeBoldText = true }
         canvas.drawText(r.classification.label, MARGIN_X + 16f, y + 66f, pClass)
-        canvas.drawText("Assessed: ${config.reportDateYmd} · Denominator: ${r.effectiveDenominator}/100", MARGIN_X + 16f, y + 81f, pMuted)
+        canvas.drawText("Assessed: $reportDateDisplay · Denominator: ${r.effectiveDenominator}/100", MARGIN_X + 16f, y + 81f, pMuted)
 
         val statsX = MARGIN_X + 225f
         canvas.drawText("Completed Checks: ${r.completedChecks}", statsX, y + 28f, pBold)
@@ -299,7 +301,8 @@ object ReadinessReportPdfGenerator {
             drawWrapped("All verified records are within your configured review intervals.", pMuted)
         } else {
             outdated.forEach { chk ->
-                drawWrapped("• [${chk.category.shortTitle}] ${chk.name} — ${chk.actionRequired} (Next review: ${chk.nextReviewDateYmd.ifBlank { "Now" }})", pBody)
+                val reviewDisplay = if (chk.nextReviewDateYmd.isNotBlank()) MoneyUtils.formatDisplayDate(chk.nextReviewDateYmd) else "Now"
+                drawWrapped("• [${chk.category.shortTitle}] ${chk.name} — ${chk.actionRequired} (Next review: $reviewDisplay)", pBody)
             }
         }
 
@@ -352,7 +355,7 @@ object ReadinessReportPdfGenerator {
         } else {
             val sign = if (delta.delta >= 0) "+" else ""
             drawWrapped(
-                "Previous Assessment (${delta.previousDateYmd}): ${delta.previousScore}/100  →  Current: ${delta.currentScore}/100 ($sign${delta.delta} pts)",
+                "Previous Assessment (${MoneyUtils.formatDisplayDate(delta.previousDateYmd)}): ${delta.previousScore}/100  →  Current: ${delta.currentScore}/100 ($sign${delta.delta} pts)",
                 pBold
             )
             if (delta.completedActions.isNotEmpty()) {
@@ -363,7 +366,7 @@ object ReadinessReportPdfGenerator {
             }
         }
         state.readinessSnapshots.take(6).forEach { snap: VaultReadinessSnapshotEntity ->
-            drawWrapped("  • ${snap.dateYmd}: ${snap.overallScore}/100 (Completed: ${snap.completedChecks}, Critical: ${snap.criticalIssues})", pMuted)
+            drawWrapped("  • ${MoneyUtils.formatDisplayDate(snap.dateYmd)}: ${snap.overallScore}/100 (Completed: ${snap.completedChecks}, Critical: ${snap.criticalIssues})", pMuted)
         }
 
         // 12. Family Preparedness Checklist

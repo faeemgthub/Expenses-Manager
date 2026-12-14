@@ -213,8 +213,29 @@ object FamilyVaultPdfGenerator {
             liabilities = liabilities,
             documents = documents,
             contacts = contacts,
+            nominees = state.nominees,
             selectedMemberId = null
         )
+        val reportDateDisplay = MoneyUtils.formatDisplayDate(config.reportDateYmd)
+        fun dmy(ymd: String): String = MoneyUtils.formatDisplayDate(ymd).ifBlank { "—" }
+        val nomineesByRecord = state.nominees.groupBy { it.recordType to it.recordId }
+        fun nomineeCell(recordType: String, recordId: Long, legacyName: String, legacyRel: String = ""): String {
+            val recs = nomineesByRecord[recordType to recordId].orEmpty()
+            val eff = VaultNomineeValidator.deriveEffectiveStatus(recs, legacyName)
+            if (eff == VaultNomineeStatus.NOT_APPLICABLE) return "Not Applicable"
+            val active = recs.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+            if (active.isNotEmpty()) {
+                return active.joinToString("\n") { n ->
+                    val rel = if (n.relationship.isNotBlank()) " (${n.relationship})" else ""
+                    val minorTag = if (n.isMinor) " [Minor·Gdn:${n.guardianName}]" else ""
+                    "${n.fullName}$rel ${n.allocationPercent.toInt()}%$minorTag"
+                }
+            }
+            if (legacyName.isNotBlank()) {
+                return if (legacyRel.isNotBlank()) "$legacyName ($legacyRel)" else legacyName
+            }
+            return "MISSING"
+        }
 
         val scopeLabel = when {
             members.isEmpty() -> "Family-Wide"
@@ -288,9 +309,9 @@ object FamilyVaultPdfGenerator {
                 strokePaint.strokeWidth = 0.7f
                 c.drawLine(MARGIN_X, FOOTER_Y - 12f, PAGE_W - MARGIN_X, FOOTER_Y - 12f, strokePaint)
                 val footerLeft = if (config.includeConfidentialityNotice) {
-                    "CONFIDENTIAL · FAMILY LEGACY VAULT · ${config.reportDateYmd}"
+                    "CONFIDENTIAL · FAMILY LEGACY VAULT · $reportDateDisplay"
                 } else {
-                    "FAMILY LEGACY VAULT · ${config.reportDateYmd}"
+                    "FAMILY LEGACY VAULT · $reportDateDisplay"
                 }
                 drawText(c, footerLeft, MARGIN_X, FOOTER_Y, 7.5f, false, TEXT_MUTED)
                 val pgText = if (knownTotalPages > 0) "Page $pageNum of $knownTotalPages" else "Page $pageNum"
@@ -453,7 +474,7 @@ object FamilyVaultPdfGenerator {
             drawText(c, scopeLabel, MARGIN_X, 203f, 11f, true, Color.WHITE, maxWidth = 260f)
 
             drawText(c, "REPORT DATE", MARGIN_X + 290f, 188f, 7.5f, true, Color.parseColor("#B8ADA3"))
-            drawText(c, config.reportDateYmd, MARGIN_X + 290f, 203f, 11f, true, Color.WHITE)
+            drawText(c, reportDateDisplay, MARGIN_X + 290f, 203f, 11f, true, Color.WHITE)
 
             drawText(c, "SECURITY LEVEL", MARGIN_X, 230f, 7.5f, true, Color.parseColor("#B8ADA3"))
             val secSummary = buildString {
@@ -591,7 +612,7 @@ object FamilyVaultPdfGenerator {
                         "${b.bankName} ${b.branch}".trim(),
                         b.accountHolder.ifBlank { memberName(b.memberId) },
                         "${b.accountType} · ${maskOrReveal(b.accountNumber, b.maskedAccountNumber)}",
-                        b.nomineeName.ifBlank { "MISSING" },
+                        nomineeCell(VaultNomineeRecordType.BANK, b.id, b.nomineeName, b.nomineeRelationship),
                         b.branchContact
                     )
                 }
@@ -606,7 +627,7 @@ object FamilyVaultPdfGenerator {
                         "${ins.insurer} (${ins.section})",
                         maskOrReveal(ins.policyNumber, ins.maskedPolicyNumber),
                         money(ins.sumAssured),
-                        ins.nomineeName.ifBlank { "MISSING" },
+                        nomineeCell(VaultNomineeRecordType.INSURANCE, ins.id, ins.nomineeName, ins.nomineeRelationship),
                         listOf(ins.claimHelpline, ins.agentContact).filter { it.isNotBlank() }.joinToString(" / ")
                     )
                 }
@@ -617,7 +638,13 @@ object FamilyVaultPdfGenerator {
                 headers = listOf("Category", "Institution", "Reference", "Nominee", "Support"),
                 colWeights = listOf(1f, 1.3f, 1.1f, 1f, 1f),
                 rows = investments.map { inv ->
-                    listOf(inv.category, inv.institutionName, maskOrReveal(inv.accountOrFolio, inv.maskedAccountOrFolio), inv.nomineeName.ifBlank { "MISSING" }, inv.supportContact)
+                    listOf(
+                        inv.category,
+                        inv.institutionName,
+                        maskOrReveal(inv.accountOrFolio, inv.maskedAccountOrFolio),
+                        nomineeCell(VaultNomineeRecordType.INVESTMENT, inv.id, inv.nomineeName, inv.nomineeRelationship),
+                        inv.supportContact
+                    )
                 }
             )
 
@@ -689,7 +716,7 @@ object FamilyVaultPdfGenerator {
                         val lastCol = if (config.includePersonalIdentifiers) {
                             m.idRefs.ifBlank { "—" }
                         } else verLabel(m.verificationStatus, m.lastVerifiedAt)
-                        listOf(m.fullName, "${m.relationship}\n${m.dateOfBirth}".trim(), contact, addr, lastCol)
+                        listOf(m.fullName, "${m.relationship}\n${MoneyUtils.formatDisplayDate(m.dateOfBirth)}".trim(), contact, addr, lastCol)
                     },
                     emptyMessage = "No family member profiles created."
                 )
@@ -710,7 +737,7 @@ object FamilyVaultPdfGenerator {
                                 "${b.bankName}\n${b.branch}".trim(),
                                 "${b.accountHolder.ifBlank { memberName(b.memberId) }}\n${b.accountType}",
                                 "${maskOrReveal(b.accountNumber, b.maskedAccountNumber)}\nIFSC: ${b.ifsc.ifBlank { "—" }}",
-                                "Nom: ${b.nomineeName.ifBlank { "MISSING" }}\n${if (b.jointHolder.isNotBlank()) "Joint: ${b.jointHolder}" else ""}".trim(),
+                                "Nom: ${nomineeCell(VaultNomineeRecordType.BANK, b.id, b.nomineeName, b.nomineeRelationship)}\n${if (b.jointHolder.isNotBlank()) "Joint: ${b.jointHolder}" else ""}".trim(),
                                 "${money(b.approxBalance)}\n${verLabel(b.verificationStatus, b.lastVerifiedAt)}"
                             )
                         },
@@ -727,7 +754,7 @@ object FamilyVaultPdfGenerator {
                             "${b.bankName}\n${b.accountType}",
                             b.accountHolder.ifBlank { memberName(b.memberId) },
                             maskOrReveal(b.accountNumber, b.maskedAccountNumber),
-                            "Mat: ${b.maturityDate.ifBlank { "—" }}\nNom: ${b.nomineeName.ifBlank { "MISSING" }}",
+                            "Mat: ${dmy(b.maturityDate)}\nNom: ${nomineeCell(VaultNomineeRecordType.BANK, b.id, b.nomineeName, b.nomineeRelationship)}",
                             "${money(b.approxBalance)}\n${verLabel(b.verificationStatus, b.lastVerifiedAt)}"
                         )
                     },
@@ -753,14 +780,14 @@ object FamilyVaultPdfGenerator {
                                 }
                             }
                             val dates = listOfNotNull(
-                                inv.statementDate.takeIf { it.isNotBlank() }?.let { "Stmt: $it" },
-                                inv.maturityDate.takeIf { it.isNotBlank() }?.let { "Mat: $it" }
+                                inv.statementDate.takeIf { it.isNotBlank() }?.let { "Stmt: ${dmy(it)}" },
+                                inv.maturityDate.takeIf { it.isNotBlank() }?.let { "Mat: ${dmy(it)}" }
                             ).joinToString(" · ")
                             listOf(
                                 "${inv.institutionName}\n${inv.schemeOrPortfolioName}".trim(),
                                 "${inv.holderName.ifBlank { memberName(inv.memberId) }}${if (inv.jointHolder.isNotBlank()) "\nJoint: ${inv.jointHolder}" else ""}",
                                 idText,
-                                "Nom: ${inv.nomineeName.ifBlank { "MISSING" }}\n$dates".trim(),
+                                "Nom: ${nomineeCell(VaultNomineeRecordType.INVESTMENT, inv.id, inv.nomineeName, inv.nomineeRelationship)}\n$dates".trim(),
                                 "${money(inv.approxValue)}\n${verLabel(inv.verificationStatus, inv.lastVerifiedAt)}"
                             )
                         },
@@ -793,7 +820,7 @@ object FamilyVaultPdfGenerator {
                                 "${ins.insurer}\n${ins.planType} · ${ins.lifeAssuredOrMembers}".trim(),
                                 "${maskOrReveal(ins.policyNumber, ins.maskedPolicyNumber)}\n${ins.policyholder.ifBlank { memberName(ins.memberId) }}",
                                 "${money(ins.sumAssured)}\n${money(ins.premiumAmount)} / ${ins.premiumFrequency}",
-                                "Due: ${ins.nextPremiumDueDate.ifBlank { "—" }}\nExp: ${ins.policyExpiryDate.ifBlank { "—" }}\nNom: ${ins.nomineeName.ifBlank { "MISSING" }}",
+                                "Due: ${dmy(ins.nextPremiumDueDate)}\nExp: ${dmy(ins.policyExpiryDate)}\nNom: ${nomineeCell(VaultNomineeRecordType.INSURANCE, ins.id, ins.nomineeName, ins.nomineeRelationship)}",
                                 listOf(ins.claimHelpline, ins.cashlessNetworkOrTpa, ins.agentContact).filter { it.isNotBlank() }.joinToString("\n")
                             )
                         },
@@ -855,7 +882,7 @@ object FamilyVaultPdfGenerator {
                             "${l.lender}\n${l.liabilityType}",
                             "${l.loanHolder.ifBlank { memberName(l.memberId) }}${if (l.coBorrower.isNotBlank()) "\nCo: ${l.coBorrower}" else ""}${if (l.guarantor.isNotBlank()) "\nGuar: ${l.guarantor}" else ""}",
                             "${maskOrReveal(l.accountRef, l.maskedAccountRef)}\n${l.lenderContact}".trim(),
-                            "EMI: ${money(l.emi)}\nRate: ${l.interestRate}% · Mat: ${l.maturityDate.ifBlank { "—" }}",
+                            "EMI: ${money(l.emi)}\nRate: ${l.interestRate}% · Mat: ${dmy(l.maturityDate)}",
                             "${money(l.outstandingPrincipal)}\n${verLabel(l.verificationStatus, l.lastVerifiedAt)}"
                         )
                     },
@@ -870,22 +897,38 @@ object FamilyVaultPdfGenerator {
                     "Important: A nominee is a custodian authorised to receive proceeds for settlement. Nomination does not automatically confer legal ownership over legal heirs under applicable succession law or a valid Will."
                 )
                 drawTable(
-                    headers = listOf("Record & Institution", "Member", "Nominee & Relation", "Joint / Beneficiary", "Verified Date"),
-                    colWeights = listOf(1.4f, 0.9f, 1.2f, 1.2f, 0.9f),
+                    headers = listOf("Record & Institution", "Member", "Nominee, Relation & Share", "Joint / Beneficiary", "Status & Verified"),
+                    colWeights = listOf(1.35f, 0.85f, 1.35f, 1.05f, 1.0f),
                     rows = summary.nomineeItems.map { n ->
-                        val nomText = if (n.hasNominee) {
-                            "${n.nomineeName}${if (n.nomineeRelationship.isNotBlank()) " (${n.nomineeRelationship})" else ""}"
-                        } else "MISSING NOMINEE"
+                        val activeNoms = n.nominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                        val nomText = when {
+                            n.nomineeStatus == VaultNomineeStatus.NOT_APPLICABLE -> "Not Applicable"
+                            activeNoms.isNotEmpty() -> activeNoms.joinToString("\n") { nom ->
+                                val rel = if (nom.relationship.isNotBlank()) " (${nom.relationship})" else ""
+                                val dobStr = if (nom.dateOfBirth.isNotBlank()) " · DOB ${MoneyUtils.formatDisplayDate(nom.dateOfBirth)}" else ""
+                                val minorStr = if (nom.isMinor) "\nGuardian: ${nom.guardianName} (${nom.guardianRelationship})" else ""
+                                "${nom.fullName}$rel · ${nom.allocationPercent.toInt()}%$dobStr$minorStr"
+                            }
+                            n.hasNominee -> "${n.nomineeName}${if (n.nomineeRelationship.isNotBlank()) " (${n.nomineeRelationship})" else ""}"
+                            else -> "MISSING NOMINEE"
+                        }
                         val jointOrBen = listOfNotNull(
                             n.jointHolder.takeIf { it.isNotBlank() }?.let { "Joint: $it" },
                             n.beneficiaryDetails.takeIf { it.isNotBlank() }?.let { "Ben: $it" }
                         ).joinToString("\n")
+                        val verifiedCell = if (n.nomineeStatus == VaultNomineeStatus.NOT_APPLICABLE) {
+                            "Not Applicable"
+                        } else {
+                            val stLabel = VaultNomineeStatus.label(n.nomineeStatus)
+                            val verStr = if (n.nomineeVerifiedDate.isNotBlank()) MoneyUtils.formatDisplayDate(n.nomineeVerifiedDate) else "Not verified"
+                            "$stLabel\n$verStr"
+                        }
                         listOf(
                             "${n.recordTitle}\n${n.recordType}",
                             n.memberName,
                             nomText,
                             jointOrBen,
-                            n.nomineeVerifiedDate.ifBlank { "Not verified" }
+                            verifiedCell
                         )
                     },
                     emptyMessage = "No nominee-tracked accounts recorded."
@@ -924,7 +967,7 @@ object FamilyVaultPdfGenerator {
                             d.category,
                             memberName(d.memberId),
                             "${d.physicalLocation.ifBlank { "—" }}\n($digitalTag)",
-                            "${if (d.expiryDate.isNotBlank()) "Exp: ${d.expiryDate}\n" else ""}${VaultSummaryCalculator.formatDateTimestamp(d.updatedAt)}"
+                            "${if (d.expiryDate.isNotBlank()) "Exp: ${MoneyUtils.formatDisplayDate(d.expiryDate)}\n" else ""}${VaultSummaryCalculator.formatDateTimestamp(d.updatedAt)}"
                         )
                     },
                     emptyMessage = "No documents indexed in Document Vault."

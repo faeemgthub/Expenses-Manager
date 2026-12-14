@@ -18,6 +18,7 @@ import com.example.vault.data.VaultInsuranceEntity
 import com.example.vault.data.VaultInvestmentEntity
 import com.example.vault.data.VaultLiabilityEntity
 import com.example.vault.data.VaultMemberEntity
+import com.example.vault.data.VaultNomineeEntity
 import com.example.vault.data.VaultReadinessNaEntity
 import com.example.vault.data.VaultReadinessSnapshotEntity
 import com.example.vault.data.VaultTrustedContactEntity
@@ -47,9 +48,10 @@ import com.example.vault.data.VaultTrustedContactEntity
         VaultTrustedContactEntity::class,
         VaultAuditLogEntity::class,
         VaultReadinessSnapshotEntity::class,
-        VaultReadinessNaEntity::class
+        VaultReadinessNaEntity::class,
+        VaultNomineeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class ExpenseDatabase : RoomDatabase() {
@@ -401,6 +403,38 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        /** Safe, non-destructive migration adding dedicated multi-nominee vault_nominees table. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_nominees` (
+                        `id` INTEGER NOT NULL,
+                        `recordType` TEXT NOT NULL,
+                        `recordId` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `fullName` TEXT NOT NULL,
+                        `relationship` TEXT NOT NULL,
+                        `dateOfBirth` TEXT NOT NULL,
+                        `contactEnc` TEXT NOT NULL,
+                        `addressEnc` TEXT NOT NULL,
+                        `allocationPercent` REAL NOT NULL,
+                        `isMinor` INTEGER NOT NULL,
+                        `guardianName` TEXT NOT NULL,
+                        `guardianRelationship` TEXT NOT NULL,
+                        `guardianContactEnc` TEXT NOT NULL,
+                        `notesEnc` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `verifiedDate` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ExpenseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -408,7 +442,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
                     ExpenseDatabase::class.java,
                     "expense_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

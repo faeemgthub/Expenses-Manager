@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.withTransaction
 import com.example.domain.MoneyUtils
 import com.example.domain.SecurityUtils
 import kotlinx.coroutines.Dispatchers
@@ -12,8 +13,11 @@ import kotlin.math.max
 
 class ExpenseRepository(
     private val dao: ExpenseDao,
-    private val prefs: PreferencesRepository
+    private val prefs: PreferencesRepository,
+    private val db: ExpenseDatabase? = null
 ) {
+    private suspend fun <T> runAtomic(block: suspend () -> T): T =
+        if (db != null) db.withTransaction { block() } else block()
     val transactions: Flow<List<TransactionEntity>> = dao.observeTransactions()
     val categories: Flow<List<CategoryEntity>> = dao.observeCategories()
     val accounts: Flow<List<AccountEntity>> = dao.observeAccounts()
@@ -63,9 +67,25 @@ class ExpenseRepository(
     }
 
     private suspend fun applyTxBalanceEffect(tx: TransactionEntity, sign: Int) {
-        if (tx.paymentMode.isNotBlank() && !hasNoBalanceTag(tx.tags)) {
+        if (hasNoBalanceTag(tx.tags)) return
+        if (tx.paymentMode.isNotBlank()) {
             val delta = sign * (if (tx.isIncome) tx.amount else -tx.amount)
             adjustAccountOrCard(tx.paymentMode, delta)
+        }
+        // Keep linked credit card outstanding in sync when editing, deleting, or restoring a card bill payment
+        if (MoneyUtils.isCardBillPayment(tx)) {
+            val cardId = MoneyUtils.extractCardIdFromTags(tx.tags)
+            if (cardId != null) {
+                val card = dao.getCardById(cardId)
+                if (card != null) {
+                    val newOut = if (sign > 0) {
+                        max(0.0, MoneyUtils.subMoney(card.outstanding, tx.amount))
+                    } else {
+                        max(0.0, MoneyUtils.addMoney(card.outstanding, tx.amount))
+                    }
+                    dao.upsertCard(card.copy(outstanding = newOut))
+                }
+            }
         }
     }
 
@@ -74,36 +94,49 @@ class ExpenseRepository(
         existing: TransactionEntity?,
         adjustBalance: Boolean = true
     ) = withContext(Dispatchers.IO) {
-        val finalTx = if (adjustBalance) tx else tx.copy(tags = withNoBalanceTag(tx.tags))
-        if (existing != null) {
-            applyTxBalanceEffect(existing, -1)
+        require(tx.amount > 0.0 && !tx.amount.isNaN() && !tx.amount.isInfinite()) {
+            "Transaction amount must be positive"
         }
-        dao.upsertTransaction(finalTx)
-        applyTxBalanceEffect(finalTx, 1)
-        if (!finalTx.isIncome) {
-            prefs.setLastSelection(finalTx.category, finalTx.paymentMode)
-            if (finalTx.note.length in 3..30) {
+        val finalTx = if (adjustBalance) tx else tx.copy(tags = withNoBalanceTag(tx.tags))
+        runAtomic {
+            if (existing != null) {
+                applyTxBalanceEffect(existing, -1)
+            }
+            dao.upsertTransaction(finalTx)
+            applyTxBalanceEffect(finalTx, 1)
+            if (!finalTx.isIncome && finalTx.note.length in 3..30) {
                 dao.upsertRule(CategoryRuleEntity(finalTx.note.lowercase(), finalTx.category))
             }
+        }
+        if (!finalTx.isIncome) {
+            prefs.setLastSelection(finalTx.category, finalTx.paymentMode)
         }
     }
 
     suspend fun deleteTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
-        applyTxBalanceEffect(tx, -1)
-        dao.deleteTransaction(tx.id)
-    }
-
-    suspend fun deleteTransactionsBatch(txs: List<TransactionEntity>) = withContext(Dispatchers.IO) {
-        txs.forEach { tx ->
+        runAtomic {
             applyTxBalanceEffect(tx, -1)
             dao.deleteTransaction(tx.id)
         }
     }
 
+    suspend fun deleteTransactionsBatch(txs: List<TransactionEntity>) = withContext(Dispatchers.IO) {
+        if (txs.isEmpty()) return@withContext
+        runAtomic {
+            txs.forEach { tx ->
+                applyTxBalanceEffect(tx, -1)
+                dao.deleteTransaction(tx.id)
+            }
+        }
+    }
+
     suspend fun restoreTransactionsBatch(txs: List<TransactionEntity>) = withContext(Dispatchers.IO) {
-        txs.forEach { tx ->
-            dao.upsertTransaction(tx)
-            applyTxBalanceEffect(tx, 1)
+        if (txs.isEmpty()) return@withContext
+        runAtomic {
+            txs.forEach { tx ->
+                dao.upsertTransaction(tx)
+                applyTxBalanceEffect(tx, 1)
+            }
         }
     }
 
@@ -143,42 +176,55 @@ class ExpenseRepository(
         paymentMode: String,
         parts: List<Pair<String, Double>>
     ) = withContext(Dispatchers.IO) {
+        val validParts = parts.filter { it.second > 0.0 && !it.second.isNaN() }
+        if (validParts.isEmpty()) return@withContext
         val baseId = System.currentTimeMillis()
-        parts.forEachIndexed { idx, (cat, amt) ->
-            val tx = TransactionEntity(
-                id = baseId + idx,
-                amount = amt,
-                category = cat,
-                isIncome = false,
-                note = note,
-                tags = "split",
-                date = date,
-                paymentMode = paymentMode
-            )
-            dao.upsertTransaction(tx)
-            applyTxBalanceEffect(tx, 1)
+        runAtomic {
+            validParts.forEachIndexed { idx, (cat, amt) ->
+                val tx = TransactionEntity(
+                    id = baseId + idx,
+                    amount = MoneyUtils.round2(amt),
+                    category = cat,
+                    isIncome = false,
+                    note = note,
+                    tags = "split",
+                    date = date,
+                    paymentMode = paymentMode
+                )
+                dao.upsertTransaction(tx)
+                applyTxBalanceEffect(tx, 1)
+            }
         }
-        parts.firstOrNull()?.let { prefs.setLastCategory(it.first) }
+        validParts.firstOrNull()?.let { prefs.setLastCategory(it.first) }
     }
 
     suspend fun recordTransfer(fromKey: String, toKey: String, amount: Double, date: String) = withContext(Dispatchers.IO) {
-        dao.upsertTransfer(
-            TransferEntity(
-                id = System.currentTimeMillis(),
-                amount = amount,
-                fromAccount = fromKey,
-                toAccount = toKey,
-                date = date
+        val rounded = MoneyUtils.round2(amount)
+        require(rounded > 0.0) { "Transfer amount must be positive" }
+        require(fromKey.isNotBlank() && toKey.isNotBlank() && fromKey != toKey) {
+            "Transfer source and destination accounts must differ"
+        }
+        runAtomic {
+            dao.upsertTransfer(
+                TransferEntity(
+                    id = System.currentTimeMillis(),
+                    amount = rounded,
+                    fromAccount = fromKey,
+                    toAccount = toKey,
+                    date = date
+                )
             )
-        )
-        adjustAccountOrCard(fromKey, -amount)
-        adjustAccountOrCard(toKey, amount)
+            adjustAccountOrCard(fromKey, -rounded)
+            adjustAccountOrCard(toKey, rounded)
+        }
     }
 
     suspend fun deleteTransfer(tr: TransferEntity) = withContext(Dispatchers.IO) {
-        adjustAccountOrCard(tr.fromAccount, tr.amount)
-        adjustAccountOrCard(tr.toAccount, -tr.amount)
-        dao.deleteTransfer(tr.id)
+        runAtomic {
+            adjustAccountOrCard(tr.fromAccount, tr.amount)
+            adjustAccountOrCard(tr.toAccount, -tr.amount)
+            dao.deleteTransfer(tr.id)
+        }
     }
 
     suspend fun saveAccount(account: AccountEntity) = withContext(Dispatchers.IO) {
@@ -213,20 +259,21 @@ class ExpenseRepository(
         dateYmd: String,
         paymentMode: String
     ) = withContext(Dispatchers.IO) {
+        val safeAmt = MoneyUtils.round2(amount)
+        require(safeAmt > 0.0) { "Premium amount must be positive" }
         val nextDue = com.example.domain.InsuranceUtils.advanceDueDate(
             currentYmd = insurance.nextDueDate,
             frequency = insurance.frequency,
             fallbackTodayYmd = dateYmd
         )
         val updated = insurance.copy(
-            totalPaid = MoneyUtils.addMoney(insurance.totalPaid, amount),
+            totalPaid = MoneyUtils.addMoney(insurance.totalPaid, safeAmt),
             nextDueDate = nextDue
         )
-        dao.upsertInsurance(updated)
         val typeTag = insurance.type.lowercase(java.util.Locale.US).replace(" ", "-")
         val tx = TransactionEntity(
             id = System.currentTimeMillis(),
-            amount = amount,
+            amount = safeAmt,
             category = "Bills",
             isIncome = false,
             note = "Insurance – ${insurance.name}",
@@ -234,41 +281,74 @@ class ExpenseRepository(
             date = dateYmd,
             paymentMode = paymentMode
         )
-        dao.upsertTransaction(tx)
-        applyTxBalanceEffect(tx, 1)
+        runAtomic {
+            dao.upsertInsurance(updated)
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+        }
     }
 
-    suspend fun payLoanEmi(loan: LoanEntity, emiAmount: Double, extraPrepayment: Double, date: String) = withContext(Dispatchers.IO) {
-        val monthlyInterest = MoneyUtils.round2(loan.outstanding * loan.interestRate / 1200.0)
-        val principalPaid = MoneyUtils.addMoney(max(0.0, MoneyUtils.subMoney(emiAmount, monthlyInterest)), extraPrepayment)
-        val newOut = max(0.0, MoneyUtils.subMoney(loan.outstanding, principalPaid))
-        dao.upsertLoan(loan.copy(outstanding = newOut))
-        val nowId = System.currentTimeMillis()
-        dao.upsertTransaction(
-            TransactionEntity(
+    suspend fun payLoanEmi(
+        loan: LoanEntity,
+        emiAmount: Double,
+        extraPrepayment: Double,
+        date: String,
+        paidFromAccountKey: String = ""
+    ) = withContext(Dispatchers.IO) {
+        val safeEmi = MoneyUtils.round2(emiAmount)
+        val safeExtra = MoneyUtils.round2(max(0.0, extraPrepayment))
+        require(safeEmi > 0.0) { "EMI amount must be positive" }
+        runAtomic {
+            val freshLoan = dao.getAllLoans().firstOrNull { it.id == loan.id } ?: loan
+            val monthlyInterest = MoneyUtils.round2(freshLoan.outstanding * freshLoan.interestRate / 1200.0)
+            val principalPaid = MoneyUtils.addMoney(max(0.0, MoneyUtils.subMoney(safeEmi, monthlyInterest)), safeExtra)
+            val newOut = max(0.0, MoneyUtils.subMoney(freshLoan.outstanding, principalPaid))
+            dao.upsertLoan(freshLoan.copy(outstanding = newOut))
+
+            // Resolve bank/cash account to deduct EMI from
+            val resolvedPm = when {
+                paidFromAccountKey.startsWith("a:") -> paidFromAccountKey
+                else -> {
+                    val allAccounts = dao.getAllAccounts()
+                    val preferredBank = allAccounts.firstOrNull {
+                        val n = it.name.lowercase()
+                        !n.contains("cash") && !n.contains("wallet")
+                    } ?: allAccounts.firstOrNull()
+                    preferredBank?.let { "a:${it.id}" } ?: ""
+                }
+            }
+
+            val nowId = System.currentTimeMillis()
+            val emiTx = TransactionEntity(
                 id = nowId,
-                amount = emiAmount,
+                amount = safeEmi,
                 category = "Bills",
                 isIncome = false,
-                note = "EMI – ${loan.name}",
-                tags = "emi",
-                date = date,
-                paymentMode = "Bank"
+                note = "EMI – ${freshLoan.name}",
+                tags = "emi,loan:${freshLoan.id}",
+                date = date.ifBlank { MoneyUtils.todayYmd() },
+                paymentMode = resolvedPm.ifBlank { "Bank" }
             )
-        )
-        if (extraPrepayment > 0) {
-            dao.upsertTransaction(
-                TransactionEntity(
+            dao.upsertTransaction(emiTx)
+            if (resolvedPm.startsWith("a:")) {
+                adjustAccountOrCard(resolvedPm, -safeEmi)
+            }
+            if (safeExtra > 0.0) {
+                val extraTx = TransactionEntity(
                     id = nowId + 1,
-                    amount = extraPrepayment,
+                    amount = safeExtra,
                     category = "Bills",
                     isIncome = false,
-                    note = "Prepayment – ${loan.name}",
-                    tags = "emi",
-                    date = date,
-                    paymentMode = "Bank"
+                    note = "Prepayment – ${freshLoan.name}",
+                    tags = "emi,prepayment,loan:${freshLoan.id}",
+                    date = date.ifBlank { MoneyUtils.todayYmd() },
+                    paymentMode = resolvedPm.ifBlank { "Bank" }
                 )
-            )
+                dao.upsertTransaction(extraTx)
+                if (resolvedPm.startsWith("a:")) {
+                    adjustAccountOrCard(resolvedPm, -safeExtra)
+                }
+            }
         }
     }
 
@@ -284,26 +364,32 @@ class ExpenseRepository(
         card: CreditCardEntity,
         amount: Double,
         logInLedger: Boolean,
-        paidFromAccountKey: String = ""
+        paidFromAccountKey: String = "",
+        dateYmd: String = MoneyUtils.todayYmd()
     ) = withContext(Dispatchers.IO) {
-        val newOut = max(0.0, MoneyUtils.subMoney(card.outstanding, amount))
-        dao.upsertCard(card.copy(outstanding = newOut))
-        if (paidFromAccountKey.isNotBlank() && paidFromAccountKey.startsWith("a:")) {
-            adjustAccountOrCard(paidFromAccountKey, -amount)
-        }
-        if (logInLedger) {
-            dao.upsertTransaction(
-                TransactionEntity(
-                    id = System.currentTimeMillis(),
-                    amount = amount,
-                    category = "Bills",
-                    isIncome = false,
-                    note = "Card bill – ${card.name}",
-                    tags = "card-payment,card:${card.id}",
-                    date = MoneyUtils.todayYmd(),
-                    paymentMode = paidFromAccountKey.ifBlank { "Bank" }
+        val safeAmt = MoneyUtils.round2(amount)
+        require(safeAmt > 0.0) { "Card payment amount must be positive" }
+        runAtomic {
+            val freshCard = dao.getCardById(card.id) ?: card
+            val newOut = max(0.0, MoneyUtils.subMoney(freshCard.outstanding, safeAmt))
+            dao.upsertCard(freshCard.copy(outstanding = newOut))
+            if (paidFromAccountKey.isNotBlank() && paidFromAccountKey.startsWith("a:")) {
+                adjustAccountOrCard(paidFromAccountKey, -safeAmt)
+            }
+            if (logInLedger) {
+                dao.upsertTransaction(
+                    TransactionEntity(
+                        id = System.currentTimeMillis(),
+                        amount = safeAmt,
+                        category = "Bills",
+                        isIncome = false,
+                        note = "Card bill – ${freshCard.name}",
+                        tags = "card-payment,card:${freshCard.id}",
+                        date = dateYmd.ifBlank { MoneyUtils.todayYmd() },
+                        paymentMode = paidFromAccountKey.ifBlank { "Bank" }
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -315,45 +401,58 @@ class ExpenseRepository(
         date: String,
         recordAsTransaction: Boolean
     ) = withContext(Dispatchers.IO) {
-        if (recordAsTransaction) {
-            val tx = TransactionEntity(
-                id = System.currentTimeMillis(),
-                amount = amount,
-                category = category.ifBlank { "Other" },
-                isIncome = false,
-                note = note.ifBlank { "${card.name} charge" },
-                tags = "credit-card",
-                date = date.ifBlank { MoneyUtils.todayYmd() },
-                paymentMode = "c:${card.id}"
-            )
-            dao.upsertTransaction(tx)
-            applyTxBalanceEffect(tx, 1)
-        } else {
-            val newOut = max(0.0, MoneyUtils.addMoney(card.outstanding, amount))
-            dao.upsertCard(card.copy(outstanding = newOut))
+        val safeAmt = MoneyUtils.round2(amount)
+        require(safeAmt > 0.0) { "Card charge amount must be positive" }
+        runAtomic {
+            if (recordAsTransaction) {
+                val tx = TransactionEntity(
+                    id = System.currentTimeMillis(),
+                    amount = safeAmt,
+                    category = category.ifBlank { "Other" },
+                    isIncome = false,
+                    note = note.ifBlank { "${card.name} charge" },
+                    tags = "credit-card",
+                    date = date.ifBlank { MoneyUtils.todayYmd() },
+                    paymentMode = "c:${card.id}"
+                )
+                dao.upsertTransaction(tx)
+                applyTxBalanceEffect(tx, 1)
+            } else {
+                val freshCard = dao.getCardById(card.id) ?: card
+                val newOut = max(0.0, MoneyUtils.addMoney(freshCard.outstanding, safeAmt))
+                dao.upsertCard(freshCard.copy(outstanding = newOut))
+            }
         }
     }
 
     suspend fun restoreTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
-        dao.upsertTransaction(tx)
-        applyTxBalanceEffect(tx, 1)
+        runAtomic {
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+        }
     }
 
     suspend fun addIou(iou: IouEntity) = withContext(Dispatchers.IO) {
-        dao.upsertIou(iou)
-        adjustAccountOrCard(iou.accountKey, if (iou.isLent) -iou.amount else iou.amount)
+        runAtomic {
+            dao.upsertIou(iou)
+            adjustAccountOrCard(iou.accountKey, if (iou.isLent) -iou.amount else iou.amount)
+        }
     }
 
     suspend fun settleIou(iou: IouEntity, settleAccountKey: String) = withContext(Dispatchers.IO) {
-        adjustAccountOrCard(settleAccountKey, if (iou.isLent) iou.amount else -iou.amount)
-        dao.upsertIou(iou.copy(isSettled = true))
+        runAtomic {
+            adjustAccountOrCard(settleAccountKey, if (iou.isLent) iou.amount else -iou.amount)
+            dao.upsertIou(iou.copy(isSettled = true))
+        }
     }
 
     suspend fun deleteIou(iou: IouEntity) = withContext(Dispatchers.IO) {
-        if (!iou.isSettled) {
-            adjustAccountOrCard(iou.accountKey, if (iou.isLent) iou.amount else -iou.amount)
+        runAtomic {
+            if (!iou.isSettled) {
+                adjustAccountOrCard(iou.accountKey, if (iou.isLent) iou.amount else -iou.amount)
+            }
+            dao.deleteIou(iou.id)
         }
-        dao.deleteIou(iou.id)
     }
 
     suspend fun createGoal(name: String, target: Double, targetDate: String) = withContext(Dispatchers.IO) {
@@ -369,27 +468,33 @@ class ExpenseRepository(
     }
 
     suspend fun addFundsToGoal(goal: SavingsGoalEntity, amount: Double, fromAccountKey: String) = withContext(Dispatchers.IO) {
-        adjustAccountOrCard(fromAccountKey, -amount)
-        dao.upsertGoal(goal.copy(savedAmount = MoneyUtils.round2(goal.savedAmount + amount)))
+        runAtomic {
+            adjustAccountOrCard(fromAccountKey, -amount)
+            dao.upsertGoal(goal.copy(savedAmount = MoneyUtils.addMoney(goal.savedAmount, amount)))
+        }
     }
 
     suspend fun deleteGoal(goal: SavingsGoalEntity, returnAccountKey: String) = withContext(Dispatchers.IO) {
-        if (goal.savedAmount > 0) {
-            adjustAccountOrCard(returnAccountKey, goal.savedAmount)
+        runAtomic {
+            if (goal.savedAmount > 0) {
+                adjustAccountOrCard(returnAccountKey, goal.savedAmount)
+            }
+            dao.deleteGoal(goal.id)
         }
-        dao.deleteGoal(goal.id)
     }
 
     suspend fun saveCategory(oldName: String?, newCat: CategoryEntity) = withContext(Dispatchers.IO) {
-        if (oldName != null && oldName != newCat.name) {
-            val oldEntity = dao.getAllCategories().firstOrNull { it.name == oldName }
-            dao.deleteCategory(oldName)
-            dao.upsertCategory(newCat.copy(budgetLimit = oldEntity?.budgetLimit ?: newCat.budgetLimit))
-            dao.renameTransactionCategory(oldName, newCat.name)
-            dao.renameRecurringCategory(oldName, newCat.name)
-            dao.renameRuleCategory(oldName, newCat.name)
-        } else {
-            dao.upsertCategory(newCat)
+        runAtomic {
+            if (oldName != null && oldName != newCat.name) {
+                val oldEntity = dao.getAllCategories().firstOrNull { it.name == oldName }
+                dao.deleteCategory(oldName)
+                dao.upsertCategory(newCat.copy(budgetLimit = oldEntity?.budgetLimit ?: newCat.budgetLimit))
+                dao.renameTransactionCategory(oldName, newCat.name)
+                dao.renameRecurringCategory(oldName, newCat.name)
+                dao.renameRuleCategory(oldName, newCat.name)
+            } else {
+                dao.upsertCategory(newCat)
+            }
         }
     }
 
@@ -400,10 +505,12 @@ class ExpenseRepository(
 
     suspend fun deleteCategory(name: String) = withContext(Dispatchers.IO) {
         if (name == "Other") return@withContext
-        dao.renameTransactionCategory(name, "Other")
-        dao.renameRecurringCategory(name, "Other")
-        dao.renameRuleCategory(name, "Other")
-        dao.deleteCategory(name)
+        runAtomic {
+            dao.renameTransactionCategory(name, "Other")
+            dao.renameRecurringCategory(name, "Other")
+            dao.renameRuleCategory(name, "Other")
+            dao.deleteCategory(name)
+        }
     }
 
     suspend fun addRecurring(
@@ -514,10 +621,12 @@ class ExpenseRepository(
             date = dateYmd,
             paymentMode = paymentMode
         )
-        dao.upsertTransaction(tx)
-        applyTxBalanceEffect(tx, 1)
-        val updatedLastYm = max(rec.lastPostedYearMonth ?: -1, ym)
-        dao.upsertRecurring(rec.copy(lastPostedYearMonth = updatedLastYm))
+        runAtomic {
+            dao.upsertTransaction(tx)
+            applyTxBalanceEffect(tx, 1)
+            val updatedLastYm = max(rec.lastPostedYearMonth ?: -1, ym)
+            dao.upsertRecurring(rec.copy(lastPostedYearMonth = updatedLastYm))
+        }
         prefs.clearRecurringSkipped(rec.id, ym)
         tx
     }
@@ -877,29 +986,31 @@ class ExpenseRepository(
             )
         }
 
-        dao.clearTransactions()
-        dao.clearCategories()
-        dao.clearAccounts()
-        dao.clearLoans()
-        dao.clearCards()
-        dao.clearTransfers()
-        dao.clearIous()
-        dao.clearGoals()
-        dao.clearRecurring()
-        dao.clearRules()
-        dao.clearInsurances()
+        runAtomic {
+            dao.clearTransactions()
+            dao.clearCategories()
+            dao.clearAccounts()
+            dao.clearLoans()
+            dao.clearCards()
+            dao.clearTransfers()
+            dao.clearIous()
+            dao.clearGoals()
+            dao.clearRecurring()
+            dao.clearRules()
+            dao.clearInsurances()
 
-        dao.upsertCategories(cats)
-        dao.upsertAccounts(accounts)
-        dao.upsertTransactions(items)
-        dao.upsertLoans(loans)
-        dao.upsertCards(cards)
-        dao.upsertTransfers(transfers)
-        dao.upsertIous(ious)
-        dao.upsertGoals(goals)
-        dao.upsertRecurrings(recs)
-        dao.upsertRules(rulesList)
-        dao.upsertInsurances(insurancesList)
+            dao.upsertCategories(cats)
+            dao.upsertAccounts(accounts)
+            dao.upsertTransactions(items)
+            dao.upsertLoans(loans)
+            dao.upsertCards(cards)
+            dao.upsertTransfers(transfers)
+            dao.upsertIous(ious)
+            dao.upsertGoals(goals)
+            dao.upsertRecurrings(recs)
+            dao.upsertRules(rulesList)
+            dao.upsertInsurances(insurancesList)
+        }
 
         prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)
     }

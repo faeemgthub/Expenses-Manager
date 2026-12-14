@@ -25,7 +25,12 @@ data class NomineeTrackerItem(
     val jointHolder: String,
     val beneficiaryDetails: String,
     val nomineeVerifiedDate: String,
-    val isOutdated: Boolean
+    val isOutdated: Boolean,
+    val recordCategoryKey: String = VaultNomineeRecordType.BANK,
+    val memberId: Long = 0L,
+    val nominees: List<VaultNominee> = emptyList(),
+    val nomineeStatus: String = if (hasNominee) VaultNomineeStatus.RECORDED else VaultNomineeStatus.MISSING,
+    val totalAllocationPercent: Double = if (hasNominee) 100.0 else 0.0
 )
 
 data class VaultReminderAlert(
@@ -227,7 +232,8 @@ object VaultSummaryCalculator {
         contacts: List<VaultContact>,
         selectedMemberId: Long? = null,
         lastVaultReportAt: Long = 0L,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        nominees: List<VaultNominee> = emptyList()
     ): VaultDashboardSummary {
         val memberMap = members.associateBy { it.id }
         val filteredBanks = if (selectedMemberId == null) bankAccounts else bankAccounts.filter { it.memberId == selectedMemberId }
@@ -291,88 +297,201 @@ object VaultSummaryCalculator {
         val totalInsuranceCov = MoneyUtils.addMoney(MoneyUtils.addMoney(termCov, healthCov), otherCov)
         val retirementCount = filteredInvestments.count { it.category in RETIREMENT_CATEGORIES }
 
-        // Nominee audit across Banks, Investments, Insurances, Assets
+        // Nominee audit across Banks, Investments, Insurances, Assets (dedicated vault_nominees + legacy fallback)
         val nomineeItems = mutableListOf<NomineeTrackerItem>()
+        val nomineesByKey = nominees.groupBy { it.recordType to it.recordId }
         fun memberLabel(id: Long) = memberMap[id]?.fullName ?: "Family"
+
+        fun buildTrackerItem(
+            recordCategoryKey: String,
+            recordId: Long,
+            memberId: Long,
+            recordTypeLabel: String,
+            institution: String,
+            recordTitle: String,
+            legacyName: String,
+            legacyRelationship: String,
+            legacyContact: String,
+            legacyVerifiedDate: String,
+            jointHolder: String,
+            beneficiaryDetails: String,
+            treatBeneficiaryAsNominee: Boolean = false
+        ): NomineeTrackerItem {
+            val dedicated = nomineesByKey[recordCategoryKey to recordId].orEmpty()
+            val isNa = dedicated.any { it.status == VaultNomineeStatus.NOT_APPLICABLE }
+            val active = dedicated.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }
+
+            if (isNa) {
+                return NomineeTrackerItem(
+                    recordId = recordId,
+                    recordType = recordTypeLabel,
+                    institution = institution,
+                    recordTitle = recordTitle,
+                    memberName = memberLabel(memberId),
+                    hasNominee = true,
+                    nomineeName = "Not Applicable",
+                    nomineeRelationship = "",
+                    nomineeContact = "",
+                    jointHolder = jointHolder,
+                    beneficiaryDetails = beneficiaryDetails,
+                    nomineeVerifiedDate = "",
+                    isOutdated = false,
+                    recordCategoryKey = recordCategoryKey,
+                    memberId = memberId,
+                    nominees = dedicated,
+                    nomineeStatus = VaultNomineeStatus.NOT_APPLICABLE,
+                    totalAllocationPercent = 0.0
+                )
+            }
+
+            if (active.isNotEmpty()) {
+                val totalAlloc = MoneyUtils.round2(active.sumOf { it.allocationPercent.coerceAtLeast(0.0) })
+                val summaryName = if (active.size == 1) {
+                    val n = active.first()
+                    if (totalAlloc in 99.9..100.1) n.fullName else "${n.fullName} (${n.allocationPercent.toInt()}%)"
+                } else {
+                    active.joinToString(", ") { "${it.fullName} (${it.allocationPercent.toInt()}%)" }
+                }
+                val primary = active.first()
+                val latestVerified = active.map { it.verifiedDate }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
+                val anyIncomplete = active.any {
+                    it.status == VaultNomineeStatus.INCOMPLETE ||
+                        it.relationship.isBlank() ||
+                        (it.isMinor && it.guardianName.isBlank())
+                } || totalAlloc < 99.99 || totalAlloc > 100.01
+                val anyNeedsVer = active.any { it.status == VaultNomineeStatus.VERIFICATION_REQUIRED }
+                val effectiveStatus = when {
+                    anyIncomplete -> VaultNomineeStatus.INCOMPLETE
+                    anyNeedsVer -> VaultNomineeStatus.VERIFICATION_REQUIRED
+                    else -> VaultNomineeStatus.RECORDED
+                }
+                return NomineeTrackerItem(
+                    recordId = recordId,
+                    recordType = recordTypeLabel,
+                    institution = institution,
+                    recordTitle = recordTitle,
+                    memberName = memberLabel(memberId),
+                    hasNominee = true,
+                    nomineeName = summaryName,
+                    nomineeRelationship = primary.relationship,
+                    nomineeContact = primary.contact,
+                    jointHolder = jointHolder,
+                    beneficiaryDetails = beneficiaryDetails,
+                    nomineeVerifiedDate = latestVerified,
+                    isOutdated = isDateOlderThanDays(latestVerified, STALE_NOMINEE_DAYS, nowMillis),
+                    recordCategoryKey = recordCategoryKey,
+                    memberId = memberId,
+                    nominees = active,
+                    nomineeStatus = effectiveStatus,
+                    totalAllocationPercent = totalAlloc
+                )
+            }
+
+            // Fallback to legacy inline nominee fields on existing records
+            val hasLegacy = legacyName.isNotBlank() || (treatBeneficiaryAsNominee && beneficiaryDetails.isNotBlank())
+            val effectiveStatus = when {
+                !hasLegacy -> VaultNomineeStatus.MISSING
+                legacyName.isNotBlank() && legacyRelationship.isBlank() -> VaultNomineeStatus.INCOMPLETE
+                legacyName.isNotBlank() && legacyVerifiedDate.isBlank() -> VaultNomineeStatus.VERIFICATION_REQUIRED
+                else -> VaultNomineeStatus.RECORDED
+            }
+            return NomineeTrackerItem(
+                recordId = recordId,
+                recordType = recordTypeLabel,
+                institution = institution,
+                recordTitle = recordTitle,
+                memberName = memberLabel(memberId),
+                hasNominee = hasLegacy,
+                nomineeName = legacyName,
+                nomineeRelationship = legacyRelationship,
+                nomineeContact = legacyContact,
+                jointHolder = jointHolder,
+                beneficiaryDetails = beneficiaryDetails,
+                nomineeVerifiedDate = legacyVerifiedDate,
+                isOutdated = legacyName.isNotBlank() && isDateOlderThanDays(legacyVerifiedDate, STALE_NOMINEE_DAYS, nowMillis),
+                recordCategoryKey = recordCategoryKey,
+                memberId = memberId,
+                nominees = emptyList(),
+                nomineeStatus = effectiveStatus,
+                totalAllocationPercent = if (hasLegacy) 100.0 else 0.0
+            )
+        }
 
         filteredBanks.forEach { b ->
             nomineeItems.add(
-                NomineeTrackerItem(
+                buildTrackerItem(
+                    recordCategoryKey = VaultNomineeRecordType.BANK,
                     recordId = b.id,
-                    recordType = "Bank (${b.accountType})",
+                    memberId = b.memberId,
+                    recordTypeLabel = "Bank (${b.accountType})",
                     institution = b.bankName,
                     recordTitle = "${b.bankName} ${b.maskedAccountNumber}".trim(),
-                    memberName = memberLabel(b.memberId),
-                    hasNominee = b.nomineeName.isNotBlank(),
-                    nomineeName = b.nomineeName,
-                    nomineeRelationship = b.nomineeRelationship,
-                    nomineeContact = b.nomineeContact,
+                    legacyName = b.nomineeName,
+                    legacyRelationship = b.nomineeRelationship,
+                    legacyContact = b.nomineeContact,
+                    legacyVerifiedDate = b.nomineeVerifiedDate,
                     jointHolder = b.jointHolder,
-                    beneficiaryDetails = "",
-                    nomineeVerifiedDate = b.nomineeVerifiedDate,
-                    isOutdated = b.nomineeName.isNotBlank() && isDateOlderThanDays(b.nomineeVerifiedDate, STALE_NOMINEE_DAYS, nowMillis)
+                    beneficiaryDetails = ""
                 )
             )
         }
         filteredInvestments.forEach { inv ->
             nomineeItems.add(
-                NomineeTrackerItem(
+                buildTrackerItem(
+                    recordCategoryKey = VaultNomineeRecordType.INVESTMENT,
                     recordId = inv.id,
-                    recordType = inv.category,
+                    memberId = inv.memberId,
+                    recordTypeLabel = inv.category,
                     institution = inv.institutionName,
                     recordTitle = inv.schemeOrPortfolioName.ifBlank { inv.institutionName },
-                    memberName = memberLabel(inv.memberId),
-                    hasNominee = inv.nomineeName.isNotBlank(),
-                    nomineeName = inv.nomineeName,
-                    nomineeRelationship = inv.nomineeRelationship,
-                    nomineeContact = inv.nomineeContact,
+                    legacyName = inv.nomineeName,
+                    legacyRelationship = inv.nomineeRelationship,
+                    legacyContact = inv.nomineeContact,
+                    legacyVerifiedDate = inv.nomineeVerifiedDate,
                     jointHolder = inv.jointHolder,
-                    beneficiaryDetails = "",
-                    nomineeVerifiedDate = inv.nomineeVerifiedDate,
-                    isOutdated = inv.nomineeName.isNotBlank() && isDateOlderThanDays(inv.nomineeVerifiedDate, STALE_NOMINEE_DAYS, nowMillis)
+                    beneficiaryDetails = ""
                 )
             )
         }
         filteredInsurances.forEach { ins ->
             nomineeItems.add(
-                NomineeTrackerItem(
+                buildTrackerItem(
+                    recordCategoryKey = VaultNomineeRecordType.INSURANCE,
                     recordId = ins.id,
-                    recordType = "Insurance (${ins.section})",
+                    memberId = ins.memberId,
+                    recordTypeLabel = "Insurance (${ins.section})",
                     institution = ins.insurer,
                     recordTitle = "${ins.insurer} · ${ins.section}",
-                    memberName = memberLabel(ins.memberId),
-                    hasNominee = ins.nomineeName.isNotBlank(),
-                    nomineeName = ins.nomineeName,
-                    nomineeRelationship = ins.nomineeRelationship,
-                    nomineeContact = ins.nomineeContact,
+                    legacyName = ins.nomineeName,
+                    legacyRelationship = ins.nomineeRelationship,
+                    legacyContact = ins.nomineeContact,
+                    legacyVerifiedDate = ins.nomineeVerifiedDate,
                     jointHolder = "",
-                    beneficiaryDetails = ins.beneficiaryDetails,
-                    nomineeVerifiedDate = ins.nomineeVerifiedDate,
-                    isOutdated = ins.nomineeName.isNotBlank() && isDateOlderThanDays(ins.nomineeVerifiedDate, STALE_NOMINEE_DAYS, nowMillis)
+                    beneficiaryDetails = ins.beneficiaryDetails
                 )
             )
         }
         filteredAssets.forEach { a ->
             nomineeItems.add(
-                NomineeTrackerItem(
+                buildTrackerItem(
+                    recordCategoryKey = VaultNomineeRecordType.ASSET,
                     recordId = a.id,
-                    recordType = a.assetType,
+                    memberId = a.memberId,
+                    recordTypeLabel = a.assetType,
                     institution = a.storageLocation.ifBlank { "Physical Asset" },
                     recordTitle = a.description,
-                    memberName = memberLabel(a.memberId),
-                    hasNominee = a.nomineeName.isNotBlank() || a.successionNotes.isNotBlank(),
-                    nomineeName = a.nomineeName,
-                    nomineeRelationship = a.nomineeRelationship,
-                    nomineeContact = "",
+                    legacyName = a.nomineeName,
+                    legacyRelationship = a.nomineeRelationship,
+                    legacyContact = "",
+                    legacyVerifiedDate = a.nomineeVerifiedDate,
                     jointHolder = a.jointOwner,
                     beneficiaryDetails = a.successionNotes,
-                    nomineeVerifiedDate = a.nomineeVerifiedDate,
-                    isOutdated = a.nomineeName.isNotBlank() && isDateOlderThanDays(a.nomineeVerifiedDate, STALE_NOMINEE_DAYS, nowMillis)
+                    treatBeneficiaryAsNominee = true
                 )
             )
         }
 
-        val missingNomineeCount = nomineeItems.count { !it.hasNominee }
+        val missingNomineeCount = nomineeItems.count { !it.hasNominee && it.nomineeStatus != VaultNomineeStatus.NOT_APPLICABLE }
         val outdatedNomineeCount = nomineeItems.count { it.isOutdated }
 
         // Records needing verification (status == NEEDS_REVIEW or lastVerifiedAt > 180 days ago)
@@ -393,12 +512,13 @@ object VaultSummaryCalculator {
         filteredInsurances.forEach { ins ->
             daysUntilYmd(ins.nextPremiumDueDate, nowMillis)?.let { d ->
                 if (d <= UPCOMING_WINDOW_DAYS) {
+                    val dmy = MoneyUtils.formatDisplayDate(ins.nextPremiumDueDate)
                     renewals.add(
                         VaultReminderAlert(
                             id = "ins_due_${ins.id}",
                             category = "RENEWAL",
                             title = "${ins.insurer} (${ins.section}) Premium",
-                            subtitle = if (d < 0) "Overdue by ${-d} days (${ins.nextPremiumDueDate})" else if (d == 0) "Due today" else "Due in $d days · ${ins.nextPremiumDueDate}",
+                            subtitle = if (d < 0) "Overdue by ${-d} days ($dmy)" else if (d == 0) "Due today" else "Due in $d days · $dmy",
                             dateYmd = ins.nextPremiumDueDate,
                             daysRemaining = d,
                             isUrgent = d <= 7
@@ -408,12 +528,13 @@ object VaultSummaryCalculator {
             }
             daysUntilYmd(ins.policyExpiryDate, nowMillis)?.let { d ->
                 if (d <= 60) {
+                    val dmy = MoneyUtils.formatDisplayDate(ins.policyExpiryDate)
                     renewals.add(
                         VaultReminderAlert(
                             id = "ins_exp_${ins.id}",
                             category = "EXPIRY",
                             title = "${ins.insurer} Policy Expiry",
-                            subtitle = if (d < 0) "Expired ${-d} days ago" else "Expires in $d days · ${ins.policyExpiryDate}",
+                            subtitle = if (d < 0) "Expired ${-d} days ago ($dmy)" else "Expires in $d days · $dmy",
                             dateYmd = ins.policyExpiryDate,
                             daysRemaining = d,
                             isUrgent = d <= 15
@@ -425,12 +546,13 @@ object VaultSummaryCalculator {
         filteredBanks.forEach { b ->
             daysUntilYmd(b.maturityDate, nowMillis)?.let { d ->
                 if (d <= UPCOMING_WINDOW_DAYS) {
+                    val dmy = MoneyUtils.formatDisplayDate(b.maturityDate)
                     renewals.add(
                         VaultReminderAlert(
                             id = "fd_mat_${b.id}",
                             category = "MATURITY",
                             title = "${b.bankName} ${b.accountType} Maturity",
-                            subtitle = if (d < 0) "Matured ${-d} days ago" else "Matures in $d days · ${b.maturityDate}",
+                            subtitle = if (d < 0) "Matured ${-d} days ago ($dmy)" else "Matures in $d days · $dmy",
                             dateYmd = b.maturityDate,
                             daysRemaining = d,
                             isUrgent = d <= 7
@@ -442,12 +564,13 @@ object VaultSummaryCalculator {
         filteredInvestments.forEach { inv ->
             daysUntilYmd(inv.maturityDate, nowMillis)?.let { d ->
                 if (d <= 60) {
+                    val dmy = MoneyUtils.formatDisplayDate(inv.maturityDate)
                     renewals.add(
                         VaultReminderAlert(
                             id = "inv_mat_${inv.id}",
                             category = "MATURITY",
                             title = "${inv.institutionName} (${inv.category}) Maturity",
-                            subtitle = if (d < 0) "Matured ${-d} days ago" else "Matures in $d days · ${inv.maturityDate}",
+                            subtitle = if (d < 0) "Matured ${-d} days ago ($dmy)" else "Matures in $d days · $dmy",
                             dateYmd = inv.maturityDate,
                             daysRemaining = d,
                             isUrgent = d <= 14
@@ -459,12 +582,13 @@ object VaultSummaryCalculator {
         filteredDocs.forEach { doc ->
             daysUntilYmd(doc.expiryDate, nowMillis)?.let { d ->
                 if (d <= 60) {
+                    val dmy = MoneyUtils.formatDisplayDate(doc.expiryDate)
                     renewals.add(
                         VaultReminderAlert(
                             id = "doc_exp_${doc.id}",
                             category = "EXPIRY",
                             title = "${doc.title} (${doc.category}) Expiry",
-                            subtitle = if (d < 0) "Expired ${-d} days ago" else "Expires in $d days · ${doc.expiryDate}",
+                            subtitle = if (d < 0) "Expired ${-d} days ago ($dmy)" else "Expires in $d days · $dmy",
                             dateYmd = doc.expiryDate,
                             daysRemaining = d,
                             isUrgent = d <= 15
@@ -579,6 +703,6 @@ object VaultSummaryCalculator {
 
     fun formatDateTimestamp(millis: Long): String {
         if (millis <= 0L) return "Never"
-        return SimpleDateFormat("dd MMM yyyy", Locale.US).format(millis)
+        return MoneyUtils.formatTimestampDmy(millis)
     }
 }

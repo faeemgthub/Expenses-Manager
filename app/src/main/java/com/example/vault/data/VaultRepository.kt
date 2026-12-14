@@ -1,5 +1,7 @@
 package com.example.vault.data
 
+import androidx.room.withTransaction
+import com.example.data.ExpenseDatabase
 import com.example.vault.security.VaultSecurityManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -8,9 +10,16 @@ import org.json.JSONObject
 
 /**
  * Repository for Family Legacy Vault handling transparent AES-256-GCM encryption on write,
- * decryption on read, audit trail logging, and encrypted JSON backup/restore.
+ * decryption on read, audit trail logging, atomic multi-table operations, and encrypted JSON backup/restore.
  */
-class VaultRepository(private val dao: VaultDao) {
+class VaultRepository(
+    private val dao: VaultDao,
+    private val db: ExpenseDatabase? = null
+) {
+
+    private suspend fun <T> runAtomic(block: suspend () -> T): T {
+        return if (db != null) db.withTransaction { block() } else block()
+    }
 
     val membersFlow: Flow<List<VaultMember>> = dao.observeMembers().map { list -> list.map { it.toDomain() } }
     val bankAccountsFlow: Flow<List<VaultBankAccount>> = dao.observeBankAccounts().map { list -> list.map { it.toDomain() } }
@@ -22,6 +31,7 @@ class VaultRepository(private val dao: VaultDao) {
     val contactsFlow: Flow<List<VaultContact>> = dao.observeContacts().map { list -> list.map { it.toDomain() } }
     val instructionsFlow: Flow<List<VaultInstruction>> = dao.observeInstructions().map { list -> list.map { it.toDomain() } }
     val trustedContactsFlow: Flow<List<VaultTrustedContact>> = dao.observeTrustedContacts().map { list -> list.map { it.toDomain() } }
+    val nomineesFlow: Flow<List<VaultNominee>> = dao.observeNominees().map { list -> list.map { it.toDomain() } }
     val auditLogsFlow: Flow<List<VaultAuditLog>> = dao.observeAuditLogs().map { list ->
         list.map { VaultAuditLog(it.id, it.timestamp, it.action, it.actor, it.summary) }
     }
@@ -144,8 +154,9 @@ class VaultRepository(private val dao: VaultDao) {
         )
     }
 
-    suspend fun deleteBankAccount(id: Long, label: String) {
+    suspend fun deleteBankAccount(id: Long, label: String) = runAtomic {
         dao.deleteBankAccount(id)
+        dao.deleteNomineesForRecord(VaultNomineeRecordType.BANK, id)
         logAudit("RECORD_DELETED", "Deleted bank record: $label")
     }
 
@@ -190,8 +201,9 @@ class VaultRepository(private val dao: VaultDao) {
         )
     }
 
-    suspend fun deleteInvestment(id: Long, label: String) {
+    suspend fun deleteInvestment(id: Long, label: String) = runAtomic {
         dao.deleteInvestment(id)
+        dao.deleteNomineesForRecord(VaultNomineeRecordType.INVESTMENT, id)
         logAudit("RECORD_DELETED", "Deleted investment: $label")
     }
 
@@ -242,8 +254,9 @@ class VaultRepository(private val dao: VaultDao) {
         )
     }
 
-    suspend fun deleteInsurance(id: Long, label: String) {
+    suspend fun deleteInsurance(id: Long, label: String) = runAtomic {
         dao.deleteInsurance(id)
+        dao.deleteNomineesForRecord(VaultNomineeRecordType.INSURANCE, id)
         logAudit("RECORD_DELETED", "Deleted insurance record: $label")
     }
 
@@ -282,8 +295,9 @@ class VaultRepository(private val dao: VaultDao) {
         )
     }
 
-    suspend fun deleteAsset(id: Long, label: String) {
+    suspend fun deleteAsset(id: Long, label: String) = runAtomic {
         dao.deleteAsset(id)
+        dao.deleteNomineesForRecord(VaultNomineeRecordType.ASSET, id)
         logAudit("RECORD_DELETED", "Deleted asset record: $label")
     }
 
@@ -458,6 +472,168 @@ class VaultRepository(private val dao: VaultDao) {
         logAudit("TRUSTED_ACCESS_REVOKED", "Removed trusted contact: $name")
     }
 
+    /** Saves a VaultInsurance and returns its assigned Room primary key ID. */
+    suspend fun saveInsuranceReturningId(insurance: VaultInsurance): Long {
+        val now = System.currentTimeMillis()
+        val isNew = insurance.id <= 0L
+        val id = if (isNew) now else insurance.id
+        saveInsurance(insurance.copy(id = id))
+        return id
+    }
+
+    suspend fun getNomineesForRecord(recordType: String, recordId: Long): List<VaultNominee> {
+        return dao.getNomineesForRecord(recordType, recordId).map { it.toDomain() }
+    }
+
+    /** Atomically saves a nominee and synchronises primary nominee summary fields on the parent record. */
+    suspend fun saveNominee(nominee: VaultNominee) = runAtomic {
+        val now = System.currentTimeMillis()
+        val isNew = nominee.id <= 0L
+        val id = if (isNew) System.nanoTime() else nominee.id
+
+        // If saving an active nominee, clear any prior NOT_APPLICABLE marker for the same record
+        if (nominee.status != VaultNomineeStatus.NOT_APPLICABLE) {
+            dao.getNomineesForRecord(nominee.recordType, nominee.recordId)
+                .filter { it.status == VaultNomineeStatus.NOT_APPLICABLE }
+                .forEach { dao.deleteNominee(it.id) }
+        } else {
+            // Marking N/A supersedes any prior nominees on this record
+            dao.deleteNomineesForRecord(nominee.recordType, nominee.recordId)
+        }
+
+        val effectiveStatus = if (nominee.status == VaultNomineeStatus.NOT_APPLICABLE) {
+            VaultNomineeStatus.NOT_APPLICABLE
+        } else {
+            nominee.status.ifBlank { VaultNomineeValidator.deriveEffectiveStatus(nominee) }
+        }
+
+        dao.upsertNominee(
+            VaultNomineeEntity(
+                id = id,
+                recordType = nominee.recordType,
+                recordId = nominee.recordId,
+                memberId = nominee.memberId,
+                fullName = nominee.fullName.trim(),
+                relationship = nominee.relationship.trim(),
+                dateOfBirth = nominee.dateOfBirth.trim(),
+                contactEnc = VaultSecurityManager.encryptField(nominee.contact),
+                addressEnc = VaultSecurityManager.encryptField(nominee.address),
+                allocationPercent = if (effectiveStatus == VaultNomineeStatus.NOT_APPLICABLE) 0.0 else nominee.allocationPercent.coerceIn(0.0, 100.0),
+                isMinor = nominee.isMinor,
+                guardianName = if (nominee.isMinor) nominee.guardianName.trim() else "",
+                guardianRelationship = if (nominee.isMinor) nominee.guardianRelationship.trim() else "",
+                guardianContactEnc = if (nominee.isMinor) VaultSecurityManager.encryptField(nominee.guardianContact) else "",
+                notesEnc = VaultSecurityManager.encryptField(nominee.notes),
+                status = effectiveStatus,
+                verifiedDate = nominee.verifiedDate.trim(),
+                createdAt = if (isNew) now else nominee.createdAt,
+                updatedAt = now
+            )
+        )
+        syncParentNomineeSummary(nominee.recordType, nominee.recordId)
+        val label = if (effectiveStatus == VaultNomineeStatus.NOT_APPLICABLE) {
+            "Marked ${VaultNomineeRecordType.label(nominee.recordType)} nominee as Not Applicable"
+        } else {
+            "Nominee ${nominee.fullName.trim()} (${nominee.allocationPercent.toInt()}%) on ${VaultNomineeRecordType.label(nominee.recordType)}"
+        }
+        logAudit(if (isNew) "NOMINEE_ADDED" else "NOMINEE_UPDATED", label)
+    }
+
+    /** Atomically removes a nominee and updates parent record summary fields. */
+    suspend fun deleteNominee(nominee: VaultNominee) = runAtomic {
+        dao.deleteNominee(nominee.id)
+        syncParentNomineeSummary(nominee.recordType, nominee.recordId)
+        logAudit(
+            "NOMINEE_DELETED",
+            "Removed nominee ${nominee.fullName.ifBlank { "entry" }} from ${VaultNomineeRecordType.label(nominee.recordType)}"
+        )
+    }
+
+    /** Atomically marks a record's nomination as Not Applicable. */
+    suspend fun markRecordNomineeNotApplicable(
+        recordType: String,
+        recordId: Long,
+        memberId: Long,
+        reason: String = ""
+    ) = saveNominee(
+        VaultNominee(
+            id = 0L,
+            recordType = recordType,
+            recordId = recordId,
+            memberId = memberId,
+            fullName = "Not Applicable",
+            relationship = "",
+            allocationPercent = 0.0,
+            notes = reason.trim(),
+            status = VaultNomineeStatus.NOT_APPLICABLE
+        )
+    )
+
+    private suspend fun syncParentNomineeSummary(recordType: String, recordId: Long) {
+        val list = dao.getNomineesForRecord(recordType, recordId).map { it.toDomain() }
+        val active = list.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE && it.fullName.isNotBlank() }
+        val summaryName = when {
+            active.isEmpty() -> ""
+            active.size == 1 -> active.first().fullName
+            else -> active.joinToString(", ") { "${it.fullName} (${it.allocationPercent.toInt()}%)" }
+        }
+        val primary = active.firstOrNull()
+        val summaryRel = primary?.relationship.orEmpty()
+        val summaryContactEnc = VaultSecurityManager.encryptField(primary?.contact.orEmpty())
+        val latestVerified = active.map { it.verifiedDate }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
+        val now = System.currentTimeMillis()
+
+        when (recordType) {
+            VaultNomineeRecordType.BANK -> {
+                val existing = dao.getBankAccountsOnce().firstOrNull { it.id == recordId } ?: return
+                dao.upsertBankAccount(
+                    existing.copy(
+                        nomineeName = summaryName,
+                        nomineeRelationship = summaryRel,
+                        nomineeContactEnc = summaryContactEnc,
+                        nomineeVerifiedDate = latestVerified,
+                        updatedAt = now
+                    )
+                )
+            }
+            VaultNomineeRecordType.INVESTMENT -> {
+                val existing = dao.getInvestmentsOnce().firstOrNull { it.id == recordId } ?: return
+                dao.upsertInvestment(
+                    existing.copy(
+                        nomineeName = summaryName,
+                        nomineeRelationship = summaryRel,
+                        nomineeContactEnc = summaryContactEnc,
+                        nomineeVerifiedDate = latestVerified,
+                        updatedAt = now
+                    )
+                )
+            }
+            VaultNomineeRecordType.INSURANCE -> {
+                val existing = dao.getInsurancesOnce().firstOrNull { it.id == recordId } ?: return
+                dao.upsertInsurance(
+                    existing.copy(
+                        nomineeName = summaryName,
+                        nomineeRelationship = summaryRel,
+                        nomineeContactEnc = summaryContactEnc,
+                        nomineeVerifiedDate = latestVerified,
+                        updatedAt = now
+                    )
+                )
+            }
+            VaultNomineeRecordType.ASSET -> {
+                val existing = dao.getAssetsOnce().firstOrNull { it.id == recordId } ?: return
+                dao.upsertAsset(
+                    existing.copy(
+                        nomineeName = summaryName,
+                        nomineeRelationship = summaryRel,
+                        nomineeVerifiedDate = latestVerified,
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+    }
+
     /** Exports all Family Legacy Vault records into an AES-256-GCM encrypted backup string. */
     suspend fun exportEncryptedBackup(passphrase: String): String {
         val root = JSONObject().apply {
@@ -596,30 +772,59 @@ class VaultRepository(private val dao: VaultDao) {
                     })
                 }
             })
+            put("documents", JSONArray().apply {
+                dao.getDocumentsOnce().map { it.toDomain() }.forEach { d ->
+                    put(JSONObject().apply {
+                        put("id", d.id); put("memberId", d.memberId ?: JSONObject.NULL)
+                        put("title", d.title); put("category", d.category)
+                        put("internalFileName", d.internalFileName); put("originalFileName", d.originalFileName)
+                        put("mimeType", d.mimeType); put("fileSizeBytes", d.fileSizeBytes)
+                        put("physicalLocation", d.physicalLocation); put("expiryDate", d.expiryDate)
+                        put("notes", d.notes); put("createdAt", d.createdAt); put("updatedAt", d.updatedAt)
+                        put("lastVerifiedAt", d.lastVerifiedAt); put("verificationStatus", d.verificationStatus)
+                    })
+                }
+            })
+            put("nominees", JSONArray().apply {
+                dao.getNomineesOnce().map { it.toDomain() }.forEach { n ->
+                    put(JSONObject().apply {
+                        put("id", n.id); put("recordType", n.recordType); put("recordId", n.recordId)
+                        put("memberId", n.memberId); put("fullName", n.fullName); put("relationship", n.relationship)
+                        put("dateOfBirth", n.dateOfBirth); put("contact", n.contact); put("address", n.address)
+                        put("allocationPercent", n.allocationPercent); put("isMinor", n.isMinor)
+                        put("guardianName", n.guardianName); put("guardianRelationship", n.guardianRelationship)
+                        put("guardianContact", n.guardianContact); put("notes", n.notes)
+                        put("status", n.status); put("verifiedDate", n.verifiedDate)
+                        put("createdAt", n.createdAt); put("updatedAt", n.updatedAt)
+                    })
+                }
+            })
         }
         val encrypted = VaultSecurityManager.encryptVaultBackup(root.toString(), passphrase)
         logAudit("BACKUP_EXPORT", "Created encrypted Family Legacy Vault backup")
         return encrypted
     }
 
-    /** Restores Family Legacy Vault tables from an encrypted backup without touching Expense Manager data. */
+    /** Atomically restores Family Legacy Vault tables from an encrypted backup without touching Expense Manager data. */
     suspend fun restoreEncryptedBackup(encryptedPayload: String, passphrase: String) {
         val plainJson = VaultSecurityManager.decryptVaultBackup(encryptedPayload, passphrase)
         val root = JSONObject(plainJson)
         require(root.optString("schema") == "family_legacy_vault_v1") { "Unsupported Family Vault backup version" }
 
-        dao.clearMembers()
-        dao.clearBankAccounts()
-        dao.clearInvestments()
-        dao.clearInsurances()
-        dao.clearAssets()
-        dao.clearLiabilities()
-        dao.clearContacts()
-        dao.clearInstructions()
-        dao.clearTrustedContacts()
+        runAtomic {
+            dao.clearMembers()
+            dao.clearBankAccounts()
+            dao.clearInvestments()
+            dao.clearInsurances()
+            dao.clearAssets()
+            dao.clearLiabilities()
+            dao.clearDocuments()
+            dao.clearContacts()
+            dao.clearInstructions()
+            dao.clearTrustedContacts()
+            dao.clearNominees()
 
-        fun JSONArray?.forEachObj(block: suspend (JSONObject) -> Unit) {}
-        root.optJSONArray("members")?.let { arr ->
+            root.optJSONArray("members")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 saveMember(
@@ -866,7 +1071,61 @@ class VaultRepository(private val dao: VaultDao) {
                 )
             }
         }
-        logAudit("BACKUP_RESTORE", "Restored Family Legacy Vault from encrypted backup")
+            root.optJSONArray("documents")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    saveDocument(
+                        VaultDocument(
+                            id = o.optLong("id", System.nanoTime()),
+                            memberId = if (o.isNull("memberId")) null else o.optLong("memberId"),
+                            title = o.optString("title"),
+                            category = o.optString("category", "Other Legal"),
+                            internalFileName = o.optString("internalFileName"),
+                            originalFileName = o.optString("originalFileName"),
+                            mimeType = o.optString("mimeType", "application/pdf"),
+                            fileSizeBytes = o.optLong("fileSizeBytes", 0L),
+                            physicalLocation = o.optString("physicalLocation"),
+                            expiryDate = o.optString("expiryDate"),
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
+                        )
+                    )
+                }
+            }
+            root.optJSONArray("nominees")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val now = System.currentTimeMillis()
+                    dao.upsertNominee(
+                        VaultNomineeEntity(
+                            id = o.optLong("id", System.nanoTime()),
+                            recordType = o.optString("recordType", VaultNomineeRecordType.BANK),
+                            recordId = o.optLong("recordId"),
+                            memberId = o.optLong("memberId"),
+                            fullName = o.optString("fullName"),
+                            relationship = o.optString("relationship"),
+                            dateOfBirth = o.optString("dateOfBirth"),
+                            contactEnc = VaultSecurityManager.encryptField(o.optString("contact")),
+                            addressEnc = VaultSecurityManager.encryptField(o.optString("address")),
+                            allocationPercent = o.optDouble("allocationPercent", 100.0),
+                            isMinor = o.optBoolean("isMinor", false),
+                            guardianName = o.optString("guardianName"),
+                            guardianRelationship = o.optString("guardianRelationship"),
+                            guardianContactEnc = VaultSecurityManager.encryptField(o.optString("guardianContact")),
+                            notesEnc = VaultSecurityManager.encryptField(o.optString("notes")),
+                            status = o.optString("status", VaultNomineeStatus.RECORDED),
+                            verifiedDate = o.optString("verifiedDate"),
+                            createdAt = o.optLong("createdAt", now),
+                            updatedAt = o.optLong("updatedAt", now)
+                        )
+                    )
+                }
+            }
+            logAudit("BACKUP_RESTORE", "Restored Family Legacy Vault from encrypted backup")
+        }
     }
 
     private fun VaultMemberEntity.toDomain() = VaultMember(
@@ -1087,5 +1346,27 @@ class VaultRepository(private val dao: VaultDao) {
         grantedAt = grantedAt,
         revokedAt = revokedAt,
         notes = notes
+    )
+
+    private fun VaultNomineeEntity.toDomain() = VaultNominee(
+        id = id,
+        recordType = recordType,
+        recordId = recordId,
+        memberId = memberId,
+        fullName = fullName,
+        relationship = relationship,
+        dateOfBirth = dateOfBirth,
+        contact = VaultSecurityManager.decryptField(contactEnc),
+        address = VaultSecurityManager.decryptField(addressEnc),
+        allocationPercent = allocationPercent,
+        isMinor = isMinor,
+        guardianName = guardianName,
+        guardianRelationship = guardianRelationship,
+        guardianContact = VaultSecurityManager.decryptField(guardianContactEnc),
+        notes = VaultSecurityManager.decryptField(notesEnc),
+        status = status,
+        verifiedDate = verifiedDate,
+        createdAt = createdAt,
+        updatedAt = updatedAt
     )
 }

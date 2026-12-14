@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.domain.MoneyUtils
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.FintechCard
 import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.pdf.FamilyVaultPdfGenerator
@@ -358,11 +359,11 @@ fun VaultPdfExportSheet(
                 }
             }
 
-            VaultFormField(
-                value = reportDateYmd,
-                onValueChange = { reportDateYmd = it },
-                label = "Report Date (YYYY-MM-DD)",
-                placeholder = MoneyUtils.todayYmd()
+            DatePickerField(
+                label = "Report Date",
+                dateYmd = reportDateYmd,
+                onDateSelected = { reportDateYmd = it },
+                placeholder = "Select report date (DD-MM-YYYY)"
             )
 
             // Optional PDF Password Protection

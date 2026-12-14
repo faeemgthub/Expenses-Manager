@@ -28,6 +28,7 @@ import com.example.data.InsuranceEntity
 import com.example.domain.InsuranceUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.FintechCard
 import com.example.ui.components.FintechHairlineDivider
 import com.example.ui.components.MoneyTextField
@@ -261,11 +262,11 @@ fun AddEditInsuranceSheetContent(
     }
 
     if (frequency != "One-Time") {
-        MoneyTextField(
-            value = nextDueDate,
-            onValueChange = { nextDueDate = it },
-            label = "Next renewal / due date (YYYY-MM-DD)",
-            placeholder = "2027-01-15"
+        DatePickerField(
+            label = "Next renewal / due date",
+            dateYmd = nextDueDate,
+            onDateSelected = { nextDueDate = it },
+            allowClear = true
         )
     }
 
@@ -410,10 +411,10 @@ fun PayInsurancePremiumSheetContent(
         label = "Premium amount (${uiState.currency})",
         keyboardType = KeyboardType.Decimal
     )
-    MoneyTextField(
-        value = dateText,
-        onValueChange = { dateText = it },
-        label = "Payment date (YYYY-MM-DD)"
+    DatePickerField(
+        label = "Payment date",
+        dateYmd = dateText,
+        onDateSelected = { dateText = it }
     )
 
     if (options.isNotEmpty()) {
@@ -473,7 +474,7 @@ fun PayInsurancePremiumSheetContent(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Next renewal date will automatically update to $nextRenewalPreview",
+                    text = "Next renewal date will automatically update to ${MoneyUtils.formatDisplayDate(nextRenewalPreview)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -666,7 +667,7 @@ fun InsuranceDetailSheetContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = tx.date,
+                            text = MoneyUtils.formatDisplayDate(tx.date),
                             style = MaterialTheme.typography.labelSmall,
                             color = mc.mutedText
                         )

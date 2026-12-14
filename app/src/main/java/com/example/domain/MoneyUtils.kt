@@ -10,8 +10,12 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
@@ -527,12 +531,130 @@ object MoneyUtils {
         return String.format(Locale.getDefault(), "%tb", c)
     }
 
+    fun isLeapYear(year: Int): Boolean =
+        (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
+    fun daysInMonthExact(year: Int, monthOneBased: Int): Int = when (monthOneBased) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> if (isLeapYear(year)) 29 else 28
+        else -> 0
+    }
+
+    /** Strictly validates a canonical ISO YYYY-MM-DD string including leap-year boundaries. */
+    fun isValidYmd(ymd: String): Boolean {
+        val clean = ymd.trim().take(10)
+        val parts = clean.split("-")
+        if (parts.size != 3 || parts[0].length != 4 || parts[1].length != 2 || parts[2].length != 2) return false
+        val y = parts[0].toIntOrNull() ?: return false
+        val m = parts[1].toIntOrNull() ?: return false
+        val d = parts[2].toIntOrNull() ?: return false
+        if (y !in 1900..2200 || m !in 1..12) return false
+        return d in 1..daysInMonthExact(y, m)
+    }
+
+    /** Converts canonical YYYY-MM-DD into UTC midnight millis for Material 3 DatePicker without timezone shift. */
+    fun ymdToUtcMillis(ymd: String): Long? {
+        if (!isValidYmd(ymd)) return null
+        val parts = ymd.trim().take(10).split("-")
+        val y = parts[0].toInt()
+        val m = parts[1].toInt() - 1
+        val d = parts[2].toInt()
+        val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+            isLenient = false
+            clear()
+            set(y, m, d, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
+    /** Converts Material 3 DatePicker UTC millis back into canonical YYYY-MM-DD without timezone drift. */
+    fun utcMillisToYmd(utcMillis: Long): String {
+        val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = utcMillis
+        }
+        return formatYmd(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+    }
+
+    /**
+     * Converts canonical YYYY-MM-DD (or already formatted DD-MM-YYYY) into standardized user-facing DD-MM-YYYY.
+     */
+    fun formatDisplayDate(dateStr: String): String {
+        val clean = dateStr.trim()
+        if (clean.isEmpty()) return ""
+        val isoPrefix = clean.take(10)
+        if (isValidYmd(isoPrefix)) {
+            val parts = isoPrefix.split("-")
+            return "${parts[2]}-${parts[1]}-${parts[0]}"
+        }
+        val dmyRe = Regex("""^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$""").matchEntire(clean)
+        if (dmyRe != null) {
+            val d = dmyRe.groupValues[1].toIntOrNull() ?: return clean
+            val m = dmyRe.groupValues[2].toIntOrNull() ?: return clean
+            val y = dmyRe.groupValues[3].toIntOrNull() ?: return clean
+            if (y in 1900..2200 && m in 1..12 && d in 1..daysInMonthExact(y, m)) {
+                return String.format(Locale.US, "%02d-%02d-%04d", d, m, y)
+            }
+        }
+        return clean
+    }
+
+    /** Parses user-facing DD-MM-YYYY (or canonical YYYY-MM-DD) into validated canonical YYYY-MM-DD. */
+    fun parseDmyToYmd(input: String): String? {
+        val clean = input.trim()
+        if (clean.isEmpty()) return null
+        if (isValidYmd(clean)) return clean.take(10)
+        val m = Regex("""^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$""").matchEntire(clean) ?: return null
+        val d = m.groupValues[1].toIntOrNull() ?: return null
+        val mo = m.groupValues[2].toIntOrNull() ?: return null
+        val y = m.groupValues[3].toIntOrNull() ?: return null
+        if (y !in 1900..2200 || mo !in 1..12 || d !in 1..daysInMonthExact(y, mo)) return null
+        return formatYmd(y, mo - 1, d)
+    }
+
+    /** Formats an epoch timestamp to standardized DD-MM-YYYY. */
+    fun formatTimestampDmy(epochMillis: Long): String {
+        if (epochMillis <= 0L) return "—"
+        return SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date(epochMillis))
+    }
+
+    /** Formats an epoch timestamp to standardized DD-MM-YYYY, h:mm a. */
+    fun formatTimestampDmyTime(epochMillis: Long): String {
+        if (epochMillis <= 0L) return "—"
+        return SimpleDateFormat("dd-MM-yyyy, h:mm a", Locale.US).format(Date(epochMillis))
+    }
+
+    /** True if a transaction represents settling a credit card bill (internal debt transfer, not new expense). */
+    fun isCardBillPayment(tx: TransactionEntity): Boolean {
+        if (tx.tags.isBlank()) return false
+        return tx.tags.split(",").any { it.trim().equals("card-payment", ignoreCase = true) }
+    }
+
+    /** True if a transaction is a true operating expense (excludes income and credit card bill repayments). */
+    fun isOperatingExpense(tx: TransactionEntity): Boolean =
+        !tx.isIncome && !isCardBillPayment(tx)
+
+    /** Extracts the linked credit card id from tags such as "card-payment,card:3". */
+    fun extractCardIdFromTags(tags: String): Long? {
+        if (tags.isBlank()) return null
+        for (raw in tags.split(",")) {
+            val token = raw.trim()
+            if (token.startsWith("card:", ignoreCase = true)) {
+                token.substring(5).trim().toLongOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
     fun friendlyDateHeader(ymd: String): String {
-        val parts = ymd.split("-")
-        if (parts.size != 3) return ymd
+        val clean = ymd.trim().take(10)
+        if (!isValidYmd(clean)) return formatDisplayDate(ymd)
+        val parts = clean.split("-")
         val c = Calendar.getInstance()
-        c.set(parts[0].toIntOrNull() ?: return ymd, (parts[1].toIntOrNull() ?: 1) - 1, parts[2].toIntOrNull() ?: 1)
-        return String.format(Locale.getDefault(), "%ta, %te %tb", c, c, c)
+        c.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
+        val dow = String.format(Locale.getDefault(), "%ta", c)
+        return "$dow, ${formatDisplayDate(clean)}"
     }
 
     fun todayDayOfMonth(): Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
@@ -553,7 +675,8 @@ object MoneyUtils {
             target = clampDate(y, nextM % 12, dayOfMonth)
         }
         val days = round((target.timeInMillis - now.timeInMillis) / 86_400_000.0).toInt()
-        val dateStr = String.format(Locale.getDefault(), "%te %tb", target, target).trim()
+        val targetYmd = formatYmd(target.get(Calendar.YEAR), target.get(Calendar.MONTH), target.get(Calendar.DAY_OF_MONTH))
+        val dateStr = formatDisplayDate(targetYmd)
         val prefix = when (days) {
             0 -> "Due today"
             1 -> "Due tomorrow"
@@ -600,7 +723,8 @@ object MoneyUtils {
         return "Other"
     }
 
-    fun parseSmsDate(msg: String): String {
+    /** Parses a date from receipt OCR or freeform text into canonical YYYY-MM-DD. */
+    fun parseFlexibleDate(msg: String): String {
         val months = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
         var d = 0
         var mo = 0
@@ -621,50 +745,13 @@ object MoneyUtils {
                 }
             }
         }
-        if (d <= 0 || y <= 0 || mo !in 1..12 || d > 31) return todayYmd()
+        if (d <= 0 || y <= 0 || mo !in 1..12) return todayYmd()
         if (y < 100) y += 2000
+        if (d > daysInMonthExact(y, mo)) return todayYmd()
         val cal = Calendar.getInstance()
         cal.set(y, mo - 1, d, 0, 0, 0)
         return if (cal.timeInMillis > System.currentTimeMillis() + 86_400_000L) todayYmd()
         else formatYmd(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
-    }
-
-    fun parseBankSms(text: String, rules: List<CategoryRuleEntity>): List<TransactionEntity> {
-        val results = mutableListOf<TransactionEntity>()
-        val amountRe = Regex("""(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
-        val debitRe = Regex("""debited|spent|paid|sent|withdrawn|purchase|txn""", RegexOption.IGNORE_CASE)
-        val creditRe = Regex("""credited|received|deposited""", RegexOption.IGNORE_CASE)
-        val merchantRe = Regex("""(?:\bto\b|\bat\b|\bfrom\b|info[:-]?)\s+([A-Za-z0-9][A-Za-z0-9 &._@-]{2,28})""", RegexOption.IGNORE_CASE)
-        val trimTailRe = Regex("""\s+(on|ref|upi|avl|bal|is|via)\b.*$""", RegexOption.IGNORE_CASE)
-        val refRe = Regex("""(?:upi\s*ref(?:erence)?(?:\s*no)?|ref(?:erence)?\s*no\.?|rrn|ref)\s*[:.-]?\s*(\d{6,})""", RegexOption.IGNORE_CASE)
-
-        val blocks = text.split(Regex("""\n\s*\n"""))
-        var seq = 0L
-        for (m in blocks) {
-            val aMatch = amountRe.find(m) ?: continue
-            val isOut = debitRe.containsMatchIn(m)
-            val isInc = creditRe.containsMatchIn(m) && !isOut
-            if (!isOut && !isInc) continue
-            val amt = aMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
-            if (amt <= 0) continue
-            val wMatch = merchantRe.find(m)
-            val note = wMatch?.groupValues?.get(1)?.replace(trimTailRe, "")?.trim()?.ifEmpty { "Bank SMS" } ?: "Bank SMS"
-            val ref = refRe.find(m)?.groupValues?.get(1)
-            results.add(
-                TransactionEntity(
-                    id = System.currentTimeMillis() + (seq++),
-                    amount = amt,
-                    category = if (isInc) "Income" else guessCategory(m, rules),
-                    isIncome = isInc,
-                    note = note,
-                    tags = "sms",
-                    date = parseSmsDate(m),
-                    paymentMode = "",
-                    ref = ref
-                )
-            )
-        }
-        return results
     }
 
     fun parseCsv(text: String, rules: List<CategoryRuleEntity>): Pair<List<TransactionEntity>, String?> {
@@ -764,7 +851,7 @@ object MoneyUtils {
         val header = "Date,Type,Category,Note,Tags,Amount"
         val rows = items.sortedBy { it.date }.map { tx ->
             listOf(
-                tx.date,
+                formatDisplayDate(tx.date),
                 if (tx.isIncome) "Income" else "Expense",
                 tx.category,
                 tx.note,
@@ -806,7 +893,7 @@ object MoneyUtils {
         val totalIncome = transactions.filter { it.isIncome }.fold(BigDecimal.ZERO) { acc, tx ->
             acc.add(BigDecimal.valueOf(tx.amount))
         }.setScale(2, RoundingMode.HALF_UP).toDouble()
-        val totalExpense = transactions.filter { !it.isIncome }.fold(BigDecimal.ZERO) { acc, tx ->
+        val totalExpense = transactions.filter { isOperatingExpense(it) }.fold(BigDecimal.ZERO) { acc, tx ->
             acc.add(BigDecimal.valueOf(tx.amount))
         }.setScale(2, RoundingMode.HALF_UP).toDouble()
         val totalLiquid = accounts.fold(BigDecimal.ZERO) { acc, a ->
@@ -844,7 +931,7 @@ object MoneyUtils {
                 append(
                     rowXml(
                         listOf(
-                            tx.date to false,
+                            formatDisplayDate(tx.date) to false,
                             (if (tx.isIncome) "Income" else "Expense") to false,
                             tx.category to false,
                             tx.note to false,
@@ -944,7 +1031,7 @@ object MoneyUtils {
                 !line.lowercase(Locale.US).startsWith("ph")
         }?.take(36) ?: "Scanned Receipt"
 
-        val dateYmd = parseSmsDate(rawText).ifBlank { todayYmd() }
+        val dateYmd = parseFlexibleDate(rawText).ifBlank { todayYmd() }
         val category = guessCategory("$merchant $rawText", rules)
         return ParsedReceipt(
             amount = detectedAmount,

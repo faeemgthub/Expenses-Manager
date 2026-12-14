@@ -69,7 +69,7 @@ fun VaultMembersSection(
                     icon = Icons.Rounded.Person,
                     accent = MaterialTheme.colorScheme.primary,
                     title = m.fullName,
-                    subtitle = "${m.relationship}${if (m.dateOfBirth.isNotBlank()) " · DOB ${m.dateOfBirth}" else ""} · $linkedCount record(s)",
+                    subtitle = "${m.relationship}${if (m.dateOfBirth.isNotBlank()) " · DOB ${MoneyUtils.formatDisplayDate(m.dateOfBirth)}" else ""} · $linkedCount record(s)",
                     primaryValue = "",
                     verificationStatus = m.verificationStatus,
                     lastVerifiedAt = m.lastVerifiedAt,
@@ -108,11 +108,15 @@ fun VaultBanksSection(
     state: VaultUiState,
     onAddBank: () -> Unit,
     onEditBank: (VaultBankAccount) -> Unit,
-    onDeleteBank: (VaultBankAccount) -> Unit
+    onDeleteBank: (VaultBankAccount) -> Unit,
+    onManageNominees: (VaultBankAccount) -> Unit
 ) {
     val mc = LocalMoneyColors.current
     val context = LocalContext.current
     val memberMap = remember(state.members) { state.members.associateBy { it.id } }
+    val bankNomineesByRecord = remember(state.nominees) {
+        state.nominees.filter { it.recordType == VaultNomineeRecordType.BANK }.groupBy { it.recordId }
+    }
     var typeFilter by remember { mutableStateOf("All") }
     val q = state.searchQuery.trim().lowercase()
 
@@ -161,6 +165,18 @@ fun VaultBanksSection(
                 else b.maskedAccountNumber.ifBlank { VaultSecurityManager.maskSensitiveNumber(b.accountNumber) }
                 val holder = b.accountHolder.ifBlank { memberMap[b.memberId]?.fullName ?: "Family" }
                 val safeUrl = VaultSecurityManager.sanitizeWebUrl(b.internetBankingUrl)
+                val recNominees = bankNomineesByRecord[b.id].orEmpty()
+                val activeNominees = recNominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                val effectiveNomStatus = VaultNomineeValidator.deriveEffectiveStatus(recNominees, b.nomineeName)
+                val nomineeSummary = when {
+                    effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE -> "Not Applicable"
+                    activeNominees.isNotEmpty() -> activeNominees.joinToString(", ") { n ->
+                        val rel = if (n.relationship.isNotBlank()) " (${n.relationship})" else ""
+                        "${n.fullName}$rel · ${n.allocationPercent.toInt()}%"
+                    }
+                    b.nomineeName.isNotBlank() -> "${b.nomineeName}${if (b.nomineeRelationship.isNotBlank()) " (${b.nomineeRelationship})" else ""}"
+                    else -> "Missing — tap + Add Nominee"
+                }
 
                 VaultExpandableRecordCard(
                     icon = Icons.Rounded.AccountBalance,
@@ -170,7 +186,7 @@ fun VaultBanksSection(
                     primaryValue = MoneyUtils.displayMoney(b.approxBalance, state.currency, state.hideBalances),
                     verificationStatus = b.verificationStatus,
                     lastVerifiedAt = b.lastVerifiedAt,
-                    missingNominee = b.nomineeName.isBlank(),
+                    missingNominee = effectiveNomStatus == VaultNomineeStatus.MISSING,
                     badgeLabel = if (b.linkedExpenseAccountId != null) "Live Synced" else null,
                     details = listOf(
                         "Account Holder" to holder,
@@ -178,10 +194,10 @@ fun VaultBanksSection(
                         "IFSC Code" to b.ifsc,
                         "Branch" to b.branch,
                         "Joint Holder" to b.jointHolder,
-                        "Nominee" to if (b.nomineeName.isNotBlank()) "${b.nomineeName} (${b.nomineeRelationship})" else "Missing — add nominee",
+                        "Nominee" to nomineeSummary,
                         "Nominee Contact" to b.nomineeContact,
-                        "Nominee Verified" to b.nomineeVerifiedDate,
-                        "Maturity Date" to b.maturityDate,
+                        "Nominee Verified" to MoneyUtils.formatDisplayDate(b.nomineeVerifiedDate),
+                        "Maturity Date" to MoneyUtils.formatDisplayDate(b.maturityDate),
                         "Branch Contact" to b.branchContact,
                         "Net Banking Portal" to b.internetBankingUrl,
                         "Notes" to b.notes
@@ -189,6 +205,13 @@ fun VaultBanksSection(
                     onEdit = { onEditBank(b) },
                     onDelete = { onDeleteBank(b) },
                     extraActions = {
+                        VaultNomineeQuickActionButton(
+                            isMissing = effectiveNomStatus == VaultNomineeStatus.MISSING,
+                            nomineeCount = activeNominees.size,
+                            isNotApplicable = effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE,
+                            onClick = { onManageNominees(b) },
+                            testTag = "vault_bank_nominees_btn_${b.id}"
+                        )
                         if (safeUrl != null) {
                             OutlinedButton(
                                 onClick = {
@@ -218,10 +241,14 @@ fun VaultInvestmentsSection(
     state: VaultUiState,
     onAddInvestment: () -> Unit,
     onEditInvestment: (VaultInvestment) -> Unit,
-    onDeleteInvestment: (VaultInvestment) -> Unit
+    onDeleteInvestment: (VaultInvestment) -> Unit,
+    onManageNominees: (VaultInvestment) -> Unit
 ) {
     val mc = LocalMoneyColors.current
     val memberMap = remember(state.members) { state.members.associateBy { it.id } }
+    val invNomineesByRecord = remember(state.nominees) {
+        state.nominees.filter { it.recordType == VaultNomineeRecordType.INVESTMENT }.groupBy { it.recordId }
+    }
     var catFilter by remember { mutableStateOf("All") }
     val q = state.searchQuery.trim().lowercase()
 
@@ -271,6 +298,18 @@ fun VaultInvestmentsSection(
                 else inv.maskedAccountOrFolio.ifBlank { VaultSecurityManager.maskSensitiveNumber(inv.accountOrFolio) }
                 val secId = if (inv.secondaryId.isBlank()) "" else if (state.revealSensitiveIds) inv.secondaryId else VaultSecurityManager.maskSensitiveNumber(inv.secondaryId)
                 val holder = inv.holderName.ifBlank { memberMap[inv.memberId]?.fullName ?: "Family" }
+                val recNominees = invNomineesByRecord[inv.id].orEmpty()
+                val activeNominees = recNominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                val effectiveNomStatus = VaultNomineeValidator.deriveEffectiveStatus(recNominees, inv.nomineeName)
+                val nomineeSummary = when {
+                    effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE -> "Not Applicable"
+                    activeNominees.isNotEmpty() -> activeNominees.joinToString(", ") { n ->
+                        val rel = if (n.relationship.isNotBlank()) " (${n.relationship})" else ""
+                        "${n.fullName}$rel · ${n.allocationPercent.toInt()}%"
+                    }
+                    inv.nomineeName.isNotBlank() -> "${inv.nomineeName}${if (inv.nomineeRelationship.isNotBlank()) " (${inv.nomineeRelationship})" else ""}"
+                    else -> "Missing — tap + Add Nominee"
+                }
 
                 val (idLabel, secLabel) = when (inv.category) {
                     "Mutual Funds" -> "Folio Number" to "Reference"
@@ -289,23 +328,32 @@ fun VaultInvestmentsSection(
                     primaryValue = MoneyUtils.displayMoney(inv.approxValue, state.currency, state.hideBalances),
                     verificationStatus = inv.verificationStatus,
                     lastVerifiedAt = inv.lastVerifiedAt,
-                    missingNominee = inv.nomineeName.isBlank(),
+                    missingNominee = effectiveNomStatus == VaultNomineeStatus.MISSING,
                     details = listOf(
                         "Category" to inv.category,
                         "Holder" to holder,
                         "Joint Holder" to inv.jointHolder,
                         idLabel to ref,
                         secLabel to secId,
-                        "Nominee" to if (inv.nomineeName.isNotBlank()) "${inv.nomineeName} (${inv.nomineeRelationship})" else "Missing — add nominee",
+                        "Nominee" to nomineeSummary,
                         "Nominee Contact" to inv.nomineeContact,
-                        "Nominee Verified" to inv.nomineeVerifiedDate,
-                        "Statement Date" to inv.statementDate,
-                        "Maturity Date" to inv.maturityDate,
+                        "Nominee Verified" to MoneyUtils.formatDisplayDate(inv.nomineeVerifiedDate),
+                        "Statement Date" to MoneyUtils.formatDisplayDate(inv.statementDate),
+                        "Maturity Date" to MoneyUtils.formatDisplayDate(inv.maturityDate),
                         "Support / HR Contact" to inv.supportContact,
                         "Notes" to inv.notes
                     ),
                     onEdit = { onEditInvestment(inv) },
                     onDelete = { onDeleteInvestment(inv) },
+                    extraActions = {
+                        VaultNomineeQuickActionButton(
+                            isMissing = effectiveNomStatus == VaultNomineeStatus.MISSING,
+                            nomineeCount = activeNominees.size,
+                            isNotApplicable = effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE,
+                            onClick = { onManageNominees(inv) },
+                            testTag = "vault_inv_nominees_btn_${inv.id}"
+                        )
+                    },
                     modifier = Modifier.testTag("vault_inv_card_${inv.id}")
                 )
             }
@@ -318,11 +366,15 @@ fun VaultInsuranceSection(
     state: VaultUiState,
     onAddInsurance: () -> Unit,
     onEditInsurance: (VaultInsurance) -> Unit,
-    onDeleteInsurance: (VaultInsurance) -> Unit
+    onDeleteInsurance: (VaultInsurance) -> Unit,
+    onManageNominees: (VaultInsurance) -> Unit
 ) {
     val mc = LocalMoneyColors.current
     val context = LocalContext.current
     val memberMap = remember(state.members) { state.members.associateBy { it.id } }
+    val insNomineesByRecord = remember(state.nominees) {
+        state.nominees.filter { it.recordType == VaultNomineeRecordType.INSURANCE }.groupBy { it.recordId }
+    }
     var sectionFilter by remember { mutableStateOf("All") }
     val q = state.searchQuery.trim().lowercase()
 
@@ -370,6 +422,18 @@ fun VaultInsuranceSection(
                 val polNo = if (state.revealSensitiveIds && ins.policyNumber.isNotBlank()) ins.policyNumber
                 else ins.maskedPolicyNumber.ifBlank { VaultSecurityManager.maskSensitiveNumber(ins.policyNumber) }
                 val holder = ins.policyholder.ifBlank { memberMap[ins.memberId]?.fullName ?: "Family" }
+                val recNominees = insNomineesByRecord[ins.id].orEmpty()
+                val activeNominees = recNominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                val effectiveNomStatus = VaultNomineeValidator.deriveEffectiveStatus(recNominees, ins.nomineeName)
+                val nomineeSummary = when {
+                    effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE -> "Not Applicable"
+                    activeNominees.isNotEmpty() -> activeNominees.joinToString(", ") { n ->
+                        val rel = if (n.relationship.isNotBlank()) " (${n.relationship})" else ""
+                        "${n.fullName}$rel · ${n.allocationPercent.toInt()}%"
+                    }
+                    ins.nomineeName.isNotBlank() -> "${ins.nomineeName}${if (ins.nomineeRelationship.isNotBlank()) " (${ins.nomineeRelationship})" else ""}"
+                    else -> "Missing — tap + Add Nominee"
+                }
 
                 VaultExpandableRecordCard(
                     icon = if (ins.section == "Health") Icons.Rounded.MedicalServices else Icons.Rounded.HealthAndSafety,
@@ -379,7 +443,7 @@ fun VaultInsuranceSection(
                     primaryValue = MoneyUtils.displayMoney(ins.sumAssured, state.currency, state.hideBalances, compact = true),
                     verificationStatus = ins.verificationStatus,
                     lastVerifiedAt = ins.lastVerifiedAt,
-                    missingNominee = ins.nomineeName.isBlank(),
+                    missingNominee = effectiveNomStatus == VaultNomineeStatus.MISSING,
                     badgeLabel = if (ins.isFromExpenseManager) "From Expense Manager" else null,
                     details = listOf(
                         "Policyholder" to holder,
@@ -387,10 +451,11 @@ fun VaultInsuranceSection(
                         "Policy Number" to polNo,
                         "Sum Assured" to MoneyUtils.displayMoney(ins.sumAssured, state.currency, state.hideBalances),
                         "Premium" to "${MoneyUtils.displayMoney(ins.premiumAmount, state.currency, state.hideBalances)} (${ins.premiumFrequency})",
-                        "Commencement" to ins.commencementDate,
-                        "Next Due / Renewal" to ins.nextPremiumDueDate,
-                        "Policy Expiry" to ins.policyExpiryDate,
-                        "Nominee" to if (ins.nomineeName.isNotBlank()) "${ins.nomineeName} (${ins.nomineeRelationship})" else "Missing — add nominee",
+                        "Commencement" to MoneyUtils.formatDisplayDate(ins.commencementDate),
+                        "Next Due / Renewal" to MoneyUtils.formatDisplayDate(ins.nextPremiumDueDate),
+                        "Policy Expiry" to MoneyUtils.formatDisplayDate(ins.policyExpiryDate),
+                        "Nominee" to nomineeSummary,
+                        "Nominee Verified" to MoneyUtils.formatDisplayDate(ins.nomineeVerifiedDate),
                         "Beneficiary Details" to ins.beneficiaryDetails,
                         "Cashless Network / TPA" to ins.cashlessNetworkOrTpa,
                         "Agent Contact" to ins.agentContact,
@@ -400,6 +465,13 @@ fun VaultInsuranceSection(
                     onEdit = { onEditInsurance(ins) },
                     onDelete = if (ins.isFromExpenseManager) null else { { onDeleteInsurance(ins) } },
                     extraActions = {
+                        VaultNomineeQuickActionButton(
+                            isMissing = effectiveNomStatus == VaultNomineeStatus.MISSING,
+                            nomineeCount = activeNominees.size,
+                            isNotApplicable = effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE,
+                            onClick = { onManageNominees(ins) },
+                            testTag = "vault_ins_nominees_btn_${ins.id}"
+                        )
                         if (ins.claimHelpline.any(Char::isDigit)) {
                             OutlinedButton(
                                 onClick = {
@@ -421,6 +493,50 @@ fun VaultInsuranceSection(
                     modifier = Modifier.testTag("vault_ins_card_${ins.id}")
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun VaultNomineeQuickActionButton(
+    isMissing: Boolean,
+    nomineeCount: Int,
+    isNotApplicable: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val mc = LocalMoneyColors.current
+    if (isMissing) {
+        Button(
+            onClick = onClick,
+            colors = ButtonDefaults.buttonColors(containerColor = mc.danger),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .testTag(testTag)
+        ) {
+            Icon(Icons.Rounded.PersonAdd, contentDescription = "Add nominee", modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("+ Add Nominee", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .testTag(testTag)
+        ) {
+            Icon(Icons.Rounded.People, contentDescription = "Manage nominees", modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            val label = when {
+                isNotApplicable -> "Nominee N/A"
+                nomineeCount > 0 -> "Nominees ($nomineeCount)"
+                else -> "Nominees"
+            }
+            Text(label, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

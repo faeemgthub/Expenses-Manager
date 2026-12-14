@@ -92,10 +92,10 @@ fun DebtsScreen(
     onSaveAccount: (Long?, String, Double) -> Unit,
     onSaveLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (Long) -> Unit,
-    onPayEmi: (LoanEntity, Double, Double, String) -> Unit,
+    onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
     onSaveCard: (CreditCardEntity) -> Unit,
     onDeleteCard: (Long) -> Unit,
-    onPayCard: (CreditCardEntity, Double, Boolean, String) -> Unit,
+    onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
     onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
     onAddIou: (String, Double, Boolean, String, String, String) -> Unit,
     onSettleIou: (IouEntity, String) -> Unit,
@@ -764,7 +764,7 @@ fun DebtsScreen(
                                     )
                                     Text(
                                         text = (if (iou.isLent) "Owes you" else "You owe") +
-                                            if (iou.note.isNotBlank()) " · ${iou.note}" else " · ${iou.date}",
+                                            if (iou.note.isNotBlank()) " · ${iou.note}" else " · ${MoneyUtils.formatDisplayDate(iou.date)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = mc.mutedText,
                                         maxLines = 1,
@@ -827,9 +827,9 @@ fun DebtsScreen(
                 onDeleteTransaction = onDeleteTransaction,
                 onSaveAccount = { id, name, bal -> onSaveAccount(id, name, bal); onDismissSheet() },
                 onSaveLoan = { onSaveLoan(it); onDismissSheet() },
-                onPayEmi = { loan, emi, extra, dt -> onPayEmi(loan, emi, extra, dt); onDismissSheet() },
+                onPayEmi = { loan, emi, extra, dt, fromAcc -> onPayEmi(loan, emi, extra, dt, fromAcc); onDismissSheet() },
                 onSaveCard = { onSaveCard(it); onDismissSheet() },
-                onPayCard = { card, amt, log, fromAcc -> onPayCard(card, amt, log, fromAcc); onDismissSheet() },
+                onPayCard = { card, amt, log, fromAcc, dt -> onPayCard(card, amt, log, fromAcc, dt); onDismissSheet() },
                 onAddCardOutstanding = { card, amt, note, cat, dt, recTx ->
                     onAddCardOutstanding(card, amt, note, cat, dt, recTx)
                     onDismissSheet()

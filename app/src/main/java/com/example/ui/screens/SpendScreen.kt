@@ -110,11 +110,11 @@ fun SpendScreen(
     val bankCashSplit = remember(uiState.accounts) { MoneyUtils.splitBankAndCash(uiState.accounts) }
     val totalLiquid = bankCashSplit.total
     val monthIncome = remember(monthItems) { monthItems.filter { it.isIncome }.sumOf { it.amount } }
-    val monthExpense = remember(monthItems) { monthItems.filter { !it.isIncome }.sumOf { it.amount } }
+    val monthExpense = remember(monthItems) { monthItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
     val monthIncomeCount = remember(monthItems) { monthItems.count { it.isIncome } }
-    val monthExpenseCount = remember(monthItems) { monthItems.count { !it.isIncome } }
+    val monthExpenseCount = remember(monthItems) { monthItems.count { MoneyUtils.isOperatingExpense(it) } }
     val monthNet = MoneyUtils.subMoney(monthIncome, monthExpense)
-    val prevMonthExpense = remember(prevMonthItems) { prevMonthItems.filter { !it.isIncome }.sumOf { it.amount } }
+    val prevMonthExpense = remember(prevMonthItems) { prevMonthItems.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount } }
 
     val recurringSummary = remember(
         uiState.recurring,
@@ -137,6 +137,8 @@ fun SpendScreen(
         val cal = Calendar.getInstance()
         val dayNetMap = mutableMapOf<String, Double>()
         uiState.transactions.forEach { tx ->
+            val skipBal = tx.tags.split(',').any { it.trim().equals("no-bal", ignoreCase = true) }
+            if (skipBal || tx.paymentMode.startsWith("c:")) return@forEach
             val key = tx.date.trim().take(10)
             val delta = if (tx.isIncome) tx.amount else -tx.amount
             dayNetMap[key] = (dayNetMap[key] ?: 0.0) + delta
@@ -156,7 +158,7 @@ fun SpendScreen(
     }
 
     val topCategory = remember(monthItems, uiState.categories) {
-        monthItems.filter { !it.isIncome }
+        monthItems.filter { MoneyUtils.isOperatingExpense(it) }
             .groupBy { it.category }
             .mapValues { e -> e.value.sumOf { it.amount } }
             .maxByOrNull { it.value }

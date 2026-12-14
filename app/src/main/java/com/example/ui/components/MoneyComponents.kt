@@ -399,10 +399,16 @@ fun DatePickerField(
     dateYmd: String,
     onDateSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
-    allowClear: Boolean = false
+    allowClear: Boolean = false,
+    placeholder: String = "Select date (DD-MM-YYYY)",
+    minDateYmd: String? = null,
+    maxDateYmd: String? = null
 ) {
     val mc = LocalMoneyColors.current
     var showPicker by remember { mutableStateOf(false) }
+    val displayText = remember(dateYmd) {
+        if (dateYmd.isBlank()) "" else MoneyUtils.formatDisplayDate(dateYmd)
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (label.isNotEmpty()) {
@@ -430,9 +436,9 @@ fun DatePickerField(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (dateYmd.isBlank()) "Select date" else dateYmd,
+                    text = displayText.ifBlank { placeholder },
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (dateYmd.isBlank()) mc.mutedText else MaterialTheme.colorScheme.onSurface
+                    color = if (displayText.isBlank()) mc.mutedText else MaterialTheme.colorScheme.onSurface
                 )
                 Icon(
                     imageVector = Icons.Rounded.CalendarMonth,
@@ -446,36 +452,34 @@ fun DatePickerField(
 
     if (showPicker) {
         val initialMillis = remember(dateYmd) {
-            val parts = dateYmd.split("-")
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-            if (parts.size == 3) {
-                val y = parts[0].toIntOrNull()
-                val m = parts[1].toIntOrNull()?.minus(1)
-                val d = parts[2].toIntOrNull()
-                if (y != null && m != null && d != null) {
-                    cal.set(y, m, d, 12, 0, 0)
+            MoneyUtils.ymdToUtcMillis(dateYmd)
+                ?: MoneyUtils.ymdToUtcMillis(MoneyUtils.todayYmd())
+                ?: System.currentTimeMillis()
+        }
+        val minUtc = remember(minDateYmd) { minDateYmd?.let { MoneyUtils.ymdToUtcMillis(it) } }
+        val maxUtc = remember(maxDateYmd) { maxDateYmd?.let { MoneyUtils.ymdToUtcMillis(it) } }
+        val selectableDates = remember(minUtc, maxUtc) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    if (minUtc != null && utcTimeMillis < minUtc) return false
+                    if (maxUtc != null && utcTimeMillis > maxUtc) return false
+                    return true
                 }
             }
-            cal.timeInMillis
         }
-        val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = initialMillis,
+            selectableDates = selectableDates
+        )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { ms ->
-                        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-                        cal.timeInMillis = ms
-                        onDateSelected(
-                            MoneyUtils.formatYmd(
-                                cal.get(Calendar.YEAR),
-                                cal.get(Calendar.MONTH),
-                                cal.get(Calendar.DAY_OF_MONTH)
-                            )
-                        )
+                        onDateSelected(MoneyUtils.utcMillisToYmd(ms))
                     }
                     showPicker = false
-                }) { Text("OK") }
+                }) { Text("Confirm") }
             },
             dismissButton = {
                 Row {
@@ -807,7 +811,7 @@ fun QuickDateSelector(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isCustom) dateYmd else "Pick date",
+                    text = if (isCustom) MoneyUtils.formatDisplayDate(dateYmd) else "Pick date",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (isCustom) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                 )
@@ -817,17 +821,9 @@ fun QuickDateSelector(
 
     if (showPicker) {
         val initialMillis = remember(dateYmd) {
-            val parts = dateYmd.split("-")
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-            if (parts.size == 3) {
-                val y = parts[0].toIntOrNull()
-                val m = parts[1].toIntOrNull()?.minus(1)
-                val d = parts[2].toIntOrNull()
-                if (y != null && m != null && d != null) {
-                    cal.set(y, m, d, 12, 0, 0)
-                }
-            }
-            cal.timeInMillis
+            MoneyUtils.ymdToUtcMillis(dateYmd)
+                ?: MoneyUtils.ymdToUtcMillis(today)
+                ?: System.currentTimeMillis()
         }
         val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
         DatePickerDialog(
@@ -835,18 +831,10 @@ fun QuickDateSelector(
             confirmButton = {
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { ms ->
-                        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-                        cal.timeInMillis = ms
-                        onDateSelected(
-                            MoneyUtils.formatYmd(
-                                cal.get(Calendar.YEAR),
-                                cal.get(Calendar.MONTH),
-                                cal.get(Calendar.DAY_OF_MONTH)
-                            )
-                        )
+                        onDateSelected(MoneyUtils.utcMillisToYmd(ms))
                     }
                     showPicker = false
-                }) { Text("OK") }
+                }) { Text("Confirm") }
             },
             dismissButton = {
                 TextButton(onClick = { showPicker = false }) { Text("Cancel") }

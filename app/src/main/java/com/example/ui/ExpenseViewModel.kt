@@ -236,7 +236,7 @@ data class ExpenseUiState(
         val byCat = mutableMapOf<String, Double>()
         var tot = 0.0
         for (tx in transactions) {
-            if (!tx.isIncome && tx.date.startsWith(key)) {
+            if (MoneyUtils.isOperatingExpense(tx) && tx.date.startsWith(key)) {
                 byCat[tx.category] = (byCat[tx.category] ?: 0.0) + tx.amount
                 tot += tx.amount
             }
@@ -528,7 +528,7 @@ data class ExpenseUiState(
 class ExpenseViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ExpenseDatabase.getInstance(application)
     private val prefsRepo = PreferencesRepository(application)
-    private val repo = ExpenseRepository(db.expenseDao(), prefsRepo)
+    private val repo = ExpenseRepository(db.expenseDao(), prefsRepo, db)
 
     private val _selectedTab = MutableStateFlow(MainTab.SPEND)
     private val _viewYearMonth = MutableStateFlow(MoneyUtils.currentYearMonth())
@@ -961,16 +961,6 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importSmsText(rawText: String): String? {
-        val parsed = MoneyUtils.parseBankSms(rawText, uiState.value.rules)
-        if (parsed.isEmpty()) return "No debit or credit message found."
-        viewModelScope.launch {
-            val count = repo.addImportedTransactions(parsed)
-            showToast("Added $count transactions")
-        }
-        return null
-    }
-
     fun importCsvText(csvContent: String) {
         val (parsed, error) = MoneyUtils.parseCsv(csvContent, uiState.value.rules)
         if (error != null) {
@@ -1015,6 +1005,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun recordTransfer(fromKey: String, toKey: String, amount: Double, date: String) {
+        if (amount <= 0.0 || fromKey.isBlank() || toKey.isBlank() || fromKey == toKey) {
+            showToast("Choose two different accounts and a positive amount")
+            return
+        }
         viewModelScope.launch {
             repo.recordTransfer(fromKey, toKey, amount, date)
             showToast("Transfer recorded")
@@ -1034,9 +1028,15 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.deleteLoan(id) }
     }
 
-    fun payLoanEmi(loan: LoanEntity, emiAmount: Double, extraPrepayment: Double, date: String) {
+    fun payLoanEmi(
+        loan: LoanEntity,
+        emiAmount: Double,
+        extraPrepayment: Double,
+        date: String,
+        paidFromAccountKey: String = ""
+    ) {
         viewModelScope.launch {
-            repo.payLoanEmi(loan, emiAmount, extraPrepayment, date)
+            repo.payLoanEmi(loan, emiAmount, extraPrepayment, date, paidFromAccountKey)
             showToast("EMI recorded")
         }
     }
@@ -1071,9 +1071,15 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.deleteCard(id) }
     }
 
-    fun payCardBill(card: CreditCardEntity, amount: Double, logInLedger: Boolean, paidFromAccountKey: String = "") {
+    fun payCardBill(
+        card: CreditCardEntity,
+        amount: Double,
+        logInLedger: Boolean,
+        paidFromAccountKey: String = "",
+        dateYmd: String = MoneyUtils.todayYmd()
+    ) {
         viewModelScope.launch {
-            repo.payCardBill(card, amount, logInLedger, paidFromAccountKey)
+            repo.payCardBill(card, amount, logInLedger, paidFromAccountKey, dateYmd)
             showToast("Payment recorded")
         }
     }

@@ -132,37 +132,42 @@ object InsuranceUtils {
         }
         val diffMs = dueCal.timeInMillis - todayCal.timeInMillis
         val days = TimeUnit.MILLISECONDS.toDays(diffMs).toInt()
-        val shortDate = SimpleDateFormat("dd MMM", Locale.getDefault()).format(dueCal.time)
-        val fullDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(dueCal.time)
+        val displayDate = MoneyUtils.formatDisplayDate(
+            MoneyUtils.formatYmd(
+                dueCal.get(Calendar.YEAR),
+                dueCal.get(Calendar.MONTH),
+                dueCal.get(Calendar.DAY_OF_MONTH)
+            )
+        )
 
         return when {
             days < 0 -> InsuranceDueInfo(
                 daysUntil = days,
-                label = "Overdue ${abs(days)}d · $shortDate",
+                label = "Overdue ${abs(days)}d · $displayDate",
                 isUrgent = true,
                 isOverdue = true
             )
             days == 0 -> InsuranceDueInfo(
                 daysUntil = 0,
-                label = "Due today · $shortDate",
+                label = "Due today · $displayDate",
                 isUrgent = true,
                 isOverdue = false
             )
             days == 1 -> InsuranceDueInfo(
                 daysUntil = 1,
-                label = "Due tomorrow · $shortDate",
+                label = "Due tomorrow · $displayDate",
                 isUrgent = true,
                 isOverdue = false
             )
             days <= 30 -> InsuranceDueInfo(
                 daysUntil = days,
-                label = "Due in ${days}d · $shortDate",
+                label = "Due in ${days}d · $displayDate",
                 isUrgent = days <= 15,
                 isOverdue = false
             )
             else -> InsuranceDueInfo(
                 daysUntil = days,
-                label = "Renews $fullDate",
+                label = "Renews $displayDate",
                 isUrgent = false,
                 isOverdue = false
             )

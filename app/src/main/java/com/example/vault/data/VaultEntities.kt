@@ -425,3 +425,68 @@ data class VaultReadinessNaEntity(
     val confirmedAt: Long = System.currentTimeMillis(),
     val reason: String = ""
 )
+
+object VaultNomineeRecordType {
+    const val BANK = "BANK"
+    const val INVESTMENT = "INVESTMENT"
+    const val INSURANCE = "INSURANCE"
+    const val ASSET = "ASSET"
+
+    val ALL = listOf(BANK, INVESTMENT, INSURANCE, ASSET)
+
+    fun label(type: String): String = when (type) {
+        BANK -> "Bank Account"
+        INVESTMENT -> "Investment"
+        INSURANCE -> "Insurance Policy"
+        ASSET -> "Property / Asset"
+        else -> "Financial Record"
+    }
+}
+
+object VaultNomineeStatus {
+    const val RECORDED = "RECORDED"
+    const val MISSING = "MISSING"
+    const val INCOMPLETE = "INCOMPLETE"
+    const val VERIFICATION_REQUIRED = "VERIFICATION_REQUIRED"
+    const val NOT_APPLICABLE = "NOT_APPLICABLE"
+
+    val EDITABLE = listOf(RECORDED, VERIFICATION_REQUIRED, INCOMPLETE, NOT_APPLICABLE)
+
+    fun label(status: String): String = when (status) {
+        RECORDED -> "Nominee Recorded"
+        MISSING -> "Nominee Missing"
+        INCOMPLETE -> "Incomplete Details"
+        VERIFICATION_REQUIRED -> "Verification Required"
+        NOT_APPLICABLE -> "Not Applicable"
+        else -> "Nominee Recorded"
+    }
+}
+
+/**
+ * Dedicated Family Legacy Vault nominee record linked to a specific Bank Account,
+ * Investment, Insurance Policy, or Property/Asset. Supports multiple nominees per record,
+ * allocation percentages, minor guardian details, encrypted contact/address/notes, and status tracking.
+ */
+@Entity(tableName = "vault_nominees")
+data class VaultNomineeEntity(
+    @PrimaryKey val id: Long,
+    val recordType: String, // VaultNomineeRecordType.*
+    val recordId: Long,
+    val memberId: Long,
+    val fullName: String,
+    val relationship: String = "",
+    val dateOfBirth: String = "", // Canonical YYYY-MM-DD (displayed as DD-MM-YYYY)
+    val contactEnc: String = "",
+    val addressEnc: String = "",
+    val allocationPercent: Double = 100.0,
+    val isMinor: Boolean = false,
+    val guardianName: String = "",
+    val guardianRelationship: String = "",
+    val guardianContactEnc: String = "",
+    val notesEnc: String = "",
+    val status: String = VaultNomineeStatus.RECORDED,
+    val verifiedDate: String = "", // Canonical YYYY-MM-DD (displayed as DD-MM-YYYY)
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

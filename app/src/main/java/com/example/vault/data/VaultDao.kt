@@ -198,4 +198,27 @@ interface VaultDao {
 
     @Query("DELETE FROM vault_readiness_na WHERE scopeKey = :scopeKey AND categoryKey = :categoryKey")
     suspend fun deleteReadinessNa(scopeKey: String, categoryKey: String)
+
+    // Dedicated Family Legacy Vault Nominees
+    @Query("SELECT * FROM vault_nominees ORDER BY recordType ASC, recordId ASC, id ASC")
+    fun observeNominees(): Flow<List<VaultNomineeEntity>>
+
+    @Query("SELECT * FROM vault_nominees")
+    suspend fun getNomineesOnce(): List<VaultNomineeEntity>
+
+    @Query("SELECT * FROM vault_nominees WHERE recordType = :recordType AND recordId = :recordId ORDER BY id ASC")
+    suspend fun getNomineesForRecord(recordType: String, recordId: Long): List<VaultNomineeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNominee(nominee: VaultNomineeEntity)
+
+    @Query("DELETE FROM vault_nominees WHERE id = :id")
+    suspend fun deleteNominee(id: Long)
+
+    @Query("DELETE FROM vault_nominees WHERE recordType = :recordType AND recordId = :recordId")
+    suspend fun deleteNomineesForRecord(recordType: String, recordId: Long)
+
+    @Query("DELETE FROM vault_nominees")
+    suspend fun clearNominees()
 }
+

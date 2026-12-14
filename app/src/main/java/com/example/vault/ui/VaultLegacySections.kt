@@ -31,20 +31,22 @@ import com.example.ui.components.FintechSectionHeader
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.vault.data.*
+import com.example.vault.domain.NomineeTrackerItem
 import com.example.vault.domain.VaultSummaryCalculator
 import com.example.vault.security.VaultSecurityManager
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun VaultAssetsSection(
     state: VaultUiState,
     onAddAsset: () -> Unit,
     onEditAsset: (VaultAsset) -> Unit,
-    onDeleteAsset: (VaultAsset) -> Unit
+    onDeleteAsset: (VaultAsset) -> Unit,
+    onManageNominees: (VaultAsset) -> Unit
 ) {
     val memberMap = remember(state.members) { state.members.associateBy { it.id } }
+    val assetNomineesByRecord = remember(state.nominees) {
+        state.nominees.filter { it.recordType == VaultNomineeRecordType.ASSET }.groupBy { it.recordId }
+    }
     var typeFilter by remember { mutableStateOf("All") }
     val q = state.searchQuery.trim().lowercase()
 
@@ -83,6 +85,19 @@ fun VaultAssetsSection(
         } else {
             filtered.forEach { a ->
                 val owner = a.ownerName.ifBlank { memberMap[a.memberId]?.fullName ?: "Family" }
+                val recNominees = assetNomineesByRecord[a.id].orEmpty()
+                val activeNominees = recNominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                val effectiveNomStatus = VaultNomineeValidator.deriveEffectiveStatus(recNominees, a.nomineeName)
+                val nomineeSummary = when {
+                    effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE -> "Not Applicable"
+                    activeNominees.isNotEmpty() -> activeNominees.joinToString(", ") { n ->
+                        val rel = if (n.relationship.isNotBlank()) " (${n.relationship})" else ""
+                        "${n.fullName}$rel · ${n.allocationPercent.toInt()}%"
+                    }
+                    a.nomineeName.isNotBlank() -> "${a.nomineeName}${if (a.nomineeRelationship.isNotBlank()) " (${a.nomineeRelationship})" else ""}"
+                    else -> "Missing — tap + Add Nominee"
+                }
+
                 VaultExpandableRecordCard(
                     icon = Icons.Rounded.HomeWork,
                     accent = MaterialTheme.colorScheme.primary,
@@ -91,19 +106,30 @@ fun VaultAssetsSection(
                     primaryValue = MoneyUtils.displayMoney(a.approxValue, state.currency, state.hideBalances),
                     verificationStatus = a.verificationStatus,
                     lastVerifiedAt = a.lastVerifiedAt,
+                    missingNominee = effectiveNomStatus == VaultNomineeStatus.MISSING,
                     details = listOf(
                         "Owner" to owner,
                         "Joint Owner" to a.jointOwner,
-                        "Purchase Date" to a.purchaseDate,
+                        "Purchase Date" to MoneyUtils.formatDisplayDate(a.purchaseDate),
                         "Document Reference" to a.documentRef,
                         "Storage Location" to a.storageLocation,
-                        "Nominee" to if (a.nomineeName.isNotBlank()) "${a.nomineeName} (${a.nomineeRelationship})" else "",
+                        "Nominee" to nomineeSummary,
+                        "Nominee Verified" to MoneyUtils.formatDisplayDate(a.nomineeVerifiedDate),
                         "Succession Notes" to a.successionNotes,
                         "Important Contact" to a.importantContact,
                         "Notes" to a.notes
                     ),
                     onEdit = { onEditAsset(a) },
                     onDelete = { onDeleteAsset(a) },
+                    extraActions = {
+                        VaultNomineeQuickActionButton(
+                            isMissing = effectiveNomStatus == VaultNomineeStatus.MISSING,
+                            nomineeCount = activeNominees.size,
+                            isNotApplicable = effectiveNomStatus == VaultNomineeStatus.NOT_APPLICABLE,
+                            onClick = { onManageNominees(a) },
+                            testTag = "vault_asset_nominees_btn_${a.id}"
+                        )
+                    },
                     modifier = Modifier.testTag("vault_asset_card_${a.id}")
                 )
             }
@@ -169,8 +195,8 @@ fun VaultLiabilitiesSection(
                         "Outstanding Principal" to MoneyUtils.displayMoney(l.outstandingPrincipal, state.currency, state.hideBalances),
                         "Monthly EMI" to if (l.emi > 0.0) MoneyUtils.displayMoney(l.emi, state.currency, state.hideBalances) else "",
                         "Interest Rate" to if (l.interestRate > 0.0) "${l.interestRate}% p.a." else "",
-                        "Next Due Date" to l.nextDueDate,
-                        "Maturity Date" to l.maturityDate,
+                        "Next Due Date" to MoneyUtils.formatDisplayDate(l.nextDueDate),
+                        "Maturity Date" to MoneyUtils.formatDisplayDate(l.maturityDate),
                         "Co-Borrower" to l.coBorrower,
                         "Guarantor" to l.guarantor,
                         "Lender Contact" to l.lenderContact,
@@ -253,7 +279,7 @@ fun VaultDocumentsSection(
                         "Family Member" to memberName,
                         "Digital Attachment" to if (hasFile) "${doc.originalFileName} ($sizeLabel)" else "No digital file attached",
                         "Physical Storage Location" to doc.physicalLocation,
-                        "Expiry / Renewal Date" to doc.expiryDate,
+                        "Expiry / Renewal Date" to MoneyUtils.formatDisplayDate(doc.expiryDate),
                         "Notes" to doc.notes
                     ),
                     onEdit = { onEditDocument(doc) },
@@ -281,22 +307,40 @@ fun VaultDocumentsSection(
 
 @Composable
 fun VaultNomineesSection(
-    state: VaultUiState
+    state: VaultUiState,
+    onAddNominee: (NomineeTrackerItem) -> Unit,
+    onManageNominees: (NomineeTrackerItem) -> Unit,
+    onEditNominee: (NomineeTrackerItem, VaultNominee) -> Unit,
+    onDeleteNominee: (VaultNominee) -> Unit,
+    onMarkNotApplicable: (NomineeTrackerItem) -> Unit
 ) {
     val mc = LocalMoneyColors.current
     var filter by remember { mutableStateOf("ALL") } // ALL, MISSING, VERIFIED
+    var pendingDelete by remember { mutableStateOf<Pair<NomineeTrackerItem, VaultNominee>?>(null) }
+
     val items = state.summary.nomineeItems.filter { item ->
         when (filter) {
-            "MISSING" -> !item.hasNominee || item.isOutdated
-            "VERIFIED" -> item.hasNominee && !item.isOutdated
+            "MISSING" -> item.nomineeStatus == VaultNomineeStatus.MISSING ||
+                item.nomineeStatus == VaultNomineeStatus.INCOMPLETE ||
+                item.nomineeStatus == VaultNomineeStatus.VERIFICATION_REQUIRED ||
+                item.isOutdated
+            "VERIFIED" -> (item.hasNominee && !item.isOutdated && item.nomineeStatus == VaultNomineeStatus.RECORDED) ||
+                item.nomineeStatus == VaultNomineeStatus.NOT_APPLICABLE
             else -> true
         }
+    }
+
+    val needsAttentionCount = state.summary.nomineeItems.count { item ->
+        item.nomineeStatus == VaultNomineeStatus.MISSING ||
+            item.nomineeStatus == VaultNomineeStatus.INCOMPLETE ||
+            item.nomineeStatus == VaultNomineeStatus.VERIFICATION_REQUIRED ||
+            item.isOutdated
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FintechSectionHeader(
             title = "Nominee & Beneficiary Tracker",
-            subtitle = "${state.summary.missingNomineeCount} missing · ${state.summary.outdatedNomineeCount} outdated"
+            subtitle = "${state.summary.missingNomineeCount} missing · ${state.summary.outdatedNomineeCount} review due"
         )
         VaultLegalNoticeCard(
             title = "Nominee vs. Legal Ownership",
@@ -304,20 +348,31 @@ fun VaultNomineesSection(
             icon = Icons.Rounded.Gavel,
             isWarning = true
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = filter == "ALL", onClick = { filter = "ALL" }, label = { Text("All (${state.summary.nomineeItems.size})") })
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = filter == "ALL",
+                onClick = { filter = "ALL" },
+                label = { Text("All (${state.summary.nomineeItems.size})") }
+            )
             FilterChip(
                 selected = filter == "MISSING",
                 onClick = { filter = "MISSING" },
-                label = { Text("Needs Attention (${state.summary.missingNomineeCount + state.summary.outdatedNomineeCount})") }
+                label = { Text("Needs Attention ($needsAttentionCount)") }
             )
-            FilterChip(selected = filter == "VERIFIED", onClick = { filter = "VERIFIED" }, label = { Text("Updated") })
+            FilterChip(
+                selected = filter == "VERIFIED",
+                onClick = { filter = "VERIFIED" },
+                label = { Text("Updated") }
+            )
         }
 
         if (items.isEmpty()) {
             FintechCard(contentPadding = 20.dp) {
                 Text(
-                    text = if (state.summary.nomineeItems.isEmpty()) "Add Bank Accounts, Investments, Insurance, or Assets to audit nominations automatically."
+                    text = if (state.summary.nomineeItems.isEmpty()) "Add Bank Accounts, Investments, Insurance, or Assets to manage nominations here."
                     else "All nominations in this filter are up to date.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = mc.mutedText
@@ -325,66 +380,240 @@ fun VaultNomineesSection(
             }
         } else {
             items.forEach { n ->
-                FintechCard(contentPadding = 16.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(n.recordTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("${n.recordType} · ${n.memberName}", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = when {
-                                !n.hasNominee -> mc.danger.copy(alpha = 0.16f)
-                                n.isOutdated -> mc.warning.copy(alpha = 0.16f)
-                                else -> mc.income.copy(alpha = 0.16f)
-                            }
+                val isNa = n.nomineeStatus == VaultNomineeStatus.NOT_APPLICABLE
+                val activeNominees = n.nominees.filter { it.status != VaultNomineeStatus.NOT_APPLICABLE }
+                val badgeColor = when {
+                    isNa -> mc.mutedText
+                    n.nomineeStatus == VaultNomineeStatus.MISSING -> mc.danger
+                    n.nomineeStatus == VaultNomineeStatus.INCOMPLETE -> mc.danger
+                    n.nomineeStatus == VaultNomineeStatus.VERIFICATION_REQUIRED || n.isOutdated -> mc.warning
+                    else -> mc.income
+                }
+                val badgeText = when {
+                    isNa -> "Not Applicable"
+                    n.nomineeStatus == VaultNomineeStatus.MISSING -> "Missing"
+                    n.nomineeStatus == VaultNomineeStatus.INCOMPLETE -> "Incomplete"
+                    n.nomineeStatus == VaultNomineeStatus.VERIFICATION_REQUIRED || n.isOutdated -> "Review Due"
+                    else -> "Recorded"
+                }
+
+                FintechCard(
+                    contentPadding = 16.dp,
+                    borderColor = if (n.nomineeStatus == VaultNomineeStatus.MISSING) mc.danger.copy(alpha = 0.35f) else mc.dividerLine.copy(alpha = 0.5f),
+                    modifier = Modifier.testTag("nominee_tracker_card_${n.recordCategoryKey}_${n.recordId}")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(n.recordTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("${n.recordType} · ${n.memberName}", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                            }
+                            Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.16f)) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (activeNominees.isNotEmpty()) {
+                            // Dedicated multi-nominee breakdown
+                            if (n.totalAllocationPercent < 99.99) {
+                                Text(
+                                    text = "Total allocation: ${n.totalAllocationPercent.toInt()}% of 100% — remaining ${(100.0 - n.totalAllocationPercent).toInt()}% unallocated",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.warning,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            activeNominees.forEach { nom ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = mc.surfacePill,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "${nom.fullName} · ${nom.allocationPercent.toInt()}%",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(nom.relationship.ifBlank { "Nominee" })
+                                                    if (nom.dateOfBirth.isNotBlank()) {
+                                                        append(" · DOB ${MoneyUtils.formatDisplayDate(nom.dateOfBirth)}")
+                                                    }
+                                                    if (nom.isMinor) append(" · Minor")
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mc.mutedText
+                                            )
+                                            if (nom.isMinor && nom.guardianName.isNotBlank()) {
+                                                Text(
+                                                    text = "Guardian: ${nom.guardianName} (${nom.guardianRelationship})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (nom.contact.isNotBlank()) {
+                                                Text(
+                                                    text = "Contact: ${nom.contact}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                        }
+                                        Row {
+                                            IconButton(
+                                                onClick = { onEditNominee(n, nom) },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Edit,
+                                                    contentDescription = "Edit nominee ${nom.fullName}",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { pendingDelete = n to nom },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete nominee ${nom.fullName}",
+                                                    tint = mc.danger,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (!isNa && n.hasNominee) {
                             Text(
-                                text = when {
-                                    !n.hasNominee -> "Missing"
-                                    n.isOutdated -> "Review Due"
-                                    else -> "Recorded"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = when {
-                                    !n.hasNominee -> mc.danger
-                                    n.isOutdated -> mc.warning
-                                    else -> mc.income
-                                },
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                text = "Nominee: ${n.nomineeName}${if (n.nomineeRelationship.isNotBlank()) " (${n.nomineeRelationship})" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (n.nomineeContact.isNotBlank()) {
+                                Text("Nominee Contact: ${n.nomineeContact}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                            }
+                        } else if (isNa) {
+                            val naNote = n.nominees.firstOrNull { it.status == VaultNomineeStatus.NOT_APPLICABLE }?.notes.orEmpty()
+                            Text(
+                                text = if (naNote.isNotBlank()) "Not Applicable · $naNote" else "Marked as Not Applicable",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
                             )
                         }
+
+                        if (n.jointHolder.isNotBlank()) {
+                            Text("Joint Holder: ${n.jointHolder}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                        }
+                        if (n.beneficiaryDetails.isNotBlank()) {
+                            Text("Beneficiary / Succession: ${n.beneficiaryDetails}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                        }
+                        if (!isNa) {
+                            Text(
+                                text = "Nomination Verified: ${if (n.nomineeVerifiedDate.isNotBlank()) MoneyUtils.formatDisplayDate(n.nomineeVerifiedDate) else "Not yet verified"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText
+                            )
+                        }
+
+                        // Direct CRUD Actions on Every Card
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (n.nomineeStatus == VaultNomineeStatus.MISSING) {
+                                Button(
+                                    onClick = { onAddNominee(n) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = mc.danger),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("+ Add Nominee", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onMarkNotApplicable(n) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Text("Mark N/A", style = MaterialTheme.typography.labelMedium)
+                                }
+                            } else {
+                                if (!isNa && n.totalAllocationPercent < 99.99) {
+                                    Button(
+                                        onClick = { onAddNominee(n) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("+ Add Nominee", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onManageNominees(n) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ManageAccounts, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("View / Manage", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (n.hasNominee) {
-                        Text(
-                            text = "Nominee: ${n.nomineeName}${if (n.nomineeRelationship.isNotBlank()) " (${n.nomineeRelationship})" else ""}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    if (n.jointHolder.isNotBlank()) {
-                        Text("Joint Holder: ${n.jointHolder}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                    }
-                    if (n.beneficiaryDetails.isNotBlank()) {
-                        Text("Beneficiary / Succession: ${n.beneficiaryDetails}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                    }
-                    if (n.nomineeContact.isNotBlank()) {
-                        Text("Nominee Contact: ${n.nomineeContact}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
-                    }
-                    Text(
-                        text = "Nomination Verified: ${n.nomineeVerifiedDate.ifBlank { "Not yet verified" }}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = mc.mutedText
-                    )
                 }
             }
         }
+    }
+
+    val delPair = pendingDelete
+    if (delPair != null) {
+        val (item, nom) = delPair
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = mc.danger) },
+            title = { Text("Delete Nominee?") },
+            text = {
+                Text("Remove ${nom.fullName} from ${item.recordTitle}? Your Nominee Tracker and Readiness Score will update automatically.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteNominee(nom)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = mc.danger)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -613,7 +842,6 @@ fun VaultSecurityAccessSection(
     val mc = LocalMoneyColors.current
     val context = LocalContext.current
     val biometricAvailable = remember { BiometricAuthHelper.isBiometricAvailable(context) }
-    val timeFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         FintechSectionHeader(
@@ -799,7 +1027,7 @@ fun VaultSecurityAccessSection(
                                 Text("${log.action} · ${log.actor}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                             }
                             Text(
-                                text = timeFmt.format(Date(log.timestamp)),
+                                text = MoneyUtils.formatTimestampDmyTime(log.timestamp),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = mc.mutedText
                             )
