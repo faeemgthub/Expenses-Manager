@@ -1022,18 +1022,62 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun verifyPin(pin: String) {
-        val expected = uiState.value.prefs.pinHash ?: return
-        if (SecurityUtils.hashPin(pin) == expected) {
+        val prefs = uiState.value.prefs
+        val expected = prefs.pinHash ?: return
+        val now = System.currentTimeMillis()
+        if (prefs.pinLockoutUntilMs > now) {
+            val remainingSec = ((prefs.pinLockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+            _pinError.value = "Too many attempts. Try again in ${remainingSec}s."
+            return
+        }
+        val result = SecurityUtils.verifyPin(pin, expected)
+        if (result.matched) {
             _isLocked.value = false
             _pinError.value = ""
+            viewModelScope.launch {
+                if (result.needsMigration) {
+                    // Transparently migrate legacy SHA-256 hash to salted PBKDF2-HMAC-SHA256
+                    repo.setPinHash(SecurityUtils.hashPin(pin))
+                } else if (prefs.pinFailedAttempts > 0 || prefs.pinLockoutUntilMs > 0L) {
+                    repo.setPinLockoutState(0, 0L)
+                }
+            }
         } else {
-            _pinError.value = "Wrong PIN"
+            val nextFailures = prefs.pinFailedAttempts + 1
+            val lockoutMs = SecurityUtils.computePinLockoutDurationMs(nextFailures)
+            val lockoutUntil = if (lockoutMs > 0L) now + lockoutMs else 0L
+            _pinError.value = if (lockoutMs > 0L) {
+                val secs = lockoutMs / 1000L
+                "Wrong PIN. Locked for ${secs}s after $nextFailures failed attempts."
+            } else {
+                val left = (5 - nextFailures).coerceAtLeast(1)
+                "Wrong PIN ($left attempt${if (left == 1) "" else "s"} before temporary cooldown)"
+            }
+            viewModelScope.launch {
+                repo.setPinLockoutState(nextFailures, lockoutUntil)
+            }
         }
     }
 
     fun unlockWithBiometric() {
         _isLocked.value = false
         _pinError.value = ""
+        viewModelScope.launch {
+            repo.setPinLockoutState(0, 0L)
+        }
+    }
+
+    /**
+     * Safe PIN recovery workflow so a user who forgets their app PIN is never permanently locked out
+     * of their financial records. Clears the app PIN without deleting any transactions or vault data.
+     */
+    fun resetPinFromRecovery() {
+        viewModelScope.launch {
+            repo.setPinHash(null)
+            _isLocked.value = false
+            _pinError.value = ""
+            showToast("App PIN reset. You can set a new PIN anytime in More → Security.")
+        }
     }
 
     fun setBiometricEnabled(enabled: Boolean) {
@@ -1074,7 +1118,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun quickRepeatTransaction(tx: TransactionEntity) {
         viewModelScope.launch {
             val copy = tx.copy(
-                id = System.currentTimeMillis(),
+                id = com.example.domain.IdGenerator.nextId(),
                 date = MoneyUtils.todayYmd()
             )
             repo.saveTransaction(copy, null)
@@ -1099,7 +1143,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun duplicateTransaction(tx: TransactionEntity) {
         viewModelScope.launch {
             val copy = tx.copy(
-                id = System.currentTimeMillis(),
+                id = com.example.domain.IdGenerator.nextId(),
                 date = MoneyUtils.todayYmd()
             )
             repo.saveTransaction(copy, null)
@@ -1358,7 +1402,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.addIou(
                 IouEntity(
-                    id = System.currentTimeMillis(),
+                    id = com.example.domain.IdGenerator.nextId(),
                     person = person,
                     amount = amount,
                     isLent = isLent,

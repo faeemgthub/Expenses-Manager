@@ -86,7 +86,8 @@ data class VaultUiState(
     val readinessSnapshots: List<VaultReadinessSnapshotEntity> = emptyList(),
     val readinessDelta: ReadinessHistoryDelta? = null,
     val reviewIntervals: ReviewIntervalConfig = ReviewIntervalConfig(),
-    val unifiedNetWorth: NetWorthBreakdown = NetWorthBreakdown.EMPTY
+    val unifiedNetWorth: NetWorthBreakdown = NetWorthBreakdown.EMPTY,
+    val decryptionHealth: VaultDecryptionHealth = VaultDecryptionHealth()
 ) {
     val allInvestmentCategories: List<String>
         get() = (VaultConstants.DEFAULT_INVESTMENT_CATEGORIES + customInvestmentCategories).distinct()
@@ -189,8 +190,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         coreFlow,
         secondaryFlow,
         expenseFlow,
-        controlFlow
-    ) { core, sec, exp, ctrl ->
+        controlFlow,
+        vaultRepo.decryptionHealthFlow
+    ) { core, sec, exp, ctrl, decHealth ->
         val defaultMemberId = core.members.firstOrNull { it.relationship == "Self" }?.id
             ?: core.members.firstOrNull()?.id ?: 0L
 
@@ -302,7 +304,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             readinessSnapshots = scopeSnapshots,
             readinessDelta = readinessDelta,
             reviewIntervals = reviewIntervals,
-            unifiedNetWorth = unifiedNw
+            unifiedNetWorth = unifiedNw,
+            decryptionHealth = decHealth
         )
     }.stateIn(
         scope = viewModelScope,
@@ -761,14 +764,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportEncryptedVaultBackup(passphrase: String, onReady: (String) -> Unit) {
-        if (passphrase.length < 6) {
-            showToast("Passphrase must be at least 6 characters")
+        if (passphrase.length < VaultSecurityManager.MIN_BACKUP_PASSPHRASE_LENGTH) {
+            showToast("Passphrase must be at least ${VaultSecurityManager.MIN_BACKUP_PASSPHRASE_LENGTH} characters")
             return
         }
         viewModelScope.launch {
             try {
+                val docsDir = VaultSecurityManager.secureDocsDir(getApplication())
                 val payload = withContext(Dispatchers.IO) {
-                    vaultRepo.exportEncryptedBackup(passphrase)
+                    vaultRepo.exportEncryptedBackup(passphrase, docsDir)
                 }
                 onReady(payload)
             } catch (e: Exception) {
@@ -777,16 +781,39 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun restoreEncryptedVaultBackup(payload: String, passphrase: String, onDone: () -> Unit) {
+    fun previewEncryptedVaultBackup(
+        payload: String,
+        passphrase: String,
+        onPreviewReady: (VaultBackupPreview) -> Unit,
+        onError: (String) -> Unit
+    ) {
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    vaultRepo.restoreEncryptedBackup(payload, passphrase)
+                val preview = withContext(Dispatchers.IO) {
+                    vaultRepo.previewEncryptedBackup(payload, passphrase)
                 }
-                showToast("Family Legacy Vault restored")
-                onDone()
+                onPreviewReady(preview)
             } catch (e: Exception) {
-                showToast("Restore failed — check passphrase & file")
+                onError("Could not decrypt or verify backup — check your passphrase and file integrity.")
+            }
+        }
+    }
+
+    fun restoreEncryptedVaultBackup(
+        payload: String,
+        passphrase: String,
+        onDone: (VaultRestoreReport) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val docsDir = VaultSecurityManager.secureDocsDir(getApplication())
+                val report = withContext(Dispatchers.IO) {
+                    vaultRepo.restoreEncryptedBackup(payload, passphrase, docsDir)
+                }
+                showToast("Family Legacy Vault restored (${report.totalRecordsRestored} records)")
+                onDone(report)
+            } catch (e: Exception) {
+                showToast("Restore failed: ${e.message ?: "check passphrase & file"}")
             }
         }
     }

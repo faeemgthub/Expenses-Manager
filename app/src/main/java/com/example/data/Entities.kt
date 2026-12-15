@@ -1,9 +1,17 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "transactions")
+@Entity(
+    tableName = "transactions",
+    indices = [
+        Index(value = ["date"], name = "index_transactions_date"),
+        Index(value = ["paymentMode"], name = "index_transactions_paymentMode"),
+        Index(value = ["category"], name = "index_transactions_category")
+    ]
+)
 data class TransactionEntity(
     @PrimaryKey val id: Long,
     val amount: Double,
@@ -133,7 +141,10 @@ data class InsuranceEntity(
     val notes: String = ""
 )
 
-@Entity(tableName = "account_reconciliations")
+@Entity(
+    tableName = "account_reconciliations",
+    indices = [Index(value = ["accountId"], name = "index_account_reconciliations_accountId")]
+)
 data class AccountReconciliationEntity(
     @PrimaryKey val id: Long,
     val accountId: Long,
@@ -145,7 +156,10 @@ data class AccountReconciliationEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "net_worth_snapshots")
+@Entity(
+    tableName = "net_worth_snapshots",
+    indices = [Index(value = ["date"], name = "index_net_worth_snapshots_date")]
+)
 data class NetWorthSnapshotEntity(
     @PrimaryKey val id: Long,
     val date: String, // YYYY-MM-DD

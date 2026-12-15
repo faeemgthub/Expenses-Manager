@@ -4,10 +4,14 @@
         <include domain="database" path="." />
         <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
+        <!-- Strictly allowlist only datastore/ under domain="file".
+             Hardware-Keystore-encrypted vault_secure_docs/ and vault_temp/ are excluded from cloud backup;
+             use the passphrase-encrypted Family Vault Migration Bundle for cross-device migration. -->
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="." />
         <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
+        <!-- Hardware-Keystore-encrypted vault_secure_docs/ and vault_temp/ are excluded by the allowlist above. -->
     </device-transfer>
 </data-extraction-rules>

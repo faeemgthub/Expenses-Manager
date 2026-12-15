@@ -45,6 +45,7 @@ import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
 import com.example.vault.data.*
+import com.example.vault.security.VaultSecurityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +107,7 @@ fun FamilyVaultScreen(
     var showBackupRestoreDialog by remember { mutableStateOf(false) }
     var pendingBackupPayload by remember { mutableStateOf<String?>(null) }
     var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
+    var restoreReport by remember { mutableStateOf<VaultRestoreReport?>(null) }
     var trustedPreviewTarget by remember { mutableStateOf<VaultTrustedContact?>(null) }
 
     fun nomineeTargetFromItem(item: com.example.vault.domain.NomineeTrackerItem): NomineeTargetContext {
@@ -294,6 +296,49 @@ fun FamilyVaultScreen(
                         query = state.searchQuery,
                         onQueryChange = vaultViewModel::setSearchQuery
                     )
+                }
+                // Non-destructive Keystore Decryption Recovery Banner (if Keystore key changed/unavailable)
+                if (state.decryptionHealth.failedFieldCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = mc.danger.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_decryption_recovery_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Warning, contentDescription = null, tint = mc.danger)
+                                Text(
+                                    "Keystore Recovery Needed (${state.decryptionHealth.failedFieldCount} field(s))",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.danger
+                                )
+                            }
+                            Text(
+                                state.decryptionHealth.lastErrorReason
+                                    ?: "Some encrypted Family Vault fields could not be unlocked with this device's Keystore. Original encrypted records have been preserved safely without overwriting.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = { pickRestoreLauncher.launch(arrayOf("*/*")) },
+                                modifier = Modifier.testTag("vault_recovery_restore_button")
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Restore Encrypted Vault Backup")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -740,7 +785,7 @@ fun FamilyVaultScreen(
         )
     }
 
-    // Encrypted Vault Backup Export Dialog
+    // Encrypted Vault Migration Bundle Export Dialog (v2 — includes all records & attachments)
     if (showBackupExportDialog) {
         var passphrase by remember { mutableStateOf("") }
         var confirmPhrase by remember { mutableStateOf("") }
@@ -748,21 +793,21 @@ fun FamilyVaultScreen(
         AlertDialog(
             onDismissRequest = { showBackupExportDialog = false },
             icon = { Icon(Icons.Rounded.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text("Encrypted Vault Backup") },
+            title = { Text("Encrypted Vault Migration Backup") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Creates an AES-256-GCM encrypted backup of all Family Legacy Vault records. You will need this passphrase to restore it.",
+                        "Creates an integrity-verified AES-256-GCM migration bundle containing all Family Vault records, nominees, relationships, and encrypted document attachments. Safe for transferring to a new device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
                     OutlinedTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it; err = null },
-                        label = { Text("Backup Passphrase (min 6 chars)") },
+                        label = { Text("Backup Passphrase (min ${VaultSecurityManager.MIN_BACKUP_PASSPHRASE_LENGTH} chars)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("vault_backup_passphrase_input")
                     )
                     OutlinedTextField(
                         value = confirmPhrase,
@@ -770,7 +815,7 @@ fun FamilyVaultScreen(
                         label = { Text("Confirm Passphrase") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("vault_backup_confirm_input")
                     )
                     if (err != null) {
                         Text(err!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
@@ -778,19 +823,23 @@ fun FamilyVaultScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    when {
-                        passphrase.length < 6 -> err = "Use at least 6 characters"
-                        passphrase != confirmPhrase -> err = "Passphrases do not match"
-                        else -> {
-                            vaultViewModel.exportEncryptedVaultBackup(passphrase) { payload ->
-                                pendingBackupPayload = payload
-                                showBackupExportDialog = false
-                                saveBackupLauncher.launch("FamilyLegacyVault-${MoneyUtils.todayYmd()}.vaultbak.json")
+                Button(
+                    onClick = {
+                        when {
+                            passphrase.length < VaultSecurityManager.MIN_BACKUP_PASSPHRASE_LENGTH ->
+                                err = "Use at least ${VaultSecurityManager.MIN_BACKUP_PASSPHRASE_LENGTH} characters"
+                            passphrase != confirmPhrase -> err = "Passphrases do not match"
+                            else -> {
+                                vaultViewModel.exportEncryptedVaultBackup(passphrase) { payload ->
+                                    pendingBackupPayload = payload
+                                    showBackupExportDialog = false
+                                    saveBackupLauncher.launch("FamilyLegacyVault-${MoneyUtils.todayYmd()}.vaultbak.json")
+                                }
                             }
                         }
-                    }
-                }) { Text("Encrypt & Save") }
+                    },
+                    modifier = Modifier.testTag("vault_backup_encrypt_save_button")
+                ) { Text("Encrypt & Verify") }
             },
             dismissButton = {
                 TextButton(onClick = { showBackupExportDialog = false }) { Text("Cancel") }
@@ -798,50 +847,156 @@ fun FamilyVaultScreen(
         )
     }
 
-    // Encrypted Vault Backup Restore Dialog
+    // Encrypted Vault Migration Bundle Restore Dialog (2-step: Verify & Preview -> Confirm & Restore)
     if (showBackupRestoreDialog && pendingRestorePayload != null) {
         var passphrase by remember { mutableStateOf("") }
+        var preview by remember { mutableStateOf<VaultBackupPreview?>(null) }
+        var previewError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = {
                 showBackupRestoreDialog = false
                 pendingRestorePayload = null
             },
             icon = { Icon(Icons.Rounded.Restore, contentDescription = null, tint = mc.warning) },
-            title = { Text("Restore Encrypted Backup") },
+            title = { Text(if (preview == null) "Verify Encrypted Backup" else "Confirm Vault Restore") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter the passphrase used when creating this Family Vault backup. Existing vault records will be replaced with the restored backup (Expense Manager transactions remain untouched).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = mc.mutedText
-                    )
-                    OutlinedTextField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
-                        label = { Text("Backup Passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    val p = preview
+                    if (p == null) {
+                        Text(
+                            "Enter the passphrase used when creating this Family Vault backup to verify its integrity and preview its contents before restoring.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                        OutlinedTextField(
+                            value = passphrase,
+                            onValueChange = { passphrase = it; previewError = null },
+                            label = { Text("Backup Passphrase") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("vault_restore_passphrase_input")
+                        )
+                        if (previewError != null) {
+                            Text(previewError!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                        }
+                    } else {
+                        Text(
+                            "Integrity verified (${p.schema}, DB v${p.dbVersion}). All records and attachments will be re-encrypted with this device's Keystore. Expense Manager transactions remain untouched.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                        Text(
+                            buildString {
+                                append("• Family Members: ${p.memberCount}\n")
+                                append("• Banks: ${p.bankCount}  ·  Investments: ${p.investmentCount}\n")
+                                append("• Insurance: ${p.insuranceCount}  ·  Assets: ${p.assetCount}  ·  Liabilities: ${p.liabilityCount}\n")
+                                append("• Nominees: ${p.nomineeCount}  ·  Contacts: ${p.contactCount}\n")
+                                append("• Documents: ${p.documentCount}  ·  Bundled Attachments: ${p.attachmentCount}")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (p.compatibilityWarning != null) {
+                            Text(p.compatibilityWarning, style = MaterialTheme.typography.labelSmall, color = mc.warning)
+                        }
+                        if (p.missingAttachmentsInBundle.isNotEmpty()) {
+                            Text(
+                                "Note: ${p.missingAttachmentsInBundle.size} document attachment(s) are not included in this backup file.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.warning
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = passphrase.isNotBlank(),
-                    onClick = {
-                        val payload = pendingRestorePayload ?: return@Button
-                        vaultViewModel.restoreEncryptedVaultBackup(payload, passphrase) {
-                            showBackupRestoreDialog = false
-                            pendingRestorePayload = null
-                        }
-                    }
-                ) { Text("Decrypt & Restore") }
+                if (preview == null) {
+                    Button(
+                        enabled = passphrase.isNotBlank(),
+                        onClick = {
+                            val payload = pendingRestorePayload ?: return@Button
+                            vaultViewModel.previewEncryptedVaultBackup(
+                                payload = payload,
+                                passphrase = passphrase,
+                                onPreviewReady = { preview = it; previewError = null },
+                                onError = { previewError = it }
+                            )
+                        },
+                        modifier = Modifier.testTag("vault_restore_verify_button")
+                    ) { Text("Verify & Preview") }
+                } else {
+                    Button(
+                        onClick = {
+                            val payload = pendingRestorePayload ?: return@Button
+                            vaultViewModel.restoreEncryptedVaultBackup(payload, passphrase) { report ->
+                                showBackupRestoreDialog = false
+                                pendingRestorePayload = null
+                                restoreReport = report
+                            }
+                        },
+                        modifier = Modifier.testTag("vault_restore_confirm_button")
+                    ) { Text("Confirm & Restore") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = {
                     showBackupRestoreDialog = false
                     pendingRestorePayload = null
                 }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Post-Restore Success & Integrity Report Dialog
+    val completedReport = restoreReport
+    if (completedReport != null) {
+        AlertDialog(
+            onDismissRequest = { restoreReport = null },
+            icon = { Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = mc.income) },
+            title = { Text("Vault Restore Complete") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(completedReport.summaryText, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        buildString {
+                            append("• Members: ${completedReport.memberCount}  ·  Banks: ${completedReport.bankCount}\n")
+                            append("• Investments: ${completedReport.investmentCount}  ·  Insurance: ${completedReport.insuranceCount}\n")
+                            append("• Assets: ${completedReport.assetCount}  ·  Liabilities: ${completedReport.liabilityCount}\n")
+                            append("• Documents: ${completedReport.documentCount}  ·  Nominees: ${completedReport.nomineeCount}\n")
+                            append("• Attachments restored: ${completedReport.attachmentsRestored}/${completedReport.attachmentsExpected}\n")
+                            append("• Re-encrypted with current device Keystore: Yes")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    if (completedReport.missingAttachments.isNotEmpty()) {
+                        Text(
+                            "Missing attachments: ${completedReport.missingAttachments.joinToString()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.warning
+                        )
+                    }
+                    if (completedReport.corruptedAttachments.isNotEmpty()) {
+                        Text(
+                            "Corrupted attachments skipped: ${completedReport.corruptedAttachments.joinToString()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.danger
+                        )
+                    }
+                    if (completedReport.orphanedReferences.isNotEmpty()) {
+                        Text(
+                            "Relationship notices (${completedReport.orphanedReferences.size}): ${completedReport.orphanedReferences.take(3).joinToString("; ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.warning
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { restoreReport = null },
+                    modifier = Modifier.testTag("vault_restore_report_done_button")
+                ) { Text("Done") }
             }
         )
     }

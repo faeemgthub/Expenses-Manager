@@ -1476,7 +1476,9 @@ private fun TransactionDetailAuditSheet(
                         TransactionKind.LOAN_EMI_REPAYMENT,
                         TransactionKind.INVESTMENT_CONTRIBUTION,
                         TransactionKind.INSURANCE_PREMIUM,
-                        TransactionKind.CREDIT_CARD_PAYMENT
+                        TransactionKind.CREDIT_CARD_PAYMENT,
+                        TransactionKind.REFUND,
+                        TransactionKind.REIMBURSEMENT
                     ).forEach { opt ->
                         FilterPillChip(
                             label = opt.label,

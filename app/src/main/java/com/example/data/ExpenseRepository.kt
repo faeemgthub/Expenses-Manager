@@ -2,6 +2,7 @@ package com.example.data
 
 import androidx.room.withTransaction
 import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.IdGenerator
 import com.example.domain.MoneyUtils
 import com.example.domain.SecurityUtils
 import com.example.domain.TransactionKind
@@ -12,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import kotlin.math.max
+import kotlin.math.min
 
 data class BackupPreviewSummary(
     val schemaVersion: Int,
@@ -113,7 +115,11 @@ class ExpenseRepository(
         if (loanId != null && !tx.isIncome) {
             val loan = dao.getLoanById(loanId)
             if (loan != null) {
-                val principalEffect = if (tx.principalPart > 0.0) tx.principalPart else tx.amount
+                val principalEffect = if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
+                    tx.principalPart
+                } else {
+                    tx.amount
+                }
                 val newOut = if (sign > 0) {
                     max(0.0, MoneyUtils.subMoney(loan.outstanding, principalEffect))
                 } else {
@@ -205,27 +211,34 @@ class ExpenseRepository(
     }
 
     suspend fun addImportedTransactions(list: List<TransactionEntity>): Int = withContext(Dispatchers.IO) {
-        val existing = dao.getAllTransactions()
-        val cats = dao.getAllCategories().map { it.name }.toSet()
         var added = 0
-        var seq = 0L
-        val toInsert = mutableListOf<TransactionEntity>()
-        for (raw in list) {
-            val validCat = if (raw.isIncome) "Income" else if (raw.category in cats) raw.category else "Other"
-            val dup = existing.any { y ->
-                (raw.ref != null && y.ref == raw.ref) ||
-                    (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
-            } || toInsert.any { y ->
-                (raw.ref != null && y.ref == raw.ref) ||
-                    (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
+        runAtomic {
+            val existing = dao.getAllTransactions()
+            val cats = dao.getAllCategories().map { it.name }.toSet()
+            val toInsert = mutableListOf<TransactionEntity>()
+            for (raw in list) {
+                val validCat = if (raw.isIncome) "Income" else if (raw.category in cats) raw.category else "Other"
+                val dup = existing.any { y ->
+                    (raw.ref != null && y.ref == raw.ref) ||
+                        (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
+                } || toInsert.any { y ->
+                    (raw.ref != null && y.ref == raw.ref) ||
+                        (y.date == raw.date && y.amount == raw.amount && y.note == raw.note && y.isIncome == raw.isIncome)
+                }
+                if (!dup) {
+                    val assignedId = if (raw.id > 0L && existing.none { it.id == raw.id } && toInsert.none { it.id == raw.id }) {
+                        IdGenerator.ensureAtLeast(raw.id)
+                        raw.id
+                    } else {
+                        IdGenerator.nextId()
+                    }
+                    toInsert.add(raw.copy(id = assignedId, category = validCat))
+                    added++
+                }
             }
-            if (!dup) {
-                toInsert.add(raw.copy(id = System.currentTimeMillis() + (seq++), category = validCat))
-                added++
+            if (toInsert.isNotEmpty()) {
+                dao.upsertTransactions(toInsert)
             }
-        }
-        if (toInsert.isNotEmpty()) {
-            dao.upsertTransactions(toInsert)
         }
         added
     }
@@ -238,11 +251,10 @@ class ExpenseRepository(
     ) = withContext(Dispatchers.IO) {
         val validParts = parts.filter { it.second > 0.0 && !it.second.isNaN() }
         if (validParts.isEmpty()) return@withContext
-        val baseId = System.currentTimeMillis()
         runAtomic {
-            validParts.forEachIndexed { idx, (cat, amt) ->
+            validParts.forEach { (cat, amt) ->
                 val tx = TransactionEntity(
-                    id = baseId + idx,
+                    id = IdGenerator.nextId(),
                     amount = MoneyUtils.round2(amt),
                     category = cat,
                     isIncome = false,
@@ -267,7 +279,7 @@ class ExpenseRepository(
         runAtomic {
             dao.upsertTransfer(
                 TransferEntity(
-                    id = System.currentTimeMillis(),
+                    id = IdGenerator.nextId(),
                     amount = rounded,
                     fromAccount = fromKey,
                     toAccount = toKey,
@@ -334,14 +346,14 @@ class ExpenseRepository(
         if (entries.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
         runAtomic {
-            entries.forEachIndexed { idx, (account, actualBal, note) ->
+            entries.forEach { (account, actualBal, note) ->
                 val expected = MoneyUtils.round2(account.balance)
                 val actual = MoneyUtils.round2(actualBal)
                 val diff = MoneyUtils.subMoney(actual, expected)
                 dao.upsertAccount(account.copy(balance = actual, lastReconciledAt = now))
                 dao.upsertReconciliation(
                     AccountReconciliationEntity(
-                        id = now + idx,
+                        id = IdGenerator.nextId(),
                         accountId = account.id,
                         accountName = account.name,
                         expectedBalance = expected,
@@ -384,7 +396,7 @@ class ExpenseRepository(
         val now = System.currentTimeMillis()
         dao.upsertNetWorthSnapshot(
             NetWorthSnapshotEntity(
-                id = existingMonthSnap?.id ?: now,
+                id = existingMonthSnap?.id ?: IdGenerator.nextId(),
                 date = dateYmd,
                 liquidAssets = breakdown.liquidAssets,
                 investments = MoneyUtils.addMoney(breakdown.goalsAssets, breakdown.vaultUnlinkedAssets),
@@ -429,15 +441,19 @@ class ExpenseRepository(
             nextDueDate = nextDue
         )
         val typeTag = insurance.type.lowercase(java.util.Locale.US).replace(" ", "-")
+        val now = System.currentTimeMillis()
         val tx = TransactionEntity(
-            id = System.currentTimeMillis(),
+            id = IdGenerator.nextId(),
             amount = safeAmt,
             category = "Bills",
             isIncome = false,
             note = "Insurance – ${insurance.name}",
             tags = "insurance,$typeTag,ins:${insurance.id}",
             date = dateYmd,
-            paymentMode = paymentMode
+            paymentMode = paymentMode,
+            txKind = TransactionKind.INSURANCE_PREMIUM.name,
+            createdAt = now,
+            updatedAt = now
         )
         runAtomic {
             dao.upsertInsurance(updated)
@@ -473,10 +489,13 @@ class ExpenseRepository(
                 return@runAtomic
             }
 
-            val monthlyInterest = MoneyUtils.round2(freshLoan.outstanding * freshLoan.interestRate / 1200.0)
-            val emiPrincipal = max(0.0, MoneyUtils.subMoney(safeEmi, monthlyInterest))
-            val principalPaid = MoneyUtils.addMoney(emiPrincipal, safeExtra)
-            val newOut = max(0.0, MoneyUtils.subMoney(freshLoan.outstanding, principalPaid))
+            val balanceBefore = MoneyUtils.round2(freshLoan.outstanding)
+            val accruedInterest = MoneyUtils.round2(balanceBefore * freshLoan.interestRate / 1200.0)
+            // Partial EMI safety: actual interest paid cannot exceed the EMI payment amount itself.
+            val actualInterest = min(safeEmi, accruedInterest)
+            val emiPrincipal = max(0.0, MoneyUtils.subMoney(safeEmi, actualInterest))
+            val balanceAfterEmi = max(0.0, MoneyUtils.subMoney(balanceBefore, emiPrincipal))
+            val newOut = max(0.0, MoneyUtils.subMoney(balanceAfterEmi, safeExtra))
             dao.upsertLoan(freshLoan.copy(outstanding = newOut))
 
             // Resolve bank/cash account to deduct EMI from
@@ -492,22 +511,22 @@ class ExpenseRepository(
                 }
             }
 
-            val nowId = System.currentTimeMillis()
+            val nowTs = System.currentTimeMillis()
             val emiTx = TransactionEntity(
-                id = nowId,
+                id = IdGenerator.nextId(),
                 amount = emiTotal,
                 category = "Bills",
                 isIncome = false,
                 note = "EMI – ${freshLoan.name}",
-                tags = "emi,loan:${freshLoan.id}",
+                tags = "emi,loan:${freshLoan.id},bal_before:$balanceBefore,bal_after:$balanceAfterEmi,rate:${freshLoan.interestRate}",
                 date = txDate,
                 paymentMode = resolvedPm.ifBlank { "Bank" },
                 txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
                 principalPart = emiPrincipal,
-                interestPart = monthlyInterest,
+                interestPart = actualInterest,
                 chargesPart = safeCharges,
-                createdAt = nowId,
-                updatedAt = nowId
+                createdAt = nowTs,
+                updatedAt = nowTs
             )
             dao.upsertTransaction(emiTx)
             if (resolvedPm.startsWith("a:")) {
@@ -516,20 +535,20 @@ class ExpenseRepository(
             posted = true
             if (safeExtra > 0.0) {
                 val extraTx = TransactionEntity(
-                    id = nowId + 1,
+                    id = IdGenerator.nextId(),
                     amount = safeExtra,
                     category = "Bills",
                     isIncome = false,
                     note = "Prepayment – ${freshLoan.name}",
-                    tags = "emi,prepayment,loan:${freshLoan.id}",
+                    tags = "emi,prepayment,loan:${freshLoan.id},bal_before:$balanceAfterEmi,bal_after:$newOut,rate:${freshLoan.interestRate}",
                     date = txDate,
                     paymentMode = resolvedPm.ifBlank { "Bank" },
                     txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
                     principalPart = safeExtra,
                     interestPart = 0.0,
                     chargesPart = 0.0,
-                    createdAt = nowId,
-                    updatedAt = nowId
+                    createdAt = nowTs,
+                    updatedAt = nowTs
                 )
                 dao.upsertTransaction(extraTx)
                 if (resolvedPm.startsWith("a:")) {
@@ -538,7 +557,7 @@ class ExpenseRepository(
             }
             if (safeIns > 0.0) {
                 val insTx = TransactionEntity(
-                    id = nowId + 2,
+                    id = IdGenerator.nextId(),
                     amount = safeIns,
                     category = "Bills",
                     isIncome = false,
@@ -547,8 +566,8 @@ class ExpenseRepository(
                     date = txDate,
                     paymentMode = resolvedPm.ifBlank { "Bank" },
                     txKind = TransactionKind.INSURANCE_PREMIUM.name,
-                    createdAt = nowId,
-                    updatedAt = nowId
+                    createdAt = nowTs,
+                    updatedAt = nowTs
                 )
                 dao.upsertTransaction(insTx)
                 if (resolvedPm.startsWith("a:")) {
@@ -584,16 +603,20 @@ class ExpenseRepository(
                 adjustAccountOrCard(paidFromAccountKey, -safeAmt)
             }
             if (logInLedger) {
+                val nowTs = System.currentTimeMillis()
                 dao.upsertTransaction(
                     TransactionEntity(
-                        id = System.currentTimeMillis(),
+                        id = IdGenerator.nextId(),
                         amount = safeAmt,
                         category = "Bills",
                         isIncome = false,
                         note = "Card bill – ${freshCard.name}",
                         tags = "card-payment,card:${freshCard.id}",
                         date = dateYmd.ifBlank { MoneyUtils.todayYmd() },
-                        paymentMode = paidFromAccountKey.ifBlank { "Bank" }
+                        paymentMode = paidFromAccountKey.ifBlank { "Bank" },
+                        txKind = TransactionKind.CREDIT_CARD_PAYMENT.name,
+                        createdAt = nowTs,
+                        updatedAt = nowTs
                     )
                 )
             }
@@ -612,15 +635,18 @@ class ExpenseRepository(
         require(safeAmt > 0.0) { "Card charge amount must be positive" }
         runAtomic {
             if (recordAsTransaction) {
+                val nowTs = System.currentTimeMillis()
                 val tx = TransactionEntity(
-                    id = System.currentTimeMillis(),
+                    id = IdGenerator.nextId(),
                     amount = safeAmt,
                     category = category.ifBlank { "Other" },
                     isIncome = false,
                     note = note.ifBlank { "${card.name} charge" },
                     tags = "credit-card",
                     date = date.ifBlank { MoneyUtils.todayYmd() },
-                    paymentMode = "c:${card.id}"
+                    paymentMode = "c:${card.id}",
+                    createdAt = nowTs,
+                    updatedAt = nowTs
                 )
                 dao.upsertTransaction(tx)
                 applyTxBalanceEffect(tx, 1)
@@ -665,7 +691,7 @@ class ExpenseRepository(
     suspend fun createGoal(name: String, target: Double, targetDate: String) = withContext(Dispatchers.IO) {
         dao.upsertGoal(
             SavingsGoalEntity(
-                id = System.currentTimeMillis(),
+                id = IdGenerator.nextId(),
                 name = name,
                 targetAmount = target,
                 savedAmount = 0.0,
@@ -752,7 +778,7 @@ class ExpenseRepository(
         val curYear = now.get(Calendar.YEAR)
         val curMonth = now.get(Calendar.MONTH)
         val curYm = curYear * 12 + curMonth
-        val recId = existing?.id ?: System.currentTimeMillis()
+        val recId = existing?.id ?: IdGenerator.nextId()
 
         val lastYm: Int? = when (alreadyPaidThisMonth) {
             true -> curYm
@@ -792,7 +818,7 @@ class ExpenseRepository(
                     val txDate = MoneyUtils.formatYmd(curYear, curMonth, clampedDay)
                     dao.upsertTransaction(
                         TransactionEntity(
-                            id = System.currentTimeMillis() + 1L,
+                            id = IdGenerator.nextId(),
                             amount = MoneyUtils.round2(amount.coerceAtLeast(0.01)),
                             category = category,
                             isIncome = false,
@@ -820,7 +846,7 @@ class ExpenseRepository(
         val ym = year * 12 + monthZeroBased
         val safeAmt = MoneyUtils.round2(actualAmount.coerceAtLeast(0.01))
         val tx = TransactionEntity(
-            id = System.currentTimeMillis(),
+            id = IdGenerator.nextId(),
             amount = safeAmt,
             category = rec.category,
             isIncome = false,
@@ -875,6 +901,8 @@ class ExpenseRepository(
     suspend fun setRecurringRemindersEnabled(enabled: Boolean) = prefs.setRecurringRemindersEnabled(enabled)
     suspend fun setRecurringReminderHour(hour: Int) = prefs.setRecurringReminderHour(hour)
     suspend fun setPinHash(hash: String?) = prefs.setPinHash(hash)
+    suspend fun setPinLockoutState(failedAttempts: Int, lockoutUntilMs: Long) =
+        prefs.setPinLockoutState(failedAttempts, lockoutUntilMs)
     suspend fun markBackupNow() = prefs.markBackupNow()
 
     /** Exports complete app data as a JSON snapshot (used by Google Drive sync & encrypted backups). */
@@ -1097,13 +1125,23 @@ class ExpenseRepository(
             }
         }
 
+        fun restoredId(o: JSONObject): Long {
+            val existing = if (o.has("id") && !o.isNull("id")) o.optLong("id", 0L) else 0L
+            return if (existing > 0L) {
+                IdGenerator.ensureAtLeast(existing)
+                existing
+            } else {
+                IdGenerator.nextId()
+            }
+        }
+
         val items = mutableListOf<TransactionEntity>()
         val itemsArr = root.optJSONArray("items") ?: JSONArray()
         for (i in 0 until itemsArr.length()) {
             val o = itemsArr.optJSONObject(i) ?: continue
             items.add(
                 TransactionEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     amount = o.optDouble("amt", 0.0),
                     category = o.optString("cat", "Other"),
                     isIncome = o.optString("t", "") == "i",
@@ -1130,7 +1168,7 @@ class ExpenseRepository(
                 val o = accArr.optJSONObject(i) ?: continue
                 accounts.add(
                     AccountEntity(
-                        id = o.optLong("id", i + 1L),
+                        id = o.optLong("id", i + 1L).also { IdGenerator.ensureAtLeast(it) },
                         name = o.optString("name", "Account"),
                         balance = o.optDouble("bal", 0.0),
                         accountType = o.optString("type", "Bank"),
@@ -1151,7 +1189,7 @@ class ExpenseRepository(
             val o = loansArr.optJSONObject(i) ?: continue
             loans.add(
                 LoanEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     name = o.optString("name", "Loan"),
                     originalAmount = o.optDouble("orig", 0.0),
                     outstanding = o.optDouble("out", 0.0),
@@ -1172,7 +1210,7 @@ class ExpenseRepository(
             val o = cardsArr.optJSONObject(i) ?: continue
             cards.add(
                 CreditCardEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     name = o.optString("name", "Card"),
                     last4 = o.optString("last4", ""),
                     creditLimit = o.optDouble("limit", 0.0),
@@ -1191,7 +1229,7 @@ class ExpenseRepository(
             val o = trArr.optJSONObject(i) ?: continue
             transfers.add(
                 TransferEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     amount = o.optDouble("amt", 0.0),
                     fromAccount = o.optString("from", "a:1"),
                     toAccount = o.optString("to", "a:2"),
@@ -1206,7 +1244,7 @@ class ExpenseRepository(
             val o = iouArr.optJSONObject(i) ?: continue
             ious.add(
                 IouEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     person = o.optString("who", ""),
                     amount = o.optDouble("amt", 0.0),
                     isLent = o.optString("dir", "l") == "l",
@@ -1224,7 +1262,7 @@ class ExpenseRepository(
             val o = goalsArr.optJSONObject(i) ?: continue
             goals.add(
                 SavingsGoalEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     name = o.optString("name", "Goal"),
                     targetAmount = o.optDouble("target", 0.0),
                     savedAmount = o.optDouble("saved", 0.0),
@@ -1239,7 +1277,7 @@ class ExpenseRepository(
             val o = recArr.optJSONObject(i) ?: continue
             recs.add(
                 RecurringEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     name = o.optString("name", ""),
                     amount = o.optDouble("amt", 0.0),
                     category = o.optString("cat", "Bills"),
@@ -1263,7 +1301,7 @@ class ExpenseRepository(
             val o = insArr.optJSONObject(i) ?: continue
             insurancesList.add(
                 InsuranceEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     name = o.optString("name", "Insurance"),
                     type = o.optString("type", "Health"),
                     insurer = o.optString("insurer", ""),
@@ -1285,7 +1323,7 @@ class ExpenseRepository(
             val o = reconArr.optJSONObject(i) ?: continue
             reconciliationsList.add(
                 AccountReconciliationEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     accountId = o.optLong("accId", 0L),
                     accountName = o.optString("accName", "Account"),
                     expectedBalance = o.optDouble("exp", 0.0),
@@ -1303,7 +1341,7 @@ class ExpenseRepository(
             val o = nwArr.optJSONObject(i) ?: continue
             nwList.add(
                 NetWorthSnapshotEntity(
-                    id = o.optLong("id", System.currentTimeMillis() + i),
+                    id = restoredId(o),
                     date = o.optString("date", MoneyUtils.todayYmd()),
                     liquidAssets = o.optDouble("liq", 0.0),
                     investments = o.optDouble("inv", 0.0),

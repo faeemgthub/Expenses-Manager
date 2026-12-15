@@ -716,7 +716,7 @@ private fun ExpenseIncomeForm(
             }
             val finalDate = date.ifBlank { MoneyUtils.todayYmd() }
             val tx = TransactionEntity(
-                id = editing?.id ?: System.currentTimeMillis(),
+                id = editing?.id ?: com.example.domain.IdGenerator.nextId(),
                 amount = evaluated,
                 category = if (isIncome) "Income" else selectedCategory,
                 isIncome = isIncome,

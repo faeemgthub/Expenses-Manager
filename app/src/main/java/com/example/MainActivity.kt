@@ -1779,8 +1779,10 @@ private fun ExpenseManagerApp(
             PinLockOverlay(
                 errorText = uiState.pinError,
                 biometricEnabled = uiState.prefs.biometricEnabled,
+                lockoutUntilMs = uiState.prefs.pinLockoutUntilMs,
                 onUnlock = viewModel::verifyPin,
-                onBiometricSuccess = viewModel::unlockWithBiometric
+                onBiometricSuccess = viewModel::unlockWithBiometric,
+                onResetPin = viewModel::resetPinFromRecovery
             )
         }
     }

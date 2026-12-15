@@ -8,19 +8,35 @@ import com.example.vault.data.*
 import com.example.vault.domain.VaultSummaryCalculator
 import com.example.vault.pdf.PdfPasswordEncryptor
 import com.example.vault.security.VaultSecurityManager
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
+import javax.crypto.KeyGenerator
 
 class FamilyVaultUnitTest {
+
+    @Before
+    fun setUpTestKey() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        VaultSecurityManager.testKeyProvider = { key }
+        VaultSecurityManager.clearCachedMasterKey()
+    }
+
+    @After
+    fun tearDownTestKey() {
+        VaultSecurityManager.testKeyProvider = null
+        VaultSecurityManager.clearCachedMasterKey()
+    }
 
     @Test
     fun fieldAndByteEncryptionRoundTrip() {
         val secretAcct = "50100234891234"
         val encrypted = VaultSecurityManager.encryptField(secretAcct)
-        assertTrue(encrypted.startsWith("FLV1."))
+        assertTrue(encrypted.startsWith("FLV2."))
         assertNotEquals(secretAcct, encrypted)
         assertEquals(secretAcct, VaultSecurityManager.decryptField(encrypted))
 
@@ -39,7 +55,7 @@ class FamilyVaultUnitTest {
 
         val json = """{"schema":"family_legacy_vault_v1","members":[{"name":"Aarav"}]}"""
         val encryptedBackup = VaultSecurityManager.encryptVaultBackup(json, "MyStrongPhrase#1")
-        assertTrue(encryptedBackup.startsWith("FLVB1."))
+        assertTrue(encryptedBackup.startsWith("FLVB2."))
         assertEquals(json, VaultSecurityManager.decryptVaultBackup(encryptedBackup, "MyStrongPhrase#1"))
         try {
             VaultSecurityManager.decryptVaultBackup(encryptedBackup, "WrongPassphrase")

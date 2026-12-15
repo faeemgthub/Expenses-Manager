@@ -27,8 +27,19 @@ enum class TransactionKind(val label: String) {
     INVESTMENT_CONTRIBUTION("Savings & Investments"),
     INSURANCE_PREMIUM("Insurance"),
     CREDIT_CARD_PAYMENT("Card Bill"),
-    INTERNAL_TRANSFER("Transfer")
+    INTERNAL_TRANSFER("Transfer"),
+    REFUND("Refund"),
+    REIMBURSEMENT("Reimbursement")
 }
+
+data class LoanEmiSplitResult(
+    val principal: Double,
+    val interest: Double,
+    val charges: Double,
+    val isEstimated: Boolean,
+    val outstandingBefore: Double? = null,
+    val outstandingAfter: Double? = null
+)
 
 enum class FinancialReportType(val title: String) {
     MONTHLY_SUMMARY("Monthly Summary"),
@@ -80,7 +91,16 @@ data class PeriodFinancialSummary(
         )
     ),
     val loanEmiCount: Int = 0,
-    val investmentCount: Int = 0
+    val investmentCount: Int = 0,
+    /** Credit-card consumption purchases (excluded from bank cash outflow to prevent double-counting when the card bill is paid). */
+    val creditCardPurchases: Double = 0.0,
+    /** Refunds offset consumption expenses rather than inflating earned income. */
+    val refundsTotal: Double = 0.0,
+    /** Reimbursements tracked separately from ordinary consumption & earned income. */
+    val reimbursementsTotal: Double = 0.0,
+    /** True when one or more historical EMIs lacked stored principal/interest splits and could not be verified. */
+    val hasEstimatedLoanSplits: Boolean = false,
+    val estimatedLoanSplitCount: Int = 0
 )
 
 data class NetWorthBreakdown(
@@ -226,15 +246,23 @@ object FinancialAnalyticsEngine {
             }
         }
 
-        // 2. Income always classifies as INCOME
-        if (tx.isIncome) return TransactionKind.INCOME
-
         val tagsLower = tx.tags.lowercase(Locale.US)
         val noteLower = tx.note.lowercase(Locale.US)
         val catLower = tx.category.lowercase(Locale.US)
         val combined = "$catLower $noteLower $tagsLower"
 
-        // 3. Explicit tags & system-generated records
+        // 2. Refunds and reimbursements take precedence over generic income/expense flags
+        if (tagsLower.contains("refund") || catLower == "refund" || catLower == "refunds") {
+            return TransactionKind.REFUND
+        }
+        if (tagsLower.contains("reimbursement") || catLower == "reimbursement" || catLower == "reimbursements") {
+            return TransactionKind.REIMBURSEMENT
+        }
+
+        // 3. Income classifies as INCOME
+        if (tx.isIncome) return TransactionKind.INCOME
+
+        // 4. Explicit tags & system-generated records
         if (MoneyUtils.isCardBillPayment(tx) || tagsLower.contains("card-payment")) {
             return TransactionKind.CREDIT_CARD_PAYMENT
         }
@@ -256,7 +284,7 @@ object FinancialAnalyticsEngine {
             return TransactionKind.INVESTMENT_CONTRIBUTION
         }
 
-        // 4. Keyword heuristics (conservative to avoid false positives)
+        // 5. Keyword heuristics (conservative to avoid false positives)
         if (LOAN_EMI_KEYWORDS.any { combined.contains(it) }) {
             return TransactionKind.LOAN_EMI_REPAYMENT
         }
@@ -291,39 +319,91 @@ object FinancialAnalyticsEngine {
             ?.toLongOrNull()
     }
 
+    fun extractTagDouble(tags: String, prefix: String): Double? {
+        return tags.split(",")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith(prefix, ignoreCase = true) }
+            ?.substringAfter(":")
+            ?.trim()
+            ?.toDoubleOrNull()
+    }
+
     /**
-     * Splits an EMI payment into (principal, interest, charges) using stored parts if available,
-     * or falling back to the standard reducing-balance loan formula (outstanding * rate / 1200)
-     * without mutating the stored transaction.
+     * Splits an EMI payment into (principal, interest, charges) with explicit estimation metadata.
+     *
+     * Rules:
+     * 1. If the transaction stores explicit principal/interest/charges parts, return them as verified (`isEstimated = false`).
+     * 2. Else if reliable historical balance (`bal_before:<amount>`) is recorded in tags along with a rate,
+     *    compute the reducing-balance split from that historical balance and mark `isEstimated = true`.
+     * 3. NEVER reconstruct historical interest from today's mutated `loan.outstanding` balance; mark
+     *    unsplit legacy EMIs as `isEstimated = true` with `interest = 0.0` so estimated interest is
+     *    never presented as verified actual interest.
      */
-    fun splitLoanEmiPayment(
+    fun splitLoanEmiPaymentDetailed(
         tx: TransactionEntity,
         loans: List<LoanEntity> = emptyList()
-    ): Triple<Double, Double, Double> {
+    ): LoanEmiSplitResult {
         val amt = MoneyUtils.round2(tx.amount)
+        val balBefore = extractTagDouble(tx.tags, "bal_before:")
+        val balAfter = extractTagDouble(tx.tags, "bal_after:")
+
         if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
-            return Triple(
-                MoneyUtils.round2(tx.principalPart),
-                MoneyUtils.round2(tx.interestPart),
-                MoneyUtils.round2(tx.chargesPart)
+            return LoanEmiSplitResult(
+                principal = MoneyUtils.round2(tx.principalPart),
+                interest = MoneyUtils.round2(tx.interestPart),
+                charges = MoneyUtils.round2(tx.chargesPart),
+                isEstimated = false,
+                outstandingBefore = balBefore,
+                outstandingAfter = balAfter
             )
         }
+
+        val tagRate = extractTagDouble(tx.tags, "rate:")
         val tagLoanId = extractLoanIdFromTags(tx.tags)
         val matchedLoan = loans.firstOrNull { l -> tagLoanId != null && l.id == tagLoanId }
             ?: loans.firstOrNull { l ->
                 l.name.isNotBlank() && tx.note.contains(l.name, ignoreCase = true)
             }
-        if (matchedLoan != null && matchedLoan.interestRate > 0.0) {
-            val baseBalance = if (matchedLoan.outstanding > 0.01) matchedLoan.outstanding else matchedLoan.originalAmount
-            if (baseBalance > 0.01) {
-                val computedInterest = MoneyUtils.round2(min(amt, baseBalance * matchedLoan.interestRate / 1200.0))
-                val computedPrincipal = max(0.0, MoneyUtils.subMoney(amt, computedInterest))
-                return Triple(computedPrincipal, computedInterest, 0.0)
-            }
+        val effectiveRate = tagRate ?: matchedLoan?.interestRate ?: 0.0
+
+        // Only compute reducing-balance interest when a reliable historical balance-before-payment exists.
+        if (balBefore != null && balBefore > 0.01 && effectiveRate > 0.0) {
+            val computedInterest = MoneyUtils.round2(min(amt, balBefore * effectiveRate / 1200.0))
+            val computedPrincipal = max(0.0, MoneyUtils.subMoney(amt, computedInterest))
+            return LoanEmiSplitResult(
+                principal = computedPrincipal,
+                interest = computedInterest,
+                charges = 0.0,
+                isEstimated = true,
+                outstandingBefore = balBefore,
+                outstandingAfter = balAfter ?: max(0.0, MoneyUtils.subMoney(balBefore, computedPrincipal))
+            )
         }
-        // Fallback when no loan record/rate exists: attribute cleanly to principal so parts sum to amt
-        return Triple(amt, 0.0, 0.0)
+
+        // Legacy historical EMI without stored split or historical balance: do NOT fabricate interest from today's balance.
+        return LoanEmiSplitResult(
+            principal = amt,
+            interest = 0.0,
+            charges = 0.0,
+            isEstimated = true,
+            outstandingBefore = balBefore,
+            outstandingAfter = balAfter
+        )
     }
+
+    /**
+     * Backwards-compatible tuple wrapper returning (principal, interest, charges) via [splitLoanEmiPaymentDetailed].
+     */
+    fun splitLoanEmiPayment(
+        tx: TransactionEntity,
+        loans: List<LoanEntity> = emptyList()
+    ): Triple<Double, Double, Double> {
+        val res = splitLoanEmiPaymentDetailed(tx, loans)
+        return Triple(res.principal, res.interest, res.charges)
+    }
+
+    private fun isCreditCardMode(paymentMode: String): Boolean =
+        paymentMode.trim().startsWith("c:", ignoreCase = true)
 
     /** True if this transaction belongs to true spending categories (excludes EMIs, investments, card bills, transfers). */
     fun isSpendingCategoryTransaction(tx: TransactionEntity): Boolean {
@@ -398,14 +478,20 @@ object FinancialAnalyticsEngine {
         var investments = 0.0
         var insurance = 0.0
         var cardPayments = 0.0
+        var cardPurchases = 0.0
+        var refunds = 0.0
+        var reimbursements = 0.0
+        var bankCashOutflow = 0.0
         var txTransfers = 0.0
         var incomeCount = 0
         var expenseCount = 0
         var loanEmiCount = 0
         var investmentCount = 0
+        var estimatedLoanSplitCount = 0
 
         for (tx in periodTxs) {
             val amt = MoneyUtils.round2(tx.amount)
+            val onCreditCard = isCreditCardMode(tx.paymentMode)
             when (classifyTransaction(tx)) {
                 TransactionKind.INCOME -> {
                     income = MoneyUtils.addMoney(income, amt)
@@ -413,30 +499,73 @@ object FinancialAnalyticsEngine {
                 }
                 TransactionKind.CONSUMPTION_EXPENSE -> {
                     consumption = MoneyUtils.addMoney(consumption, amt)
+                    if (onCreditCard) {
+                        cardPurchases = MoneyUtils.addMoney(cardPurchases, amt)
+                    } else {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    }
                     expenseCount++
                 }
                 TransactionKind.LOAN_EMI_REPAYMENT -> {
                     totalLoans = MoneyUtils.addMoney(totalLoans, amt)
-                    val (prin, intr, chg) = splitLoanEmiPayment(tx, loans)
-                    loanPrincipal = MoneyUtils.addMoney(loanPrincipal, prin)
-                    loanInterest = MoneyUtils.addMoney(loanInterest, intr)
-                    loanCharges = MoneyUtils.addMoney(loanCharges, chg)
+                    val split = splitLoanEmiPaymentDetailed(tx, loans)
+                    loanPrincipal = MoneyUtils.addMoney(loanPrincipal, split.principal)
+                    loanInterest = MoneyUtils.addMoney(loanInterest, split.interest)
+                    loanCharges = MoneyUtils.addMoney(loanCharges, split.charges)
+                    if (split.isEstimated) estimatedLoanSplitCount++
+                    if (!onCreditCard) {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    } else {
+                        cardPurchases = MoneyUtils.addMoney(cardPurchases, amt)
+                    }
                     loanEmiCount++
-                    if (intr > 0.005 || chg > 0.005) expenseCount++
+                    if (split.interest > 0.005 || split.charges > 0.005) expenseCount++
                 }
                 TransactionKind.INVESTMENT_CONTRIBUTION -> {
                     investments = MoneyUtils.addMoney(investments, amt)
+                    if (!onCreditCard) {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    } else {
+                        cardPurchases = MoneyUtils.addMoney(cardPurchases, amt)
+                    }
                     investmentCount++
                 }
                 TransactionKind.INSURANCE_PREMIUM -> {
                     insurance = MoneyUtils.addMoney(insurance, amt)
+                    if (!onCreditCard) {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    } else {
+                        cardPurchases = MoneyUtils.addMoney(cardPurchases, amt)
+                    }
                     expenseCount++
                 }
                 TransactionKind.CREDIT_CARD_PAYMENT -> {
+                    // Card bill settlement reduces credit-card liability and is an actual bank cash debit,
+                    // NEVER a second consumption expense.
                     cardPayments = MoneyUtils.addMoney(cardPayments, amt)
+                    if (!onCreditCard) {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    }
                 }
                 TransactionKind.INTERNAL_TRANSFER -> {
                     txTransfers = MoneyUtils.addMoney(txTransfers, amt)
+                }
+                TransactionKind.REFUND -> {
+                    refunds = MoneyUtils.addMoney(refunds, amt)
+                    consumption = max(0.0, MoneyUtils.subMoney(consumption, amt))
+                    if (onCreditCard) {
+                        cardPurchases = max(0.0, MoneyUtils.subMoney(cardPurchases, amt))
+                    } else {
+                        bankCashOutflow = max(0.0, MoneyUtils.subMoney(bankCashOutflow, amt))
+                    }
+                }
+                TransactionKind.REIMBURSEMENT -> {
+                    reimbursements = MoneyUtils.addMoney(reimbursements, amt)
+                    if (!tx.isIncome && !onCreditCard) {
+                        bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
+                    } else if (tx.isIncome && !onCreditCard) {
+                        bankCashOutflow = max(0.0, MoneyUtils.subMoney(bankCashOutflow, amt))
+                    }
                 }
             }
         }
@@ -450,19 +579,17 @@ object FinancialAnalyticsEngine {
             .fold(0.0) { acc, tr -> MoneyUtils.addMoney(acc, tr.amount) }
         val internalTransfers = MoneyUtils.addMoney(txTransfers, periodTransfers)
 
-        // Real expenses = consumption + loan interest + loan charges + insurance
-        // Loan principal (debt reduction) and Savings & Investments are NOT spending.
+        // Real expenses = net consumption (incl. card purchases minus refunds) + loan interest + loan charges + insurance
+        // Loan principal (debt reduction), Savings & Investments, and Card Bill Settlements are NOT spending.
         val totalRealExpenses = MoneyUtils.addMoney(
             MoneyUtils.addMoney(consumption, loanInterest),
             MoneyUtils.addMoney(loanCharges, insurance)
         )
         val savingsAmount = MoneyUtils.subMoney(income, totalRealExpenses)
 
-        // Total cash outflow = all non-transfer cash debits (for cash flow & account reconciliation)
-        val totalOutflow = MoneyUtils.addMoney(
-            MoneyUtils.addMoney(consumption, totalLoans),
-            MoneyUtils.addMoney(MoneyUtils.addMoney(investments, insurance), cardPayments)
-        )
+        // Total cash outflow = actual bank/cash debits only (credit-card purchases are excluded here because
+        // cash leaves the bank only when the credit-card bill is settled, eliminating double-counting).
+        val totalOutflow = MoneyUtils.round2(bankCashOutflow)
         val netCashFlow = MoneyUtils.subMoney(income, totalOutflow)
 
         // Zero-income-safe savings rate based on true expenses (excludes loan principal & investments)
@@ -508,7 +635,12 @@ object FinancialAnalyticsEngine {
             totalRealExpenses = totalRealExpenses,
             savingsAmount = savingsAmount,
             loanEmiCount = loanEmiCount,
-            investmentCount = investmentCount
+            investmentCount = investmentCount,
+            creditCardPurchases = cardPurchases,
+            refundsTotal = refunds,
+            reimbursementsTotal = reimbursements,
+            hasEstimatedLoanSplits = estimatedLoanSplitCount > 0,
+            estimatedLoanSplitCount = estimatedLoanSplitCount
         )
     }
 
@@ -830,9 +962,12 @@ object FinancialAnalyticsEngine {
 
         // 7. Loan EMI & Investment summary context
         if (summary.totalLoanRepayments > 0.005) {
+            val estSuffix = if (summary.hasEstimatedLoanSplits) {
+                " (${summary.estimatedLoanSplitCount} legacy EMI split(s) estimated — historical interest not stored)"
+            } else ""
             out.add(
                 FinancialInsightItem(
-                    message = "Loan repayments totalled ${amt(summary.totalLoanRepayments)} (${amt(summary.loanPrincipalPaid)} principal + ${amt(summary.loanInterestPaid)} interest).",
+                    message = "Loan repayments totalled ${amt(summary.totalLoanRepayments)} (${amt(summary.loanPrincipalPaid)} principal + ${amt(summary.loanInterestPaid)} interest)$estSuffix.",
                     isWarning = summary.totalIncome > 0.005 && summary.totalLoanRepayments > summary.totalIncome * 0.5
                 )
             )
@@ -1329,20 +1464,43 @@ object FinancialAnalyticsEngine {
             var loans = 0.0
             var inv = 0.0
             var ins = 0.0
-            var cardPay = 0.0
+            var bankOut = 0.0
 
             for (tx in mTxs) {
+                val onCard = isCreditCardMode(tx.paymentMode)
                 when (classifyTransaction(tx)) {
                     TransactionKind.INCOME -> inc = MoneyUtils.addMoney(inc, tx.amount)
-                    TransactionKind.CONSUMPTION_EXPENSE -> cons = MoneyUtils.addMoney(cons, tx.amount)
-                    TransactionKind.LOAN_EMI_REPAYMENT -> loans = MoneyUtils.addMoney(loans, tx.amount)
-                    TransactionKind.INVESTMENT_CONTRIBUTION -> inv = MoneyUtils.addMoney(inv, tx.amount)
-                    TransactionKind.INSURANCE_PREMIUM -> ins = MoneyUtils.addMoney(ins, tx.amount)
-                    TransactionKind.CREDIT_CARD_PAYMENT -> cardPay = MoneyUtils.addMoney(cardPay, tx.amount)
+                    TransactionKind.CONSUMPTION_EXPENSE -> {
+                        cons = MoneyUtils.addMoney(cons, tx.amount)
+                        if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                    }
+                    TransactionKind.LOAN_EMI_REPAYMENT -> {
+                        loans = MoneyUtils.addMoney(loans, tx.amount)
+                        if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                    }
+                    TransactionKind.INVESTMENT_CONTRIBUTION -> {
+                        inv = MoneyUtils.addMoney(inv, tx.amount)
+                        if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                    }
+                    TransactionKind.INSURANCE_PREMIUM -> {
+                        ins = MoneyUtils.addMoney(ins, tx.amount)
+                        if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                    }
+                    TransactionKind.CREDIT_CARD_PAYMENT -> {
+                        if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                    }
+                    TransactionKind.REFUND -> {
+                        cons = max(0.0, MoneyUtils.subMoney(cons, tx.amount))
+                        if (!onCard) bankOut = max(0.0, MoneyUtils.subMoney(bankOut, tx.amount))
+                    }
+                    TransactionKind.REIMBURSEMENT -> {
+                        if (!tx.isIncome && !onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
+                        else if (tx.isIncome && !onCard) bankOut = max(0.0, MoneyUtils.subMoney(bankOut, tx.amount))
+                    }
                     TransactionKind.INTERNAL_TRANSFER -> Unit
                 }
             }
-            val totalOut = MoneyUtils.round2(cons + loans + inv + ins + cardPay)
+            val totalOut = MoneyUtils.round2(bankOut)
             MonthComparisonRow(
                 year = year,
                 month = m,

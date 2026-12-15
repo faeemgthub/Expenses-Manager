@@ -667,7 +667,7 @@ internal fun MandatoryPdfPasswordCard(
             value = password,
             onValueChange = onPasswordChange,
             label = { Text("Enter PDF Password (Required) *") },
-            placeholder = { Text("Minimum ${PdfPasswordEncryptor.MIN_PASSWORD_LENGTH} characters") },
+            placeholder = { Text("Minimum ${PdfPasswordEncryptor.MIN_PASSWORD_LENGTH} chars (${PdfPasswordEncryptor.RECOMMENDED_PASSWORD_LENGTH}+ recommended)") },
             singleLine = true,
             isError = showErrors && password.trim().length < PdfPasswordEncryptor.MIN_PASSWORD_LENGTH,
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),

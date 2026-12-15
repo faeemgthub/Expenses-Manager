@@ -25,6 +25,8 @@ data class AppPreferences(
     val lastCategory: String = "Food",
     val lastPaymentMode: String = "a:1",
     val pinHash: String? = null,
+    val pinFailedAttempts: Int = 0,
+    val pinLockoutUntilMs: Long = 0L,
     val biometricEnabled: Boolean = false,
     val lastBackupAt: Long = 0L,
     val hideBalances: Boolean = false,
@@ -62,6 +64,8 @@ class PreferencesRepository(private val context: Context) {
         val LAST_CATEGORY = stringPreferencesKey("last_category")
         val LAST_PAYMENT_MODE = stringPreferencesKey("last_payment_mode")
         val PIN_HASH = stringPreferencesKey("pin_hash")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
@@ -103,6 +107,8 @@ class PreferencesRepository(private val context: Context) {
             lastCategory = prefs[Keys.LAST_CATEGORY] ?: "Food",
             lastPaymentMode = prefs[Keys.LAST_PAYMENT_MODE] ?: "a:1",
             pinHash = prefs[Keys.PIN_HASH],
+            pinFailedAttempts = (prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            pinLockoutUntilMs = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
@@ -296,6 +302,15 @@ class PreferencesRepository(private val context: Context) {
             } else {
                 it[Keys.PIN_HASH] = hash
             }
+            it[Keys.PIN_FAILED_ATTEMPTS] = 0
+            it[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun setPinLockoutState(failedAttempts: Int, lockoutUntilMs: Long) {
+        context.settingsDataStore.edit {
+            it[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
+            it[Keys.PIN_LOCKOUT_UNTIL_MS] = lockoutUntilMs.coerceAtLeast(0L)
         }
     }
 

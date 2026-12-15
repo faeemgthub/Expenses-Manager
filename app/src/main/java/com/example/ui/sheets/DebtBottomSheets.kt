@@ -169,7 +169,7 @@ fun DebtBottomSheetHost(
                     else if (onSaveAccountFull != null) {
                         onSaveAccountFull(
                             AccountEntity(
-                                id = acc?.id ?: System.currentTimeMillis(),
+                                id = acc?.id ?: com.example.domain.IdGenerator.nextId(),
                                 name = name.trim(),
                                 balance = MoneyUtils.round2(b),
                                 accountType = accType,
@@ -444,7 +444,7 @@ fun DebtBottomSheetHost(
                         emiVal == null || emiVal <= 0 -> err = "Enter the monthly EMI."
                         else -> onSaveLoan(
                             LoanEntity(
-                                id = o?.id ?: System.currentTimeMillis(),
+                                id = o?.id ?: com.example.domain.IdGenerator.nextId(),
                                 name = name.trim(),
                                 originalAmount = orig.toDoubleOrNull() ?: 0.0,
                                 outstanding = outVal,
@@ -535,7 +535,7 @@ fun DebtBottomSheetHost(
                         dayVal == null || dayVal !in 1..31 -> err = "Day must be between 1 and 31."
                         else -> onSaveCard(
                             CreditCardEntity(
-                                id = o?.id ?: System.currentTimeMillis(),
+                                id = o?.id ?: com.example.domain.IdGenerator.nextId(),
                                 name = name.trim(),
                                 last4 = last4,
                                 creditLimit = limit.toDoubleOrNull() ?: 0.0,

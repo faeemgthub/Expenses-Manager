@@ -114,7 +114,11 @@ class VaultPdfDossierUnitTest {
         assertFalse(mismatch.isValid)
         assertTrue(mismatch.errorMessage!!.contains("do not match", ignoreCase = true))
 
-        val validWeak = PdfPasswordEncryptor.validatePassword("abcdef", "abcdef")
+        val sevenCharsRejected = PdfPasswordEncryptor.validatePassword("abcdefg", "abcdefg")
+        assertFalse(sevenCharsRejected.isValid)
+        assertEquals(PdfPasswordStrength.WEAK, sevenCharsRejected.strength)
+
+        val validWeak = PdfPasswordEncryptor.validatePassword("abcdefgh", "abcdefgh")
         assertTrue(validWeak.isValid)
         assertEquals(PdfPasswordStrength.WEAK, validWeak.strength)
 

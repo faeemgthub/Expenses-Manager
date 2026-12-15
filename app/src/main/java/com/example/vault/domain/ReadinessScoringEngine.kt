@@ -1804,7 +1804,7 @@ object ReadinessScoringEngine {
         }
         val delta = previousSnapshot?.let { compareWithSnapshot(assessment, it) }
         return VaultReadinessSnapshotEntity(
-            id = System.nanoTime(),
+            id = com.example.domain.IdGenerator.nextId(),
             recordedAt = assessment.assessedAt,
             dateYmd = assessment.assessedDateYmd,
             scopeKey = assessment.scopeKey,

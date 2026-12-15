@@ -869,7 +869,7 @@ object MoneyUtils {
             val note = (if (cn >= 0) cols.getOrNull(cn) else "Bank")?.take(40) ?: "Bank"
             out.add(
                 TransactionEntity(
-                    id = System.currentTimeMillis() + (seq++),
+                    id = IdGenerator.nextId(),
                     amount = amt,
                     category = if (isInc) "Income" else guessCategory(note, rules),
                     isIncome = isInc,

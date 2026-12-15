@@ -345,7 +345,7 @@ fun AddEditInsuranceSheetContent(
                     val due = if (frequency == "One-Time") "" else nextDueDate.trim()
                     onSave(
                         InsuranceEntity(
-                            id = existing?.id ?: System.currentTimeMillis(),
+                            id = existing?.id ?: com.example.domain.IdGenerator.nextId(),
                             name = cleanName,
                             type = selectedType,
                             insurer = insurer.trim(),

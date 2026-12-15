@@ -447,23 +447,38 @@ object PdfStatementGenerator {
 
         // 2. SEPARATED CASH FLOW & CLASSIFICATION SUMMARY (Core Accounting Accuracy)
         sectionTitle("Financial Classification Breakdown")
-        drawKeyValueTable(
+        val interestLabel = if (summary.hasEstimatedLoanSplits) {
+            "  • Loan Interest Paid (Includes ${summary.estimatedLoanSplitCount} estimated legacy EMI split)"
+        } else {
+            "  • Loan Interest Paid (Expense part of EMI)"
+        }
+        val breakdownRows = mutableListOf(
+            Triple("Total Income (${summary.incomeCount} entries)", fmt(summary.totalIncome), GREEN),
+            Triple("Real Expenses (Consumption + Loan Interest + Insurance)", fmt(summary.totalRealExpenses), RED),
+            Triple("  • Consumption Spending (Net of refunds)", fmt(summary.consumptionExpenses), RED),
+            Triple(interestLabel, fmt(summary.loanInterestPaid), AMBER),
+            Triple("  • Insurance Premiums Paid", fmt(summary.insurancePremiums), ESPRESSO),
+            Triple("Loan Repayments — Principal Paid (Debt reduction, not expense)", fmt(summary.loanPrincipalPaid), COPPER),
+            Triple("Loan Repayments — Total EMI (${summary.loanEmiCount} entries)", fmt(summary.totalLoanRepayments), COPPER),
+            Triple("Savings & Investments (${summary.investmentCount} entries, excluded from spending)", fmt(summary.investmentContributions), COPPER_LIGHT),
+            Triple("Credit Card Purchases (Counted in consumption, not bank debit)", fmt(summary.creditCardPurchases), TEXT_MUTED),
+            Triple("Credit Card Bill Payments (Bank debit; liability settlement only)", fmt(summary.creditCardPayments), TEXT_MUTED),
+            Triple("Internal Transfers (Neutral to P&L)", fmt(summary.internalTransfers), TEXT_MUTED)
+        )
+        if (summary.refundsTotal > 0.005) {
+            breakdownRows.add(Triple("Refunds Offset (Deducted from consumption)", fmt(summary.refundsTotal), GREEN))
+        }
+        if (summary.reimbursementsTotal > 0.005) {
+            breakdownRows.add(Triple("Reimbursements (Tracked separately)", fmt(summary.reimbursementsTotal), TEXT_MUTED))
+        }
+        breakdownRows.addAll(
             listOf(
-                Triple("Total Income (${summary.incomeCount} entries)", fmt(summary.totalIncome), GREEN),
-                Triple("Real Expenses (Consumption + Loan Interest + Insurance)", fmt(summary.totalRealExpenses), RED),
-                Triple("  • Consumption Spending", fmt(summary.consumptionExpenses), RED),
-                Triple("  • Loan Interest Paid (Expense part of EMI)", fmt(summary.loanInterestPaid), AMBER),
-                Triple("  • Insurance Premiums Paid", fmt(summary.insurancePremiums), ESPRESSO),
-                Triple("Loan Repayments — Principal Paid (Debt reduction, not expense)", fmt(summary.loanPrincipalPaid), COPPER),
-                Triple("Loan Repayments — Total EMI (${summary.loanEmiCount} entries)", fmt(summary.totalLoanRepayments), COPPER),
-                Triple("Savings & Investments (${summary.investmentCount} entries, excluded from spending)", fmt(summary.investmentContributions), COPPER_LIGHT),
-                Triple("Credit Card Bill Payments (Liability settlement)", fmt(summary.creditCardPayments), TEXT_MUTED),
-                Triple("Internal Transfers (Neutral to P&L)", fmt(summary.internalTransfers), TEXT_MUTED),
-                Triple("Total Cash Outflow (All non-transfer debits)", fmt(summary.totalCashOutflow), ESPRESSO),
+                Triple("Total Bank/Cash Outflow (Non-transfer cash debits; no card double-count)", fmt(summary.totalCashOutflow), ESPRESSO),
                 Triple("Net Savings (Income - Real Expenses)", (if (summary.savingsAmount >= 0) "+" else "-") + fmt(abs(summary.savingsAmount)), if (summary.savingsAmount >= 0) GREEN else RED),
-                Triple("Net Cash Flow (Income - Total Cash Outflow)", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
+                Triple("Net Cash Flow (Income - Total Bank/Cash Outflow)", (if (summary.netCashFlow >= 0) "+" else "-") + fmt(abs(summary.netCashFlow)), if (summary.netCashFlow >= 0) GREEN else RED)
             )
         )
+        drawKeyValueTable(breakdownRows)
 
         // 3. REPORT-SPECIFIC ANALYTICAL SECTIONS
         if (reportType == FinancialReportType.ACCOUNT_WISE_REPORT || reportType == FinancialReportType.MONTHLY_SUMMARY || reportType == FinancialReportType.CASH_FLOW_ANALYSIS) {

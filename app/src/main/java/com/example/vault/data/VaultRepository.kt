@@ -2,20 +2,51 @@ package com.example.vault.data
 
 import androidx.room.withTransaction
 import com.example.data.ExpenseDatabase
+import com.example.domain.IdGenerator
+import com.example.vault.security.VaultDecryptionResult
 import com.example.vault.security.VaultSecurityManager
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.File
+import java.util.Collections
+
+data class VaultDecryptionHealth(
+    val failedFieldCount: Int = 0,
+    val lastErrorReason: String? = null
+)
 
 /**
  * Repository for Family Legacy Vault handling transparent AES-256-GCM encryption on write,
- * decryption on read, audit trail logging, atomic multi-table operations, and encrypted JSON backup/restore.
+ * structured decryption error tracking on read, overwrite protection for undecryptable ciphertext,
+ * audit trail logging, atomic multi-table operations, and v2 encrypted Migration Bundles with attachments.
  */
 class VaultRepository(
     private val dao: VaultDao,
     private val db: ExpenseDatabase? = null
 ) {
+
+    private val failedCiphertextKeys: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private val _decryptionHealth = MutableStateFlow(VaultDecryptionHealth())
+    val decryptionHealthFlow: StateFlow<VaultDecryptionHealth> = _decryptionHealth.asStateFlow()
+
+    private fun clearDecryptionHealth() {
+        failedCiphertextKeys.clear()
+        _decryptionHealth.value = VaultDecryptionHealth()
+    }
+
+    private fun decryptTracked(storedValue: String): String {
+        return VaultSecurityManager.decryptFieldOrReport(storedValue) { err ->
+            val key = "${err.javaClass.simpleName}:${storedValue.take(48)}"
+            failedCiphertextKeys.add(key)
+            _decryptionHealth.value = VaultDecryptionHealth(
+                failedFieldCount = failedCiphertextKeys.size,
+                lastErrorReason = err.errorMessage ?: "Some encrypted Family Vault fields could not be unlocked with this device's Keystore."
+            )
+        }
+    }
 
     private suspend fun <T> runAtomic(block: suspend () -> T): T {
         return if (db != null) db.withTransaction { block() } else block()
@@ -67,7 +98,7 @@ class VaultRepository(
     suspend fun logAudit(action: String, summary: String, actor: String = "Owner") {
         dao.insertAuditLog(
             VaultAuditLogEntity(
-                id = System.nanoTime(),
+                id = IdGenerator.nextId(),
                 timestamp = System.currentTimeMillis(),
                 action = action,
                 actor = actor,
@@ -79,22 +110,23 @@ class VaultRepository(
     suspend fun saveMember(member: VaultMember) {
         val now = System.currentTimeMillis()
         val isNew = member.id <= 0L
-        val id = if (isNew) now else member.id
+        val id = if (isNew) IdGenerator.nextId() else member.id
+        val existing = if (isNew) null else dao.getMembersOnce().firstOrNull { it.id == id }
         dao.upsertMember(
             VaultMemberEntity(
                 id = id,
                 fullName = member.fullName.trim(),
                 relationship = member.relationship.trim().ifBlank { "Other" },
                 dateOfBirth = member.dateOfBirth.trim(),
-                mobileEnc = VaultSecurityManager.encryptField(member.mobile),
-                emailEnc = VaultSecurityManager.encryptField(member.email),
-                addressEnc = VaultSecurityManager.encryptField(member.address),
-                emergencyContactEnc = VaultSecurityManager.encryptField(member.emergencyContact),
-                idRefsEnc = VaultSecurityManager.encryptField(member.idRefs),
+                mobileEnc = VaultSecurityManager.preserveOrEncryptField(member.mobile, existing?.mobileEnc),
+                emailEnc = VaultSecurityManager.preserveOrEncryptField(member.email, existing?.emailEnc),
+                addressEnc = VaultSecurityManager.preserveOrEncryptField(member.address, existing?.addressEnc),
+                emergencyContactEnc = VaultSecurityManager.preserveOrEncryptField(member.emergencyContact, existing?.emergencyContactEnc),
+                idRefsEnc = VaultSecurityManager.preserveOrEncryptField(member.idRefs, existing?.idRefsEnc),
                 photoFileName = member.photoFileName.trim(),
                 consentConfirmed = member.consentConfirmed,
                 consentNote = member.consentNote.trim(),
-                notesEnc = VaultSecurityManager.encryptField(member.notes),
+                notesEnc = VaultSecurityManager.preserveOrEncryptField(member.notes, existing?.notesEnc),
                 createdAt = if (isNew) now else member.createdAt,
                 updatedAt = now,
                 lastVerifiedAt = member.lastVerifiedAt,
@@ -115,10 +147,11 @@ class VaultRepository(
     suspend fun saveBankAccount(account: VaultBankAccount) {
         val now = System.currentTimeMillis()
         val isNew = account.id <= 0L
-        val id = if (isNew) now else account.id
+        val id = if (isNew) IdGenerator.nextId() else account.id
+        val existing = if (isNew) null else dao.getBankAccountsOnce().firstOrNull { it.id == id }
         val masked = if (account.accountNumber.isNotBlank()) {
             VaultSecurityManager.maskSensitiveNumber(account.accountNumber)
-        } else account.maskedAccountNumber.trim()
+        } else account.maskedAccountNumber.trim().ifBlank { existing?.maskedAccountNumber.orEmpty() }
         dao.upsertBankAccount(
             VaultBankAccountEntity(
                 id = id,
@@ -128,16 +161,16 @@ class VaultRepository(
                 branch = account.branch.trim(),
                 accountHolder = account.accountHolder.trim(),
                 accountType = account.accountType.trim().ifBlank { "Savings Account" },
-                accountNumberEnc = VaultSecurityManager.encryptField(account.accountNumber),
+                accountNumberEnc = VaultSecurityManager.preserveOrEncryptField(account.accountNumber, existing?.accountNumberEnc),
                 maskedAccountNumber = masked,
-                ifscEnc = VaultSecurityManager.encryptField(account.ifsc.uppercase()),
+                ifscEnc = VaultSecurityManager.preserveOrEncryptField(account.ifsc.uppercase(), existing?.ifscEnc),
                 jointHolder = account.jointHolder.trim(),
                 nomineeName = account.nomineeName.trim(),
                 nomineeRelationship = account.nomineeRelationship.trim(),
-                nomineeContactEnc = VaultSecurityManager.encryptField(account.nomineeContact),
+                nomineeContactEnc = VaultSecurityManager.preserveOrEncryptField(account.nomineeContact, existing?.nomineeContactEnc),
                 nomineeVerifiedDate = account.nomineeVerifiedDate.trim(),
                 internetBankingUrl = account.internetBankingUrl.trim(),
-                branchContactEnc = VaultSecurityManager.encryptField(account.branchContact),
+                branchContactEnc = VaultSecurityManager.preserveOrEncryptField(account.branchContact, existing?.branchContactEnc),
                 approxBalance = account.approxBalance,
                 investmentAmount = account.investmentAmount,
                 maturityAmount = account.maturityAmount,
@@ -165,10 +198,11 @@ class VaultRepository(
     suspend fun saveInvestment(investment: VaultInvestment) {
         val now = System.currentTimeMillis()
         val isNew = investment.id <= 0L
-        val id = if (isNew) now else investment.id
+        val id = if (isNew) IdGenerator.nextId() else investment.id
+        val existing = if (isNew) null else dao.getInvestmentsOnce().firstOrNull { it.id == id }
         val masked = if (investment.accountOrFolio.isNotBlank()) {
             VaultSecurityManager.maskSensitiveNumber(investment.accountOrFolio)
-        } else investment.maskedAccountOrFolio.trim()
+        } else investment.maskedAccountOrFolio.trim().ifBlank { existing?.maskedAccountOrFolio.orEmpty() }
         dao.upsertInvestment(
             VaultInvestmentEntity(
                 id = id,
@@ -176,19 +210,19 @@ class VaultRepository(
                 category = investment.category.trim().ifBlank { "Mutual Funds" },
                 institutionName = investment.institutionName.trim(),
                 schemeOrPortfolioName = investment.schemeOrPortfolioName.trim(),
-                accountOrFolioEnc = VaultSecurityManager.encryptField(investment.accountOrFolio),
+                accountOrFolioEnc = VaultSecurityManager.preserveOrEncryptField(investment.accountOrFolio, existing?.accountOrFolioEnc),
                 maskedAccountOrFolio = masked,
-                secondaryIdEnc = VaultSecurityManager.encryptField(investment.secondaryId),
+                secondaryIdEnc = VaultSecurityManager.preserveOrEncryptField(investment.secondaryId, existing?.secondaryIdEnc),
                 holderName = investment.holderName.trim(),
                 jointHolder = investment.jointHolder.trim(),
                 nomineeName = investment.nomineeName.trim(),
                 nomineeRelationship = investment.nomineeRelationship.trim(),
-                nomineeContactEnc = VaultSecurityManager.encryptField(investment.nomineeContact),
+                nomineeContactEnc = VaultSecurityManager.preserveOrEncryptField(investment.nomineeContact, existing?.nomineeContactEnc),
                 nomineeVerifiedDate = investment.nomineeVerifiedDate.trim(),
                 approxValue = investment.approxValue,
                 statementDate = investment.statementDate.trim(),
                 maturityDate = investment.maturityDate.trim(),
-                supportContactEnc = VaultSecurityManager.encryptField(investment.supportContact),
+                supportContactEnc = VaultSecurityManager.preserveOrEncryptField(investment.supportContact, existing?.supportContactEnc),
                 documentId = investment.documentId,
                 notes = investment.notes.trim(),
                 createdAt = if (isNew) now else investment.createdAt,
@@ -212,10 +246,11 @@ class VaultRepository(
     suspend fun saveInsurance(insurance: VaultInsurance) {
         val now = System.currentTimeMillis()
         val isNew = insurance.id <= 0L
-        val id = if (isNew) now else insurance.id
+        val id = if (isNew) IdGenerator.nextId() else insurance.id
+        val existing = if (isNew) null else dao.getInsurancesOnce().firstOrNull { it.id == id }
         val masked = if (insurance.policyNumber.isNotBlank()) {
             VaultSecurityManager.maskSensitiveNumber(insurance.policyNumber)
-        } else insurance.maskedPolicyNumber.trim()
+        } else insurance.maskedPolicyNumber.trim().ifBlank { existing?.maskedPolicyNumber.orEmpty() }
         dao.upsertInsurance(
             VaultInsuranceEntity(
                 id = id,
@@ -223,7 +258,7 @@ class VaultRepository(
                 linkedExpenseInsuranceId = insurance.linkedExpenseInsuranceId,
                 section = insurance.section.trim().ifBlank { "Term Life" },
                 insurer = insurance.insurer.trim(),
-                policyNumberEnc = VaultSecurityManager.encryptField(insurance.policyNumber),
+                policyNumberEnc = VaultSecurityManager.preserveOrEncryptField(insurance.policyNumber, existing?.policyNumberEnc),
                 maskedPolicyNumber = masked,
                 policyholder = insurance.policyholder.trim(),
                 lifeAssuredOrMembers = insurance.lifeAssuredOrMembers.trim(),
@@ -236,12 +271,12 @@ class VaultRepository(
                 policyExpiryDate = insurance.policyExpiryDate.trim(),
                 nomineeName = insurance.nomineeName.trim(),
                 nomineeRelationship = insurance.nomineeRelationship.trim(),
-                nomineeContactEnc = VaultSecurityManager.encryptField(insurance.nomineeContact),
+                nomineeContactEnc = VaultSecurityManager.preserveOrEncryptField(insurance.nomineeContact, existing?.nomineeContactEnc),
                 nomineeVerifiedDate = insurance.nomineeVerifiedDate.trim(),
                 beneficiaryDetails = insurance.beneficiaryDetails.trim(),
                 cashlessNetworkOrTpa = insurance.cashlessNetworkOrTpa.trim(),
-                agentContactEnc = VaultSecurityManager.encryptField(insurance.agentContact),
-                claimHelplineEnc = VaultSecurityManager.encryptField(insurance.claimHelpline),
+                agentContactEnc = VaultSecurityManager.preserveOrEncryptField(insurance.agentContact, existing?.agentContactEnc),
+                claimHelplineEnc = VaultSecurityManager.preserveOrEncryptField(insurance.claimHelpline, existing?.claimHelplineEnc),
                 documentId = insurance.documentId,
                 notes = insurance.notes.trim(),
                 createdAt = if (isNew) now else insurance.createdAt,
@@ -265,7 +300,8 @@ class VaultRepository(
     suspend fun saveAsset(asset: VaultAsset) {
         val now = System.currentTimeMillis()
         val isNew = asset.id <= 0L
-        val id = if (isNew) now else asset.id
+        val id = if (isNew) IdGenerator.nextId() else asset.id
+        val existing = if (isNew) null else dao.getAssetsOnce().firstOrNull { it.id == id }
         dao.upsertAsset(
             VaultAssetEntity(
                 id = id,
@@ -276,13 +312,13 @@ class VaultRepository(
                 jointOwner = asset.jointOwner.trim(),
                 purchaseDate = asset.purchaseDate.trim(),
                 approxValue = asset.approxValue,
-                documentRefEnc = VaultSecurityManager.encryptField(asset.documentRef),
-                storageLocationEnc = VaultSecurityManager.encryptField(asset.storageLocation),
+                documentRefEnc = VaultSecurityManager.preserveOrEncryptField(asset.documentRef, existing?.documentRefEnc),
+                storageLocationEnc = VaultSecurityManager.preserveOrEncryptField(asset.storageLocation, existing?.storageLocationEnc),
                 nomineeName = asset.nomineeName.trim(),
                 nomineeRelationship = asset.nomineeRelationship.trim(),
                 nomineeVerifiedDate = asset.nomineeVerifiedDate.trim(),
                 successionNotes = asset.successionNotes.trim(),
-                importantContactEnc = VaultSecurityManager.encryptField(asset.importantContact),
+                importantContactEnc = VaultSecurityManager.preserveOrEncryptField(asset.importantContact, existing?.importantContactEnc),
                 documentId = asset.documentId,
                 notes = asset.notes.trim(),
                 createdAt = if (isNew) now else asset.createdAt,
@@ -306,10 +342,11 @@ class VaultRepository(
     suspend fun saveLiability(liability: VaultLiability) {
         val now = System.currentTimeMillis()
         val isNew = liability.id <= 0L
-        val id = if (isNew) now else liability.id
+        val id = if (isNew) IdGenerator.nextId() else liability.id
+        val existing = if (isNew) null else dao.getLiabilitiesOnce().firstOrNull { it.id == id }
         val masked = if (liability.accountRef.isNotBlank()) {
             VaultSecurityManager.maskSensitiveNumber(liability.accountRef)
-        } else liability.maskedAccountRef.trim()
+        } else liability.maskedAccountRef.trim().ifBlank { existing?.maskedAccountRef.orEmpty() }
         dao.upsertLiability(
             VaultLiabilityEntity(
                 id = id,
@@ -319,7 +356,7 @@ class VaultRepository(
                 liabilityType = liability.liabilityType.trim().ifBlank { "Home Loan" },
                 lender = liability.lender.trim(),
                 loanHolder = liability.loanHolder.trim(),
-                accountRefEnc = VaultSecurityManager.encryptField(liability.accountRef),
+                accountRefEnc = VaultSecurityManager.preserveOrEncryptField(liability.accountRef, existing?.accountRefEnc),
                 maskedAccountRef = masked,
                 outstandingPrincipal = liability.outstandingPrincipal,
                 emi = liability.emi,
@@ -328,7 +365,7 @@ class VaultRepository(
                 maturityDate = liability.maturityDate.trim(),
                 coBorrower = liability.coBorrower.trim(),
                 guarantor = liability.guarantor.trim(),
-                lenderContactEnc = VaultSecurityManager.encryptField(liability.lenderContact),
+                lenderContactEnc = VaultSecurityManager.preserveOrEncryptField(liability.lenderContact, existing?.lenderContactEnc),
                 documentId = liability.documentId,
                 notes = liability.notes.trim(),
                 createdAt = if (isNew) now else liability.createdAt,
@@ -351,14 +388,15 @@ class VaultRepository(
     suspend fun saveDocument(doc: VaultDocument) {
         val now = System.currentTimeMillis()
         val isNew = doc.id <= 0L
-        val id = if (isNew) now else doc.id
+        val id = if (isNew) IdGenerator.nextId() else doc.id
+        val existing = if (isNew) null else dao.getDocumentsOnce().firstOrNull { it.id == id }
         dao.upsertDocument(
             VaultDocumentEntity(
                 id = id,
                 memberId = doc.memberId,
                 title = doc.title.trim(),
                 category = doc.category.trim().ifBlank { "Other Legal" },
-                fileNameEnc = VaultSecurityManager.encryptField(doc.internalFileName),
+                fileNameEnc = VaultSecurityManager.preserveOrEncryptField(doc.internalFileName, existing?.fileNameEnc),
                 originalFileName = doc.originalFileName.trim(),
                 mimeType = doc.mimeType.trim().ifBlank { "application/pdf" },
                 fileSizeBytes = doc.fileSizeBytes,
@@ -385,7 +423,8 @@ class VaultRepository(
     suspend fun saveContact(contact: VaultContact) {
         val now = System.currentTimeMillis()
         val isNew = contact.id <= 0L
-        val id = if (isNew) now else contact.id
+        val id = if (isNew) IdGenerator.nextId() else contact.id
+        val existing = if (isNew) null else dao.getContactsOnce().firstOrNull { it.id == id }
         dao.upsertContact(
             VaultContactEntity(
                 id = id,
@@ -393,8 +432,8 @@ class VaultRepository(
                 name = contact.name.trim(),
                 roleCategory = contact.roleCategory.trim().ifBlank { "Trusted Family" },
                 organization = contact.organization.trim(),
-                phoneEnc = VaultSecurityManager.encryptField(contact.phone),
-                emailEnc = VaultSecurityManager.encryptField(contact.email),
+                phoneEnc = VaultSecurityManager.preserveOrEncryptField(contact.phone, existing?.phoneEnc),
+                emailEnc = VaultSecurityManager.preserveOrEncryptField(contact.email, existing?.emailEnc),
                 website = contact.website.trim(),
                 notes = contact.notes.trim(),
                 createdAt = if (isNew) now else contact.createdAt,
@@ -417,13 +456,14 @@ class VaultRepository(
     suspend fun saveInstruction(instruction: VaultInstruction) {
         val now = System.currentTimeMillis()
         val isNew = instruction.id <= 0L
-        val id = if (isNew) now else instruction.id
+        val id = if (isNew) IdGenerator.nextId() else instruction.id
+        val existing = if (isNew) null else dao.getInstructionsOnce().firstOrNull { it.id == id }
         dao.upsertInstruction(
             VaultInstructionEntity(
                 id = id,
                 category = instruction.category.trim().ifBlank { "Physical Documents" },
                 title = instruction.title.trim(),
-                contentEnc = VaultSecurityManager.encryptField(instruction.content),
+                contentEnc = VaultSecurityManager.preserveOrEncryptField(instruction.content, existing?.contentEnc),
                 isChecklistItem = instruction.isChecklistItem,
                 isCompleted = instruction.isCompleted,
                 sortOrder = instruction.sortOrder,
@@ -447,14 +487,15 @@ class VaultRepository(
     suspend fun saveTrustedContact(tc: VaultTrustedContact) {
         val now = System.currentTimeMillis()
         val isNew = tc.id <= 0L
-        val id = if (isNew) now else tc.id
+        val id = if (isNew) IdGenerator.nextId() else tc.id
+        val existing = if (isNew) null else dao.getTrustedContactsOnce().firstOrNull { it.id == id }
         dao.upsertTrustedContact(
             VaultTrustedContactEntity(
                 id = id,
                 name = tc.name.trim(),
                 relationship = tc.relationship.trim(),
-                phoneEnc = VaultSecurityManager.encryptField(tc.phone),
-                emailEnc = VaultSecurityManager.encryptField(tc.email),
+                phoneEnc = VaultSecurityManager.preserveOrEncryptField(tc.phone, existing?.phoneEnc),
+                emailEnc = VaultSecurityManager.preserveOrEncryptField(tc.email, existing?.emailEnc),
                 permittedScopes = tc.permittedScopes.joinToString(","),
                 verificationRequirement = tc.verificationRequirement.trim(),
                 isRevoked = tc.isRevoked,
@@ -476,9 +517,8 @@ class VaultRepository(
 
     /** Saves a VaultInsurance and returns its assigned Room primary key ID. */
     suspend fun saveInsuranceReturningId(insurance: VaultInsurance): Long {
-        val now = System.currentTimeMillis()
         val isNew = insurance.id <= 0L
-        val id = if (isNew) now else insurance.id
+        val id = if (isNew) IdGenerator.nextId() else insurance.id
         saveInsurance(insurance.copy(id = id))
         return id
     }
@@ -491,7 +531,7 @@ class VaultRepository(
     suspend fun saveNominee(nominee: VaultNominee) = runAtomic {
         val now = System.currentTimeMillis()
         val isNew = nominee.id <= 0L
-        val id = if (isNew) System.nanoTime() else nominee.id
+        val id = if (isNew) IdGenerator.nextId() else nominee.id
 
         // If saving an active nominee, clear any prior NOT_APPLICABLE marker for the same record
         if (nominee.status != VaultNomineeStatus.NOT_APPLICABLE) {
@@ -636,183 +676,116 @@ class VaultRepository(
         }
     }
 
-    /** Exports all Family Legacy Vault records into an AES-256-GCM encrypted backup string. */
-    suspend fun exportEncryptedBackup(passphrase: String): String {
-        val root = JSONObject().apply {
-            put("schema", "family_legacy_vault_v1")
-            put("exportedAt", System.currentTimeMillis())
-            put("members", JSONArray().apply {
-                dao.getMembersOnce().map { it.toDomain() }.forEach { m ->
-                    put(JSONObject().apply {
-                        put("id", m.id); put("fullName", m.fullName); put("relationship", m.relationship)
-                        put("dob", m.dateOfBirth); put("mobile", m.mobile); put("email", m.email)
-                        put("address", m.address); put("emergencyContact", m.emergencyContact)
-                        put("idRefs", m.idRefs); put("consentConfirmed", m.consentConfirmed)
-                        put("consentNote", m.consentNote); put("notes", m.notes)
-                        put("createdAt", m.createdAt); put("updatedAt", m.updatedAt)
-                        put("lastVerifiedAt", m.lastVerifiedAt); put("verificationStatus", m.verificationStatus)
-                    })
+    /**
+     * Exports a complete, verified v2 Family Vault Migration Bundle protected by [passphrase]
+     * (PBKDF2-HMAC-SHA256 + AES-256-GCM) containing ALL 11 Vault record collections,
+     * relationships, manifest with SHA-256 checksum, and actual encrypted document attachment bytes.
+     */
+    suspend fun exportEncryptedBackup(
+        passphrase: String,
+        secureDocsDir: File? = null
+    ): String {
+        val docs = dao.getDocumentsOnce().map { it.toDomain() }
+        val attachments = mutableListOf<VaultBackupAttachmentPayload>()
+        val missingAtExport = mutableListOf<String>()
+
+        if (secureDocsDir != null) {
+            val seen = mutableSetOf<String>()
+            docs.forEach { d ->
+                val internal = d.internalFileName.trim()
+                if (internal.isNotEmpty() && seen.add(internal)) {
+                    val plainBytes = try {
+                        VaultSecurityManager.readDecryptedAttachmentBytes(secureDocsDir, internal)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (plainBytes != null) {
+                        attachments.add(
+                            VaultBackupAttachmentPayload(
+                                internalFileName = internal,
+                                originalFileName = d.originalFileName,
+                                mimeType = d.mimeType,
+                                fileSizeBytes = plainBytes.size.toLong(),
+                                sha256 = VaultSecurityManager.sha256Hex(plainBytes),
+                                plainBytes = plainBytes
+                            )
+                        )
+                    } else {
+                        missingAtExport.add(d.originalFileName.ifBlank { d.title.ifBlank { internal } })
+                    }
                 }
-            })
-            put("banks", JSONArray().apply {
-                dao.getBankAccountsOnce().map { it.toDomain() }.forEach { b ->
-                    put(JSONObject().apply {
-                        put("id", b.id); put("memberId", b.memberId)
-                        put("linkedExpenseAccountId", b.linkedExpenseAccountId ?: JSONObject.NULL)
-                        put("bankName", b.bankName); put("branch", b.branch); put("accountHolder", b.accountHolder)
-                        put("accountType", b.accountType); put("accountNumber", b.accountNumber)
-                        put("maskedAccountNumber", b.maskedAccountNumber); put("ifsc", b.ifsc)
-                        put("jointHolder", b.jointHolder); put("nomineeName", b.nomineeName)
-                        put("nomineeRelationship", b.nomineeRelationship); put("nomineeContact", b.nomineeContact)
-                        put("nomineeVerifiedDate", b.nomineeVerifiedDate); put("internetBankingUrl", b.internetBankingUrl)
-                        put("branchContact", b.branchContact); put("approxBalance", b.approxBalance)
-                        put("investmentAmount", b.investmentAmount); put("maturityAmount", b.maturityAmount)
-                        put("maturityDate", b.maturityDate); put("notes", b.notes)
-                        put("createdAt", b.createdAt); put("updatedAt", b.updatedAt)
-                        put("lastVerifiedAt", b.lastVerifiedAt); put("verificationStatus", b.verificationStatus)
-                    })
-                }
-            })
-            put("investments", JSONArray().apply {
-                dao.getInvestmentsOnce().map { it.toDomain() }.forEach { inv ->
-                    put(JSONObject().apply {
-                        put("id", inv.id); put("memberId", inv.memberId); put("category", inv.category)
-                        put("institutionName", inv.institutionName); put("scheme", inv.schemeOrPortfolioName)
-                        put("accountOrFolio", inv.accountOrFolio); put("secondaryId", inv.secondaryId)
-                        put("holderName", inv.holderName); put("jointHolder", inv.jointHolder)
-                        put("nomineeName", inv.nomineeName); put("nomineeRelationship", inv.nomineeRelationship)
-                        put("nomineeContact", inv.nomineeContact); put("nomineeVerifiedDate", inv.nomineeVerifiedDate)
-                        put("approxValue", inv.approxValue); put("statementDate", inv.statementDate)
-                        put("maturityDate", inv.maturityDate); put("supportContact", inv.supportContact)
-                        put("notes", inv.notes); put("createdAt", inv.createdAt); put("updatedAt", inv.updatedAt)
-                        put("lastVerifiedAt", inv.lastVerifiedAt); put("verificationStatus", inv.verificationStatus)
-                    })
-                }
-            })
-            put("insurances", JSONArray().apply {
-                dao.getInsurancesOnce().map { it.toDomain() }.forEach { ins ->
-                    put(JSONObject().apply {
-                        put("id", ins.id); put("memberId", ins.memberId)
-                        put("linkedExpenseInsuranceId", ins.linkedExpenseInsuranceId ?: JSONObject.NULL)
-                        put("section", ins.section); put("insurer", ins.insurer)
-                        put("policyNumber", ins.policyNumber); put("policyholder", ins.policyholder)
-                        put("lifeAssuredOrMembers", ins.lifeAssuredOrMembers); put("planType", ins.planType)
-                        put("sumAssured", ins.sumAssured); put("commencementDate", ins.commencementDate)
-                        put("premiumAmount", ins.premiumAmount); put("premiumFrequency", ins.premiumFrequency)
-                        put("nextPremiumDueDate", ins.nextPremiumDueDate); put("policyExpiryDate", ins.policyExpiryDate)
-                        put("nomineeName", ins.nomineeName); put("nomineeRelationship", ins.nomineeRelationship)
-                        put("nomineeContact", ins.nomineeContact); put("nomineeVerifiedDate", ins.nomineeVerifiedDate)
-                        put("beneficiaryDetails", ins.beneficiaryDetails); put("cashlessNetworkOrTpa", ins.cashlessNetworkOrTpa)
-                        put("agentContact", ins.agentContact); put("claimHelpline", ins.claimHelpline)
-                        put("notes", ins.notes); put("createdAt", ins.createdAt); put("updatedAt", ins.updatedAt)
-                        put("lastVerifiedAt", ins.lastVerifiedAt); put("verificationStatus", ins.verificationStatus)
-                    })
-                }
-            })
-            put("assets", JSONArray().apply {
-                dao.getAssetsOnce().map { it.toDomain() }.forEach { a ->
-                    put(JSONObject().apply {
-                        put("id", a.id); put("memberId", a.memberId); put("assetType", a.assetType)
-                        put("description", a.description); put("ownerName", a.ownerName); put("jointOwner", a.jointOwner)
-                        put("purchaseDate", a.purchaseDate); put("approxValue", a.approxValue)
-                        put("documentRef", a.documentRef); put("storageLocation", a.storageLocation)
-                        put("nomineeName", a.nomineeName); put("nomineeRelationship", a.nomineeRelationship)
-                        put("nomineeVerifiedDate", a.nomineeVerifiedDate); put("successionNotes", a.successionNotes)
-                        put("importantContact", a.importantContact); put("notes", a.notes)
-                        put("createdAt", a.createdAt); put("updatedAt", a.updatedAt)
-                        put("lastVerifiedAt", a.lastVerifiedAt); put("verificationStatus", a.verificationStatus)
-                    })
-                }
-            })
-            put("liabilities", JSONArray().apply {
-                dao.getLiabilitiesOnce().map { it.toDomain() }.forEach { l ->
-                    put(JSONObject().apply {
-                        put("id", l.id); put("memberId", l.memberId)
-                        put("linkedExpenseLoanId", l.linkedExpenseLoanId ?: JSONObject.NULL)
-                        put("linkedExpenseCardId", l.linkedExpenseCardId ?: JSONObject.NULL)
-                        put("liabilityType", l.liabilityType); put("lender", l.lender); put("loanHolder", l.loanHolder)
-                        put("accountRef", l.accountRef); put("outstandingPrincipal", l.outstandingPrincipal)
-                        put("emi", l.emi); put("interestRate", l.interestRate)
-                        put("nextDueDate", l.nextDueDate); put("maturityDate", l.maturityDate)
-                        put("coBorrower", l.coBorrower); put("guarantor", l.guarantor)
-                        put("lenderContact", l.lenderContact); put("notes", l.notes)
-                        put("createdAt", l.createdAt); put("updatedAt", l.updatedAt)
-                        put("lastVerifiedAt", l.lastVerifiedAt); put("verificationStatus", l.verificationStatus)
-                    })
-                }
-            })
-            put("contacts", JSONArray().apply {
-                dao.getContactsOnce().map { it.toDomain() }.forEach { c ->
-                    put(JSONObject().apply {
-                        put("id", c.id); put("memberId", c.memberId ?: JSONObject.NULL)
-                        put("name", c.name); put("roleCategory", c.roleCategory); put("organization", c.organization)
-                        put("phone", c.phone); put("email", c.email); put("website", c.website); put("notes", c.notes)
-                        put("createdAt", c.createdAt); put("updatedAt", c.updatedAt)
-                        put("lastVerifiedAt", c.lastVerifiedAt); put("verificationStatus", c.verificationStatus)
-                    })
-                }
-            })
-            put("instructions", JSONArray().apply {
-                dao.getInstructionsOnce().map { it.toDomain() }.forEach { ins ->
-                    put(JSONObject().apply {
-                        put("id", ins.id); put("category", ins.category); put("title", ins.title)
-                        put("content", ins.content); put("isChecklistItem", ins.isChecklistItem)
-                        put("isCompleted", ins.isCompleted); put("sortOrder", ins.sortOrder)
-                        put("createdAt", ins.createdAt); put("updatedAt", ins.updatedAt)
-                        put("lastVerifiedAt", ins.lastVerifiedAt); put("verificationStatus", ins.verificationStatus)
-                    })
-                }
-            })
-            put("trustedContacts", JSONArray().apply {
-                dao.getTrustedContactsOnce().map { it.toDomain() }.forEach { tc ->
-                    put(JSONObject().apply {
-                        put("id", tc.id); put("name", tc.name); put("relationship", tc.relationship)
-                        put("phone", tc.phone); put("email", tc.email)
-                        put("permittedScopes", tc.permittedScopes.joinToString(","))
-                        put("verificationRequirement", tc.verificationRequirement)
-                        put("isRevoked", tc.isRevoked); put("grantedAt", tc.grantedAt)
-                        put("revokedAt", tc.revokedAt ?: JSONObject.NULL); put("notes", tc.notes)
-                    })
-                }
-            })
-            put("documents", JSONArray().apply {
-                dao.getDocumentsOnce().map { it.toDomain() }.forEach { d ->
-                    put(JSONObject().apply {
-                        put("id", d.id); put("memberId", d.memberId ?: JSONObject.NULL)
-                        put("title", d.title); put("category", d.category)
-                        put("internalFileName", d.internalFileName); put("originalFileName", d.originalFileName)
-                        put("mimeType", d.mimeType); put("fileSizeBytes", d.fileSizeBytes)
-                        put("physicalLocation", d.physicalLocation); put("expiryDate", d.expiryDate)
-                        put("notes", d.notes); put("createdAt", d.createdAt); put("updatedAt", d.updatedAt)
-                        put("lastVerifiedAt", d.lastVerifiedAt); put("verificationStatus", d.verificationStatus)
-                    })
-                }
-            })
-            put("nominees", JSONArray().apply {
-                dao.getNomineesOnce().map { it.toDomain() }.forEach { n ->
-                    put(JSONObject().apply {
-                        put("id", n.id); put("recordType", n.recordType); put("recordId", n.recordId)
-                        put("memberId", n.memberId); put("fullName", n.fullName); put("relationship", n.relationship)
-                        put("dateOfBirth", n.dateOfBirth); put("contact", n.contact); put("address", n.address)
-                        put("allocationPercent", n.allocationPercent); put("isMinor", n.isMinor)
-                        put("guardianName", n.guardianName); put("guardianRelationship", n.guardianRelationship)
-                        put("guardianContact", n.guardianContact); put("notes", n.notes)
-                        put("status", n.status); put("verifiedDate", n.verifiedDate)
-                        put("createdAt", n.createdAt); put("updatedAt", n.updatedAt)
-                    })
-                }
-            })
+            }
         }
-        val encrypted = VaultSecurityManager.encryptVaultBackup(root.toString(), passphrase)
-        logAudit("BACKUP_EXPORT", "Created encrypted Family Legacy Vault backup")
+
+        val snapshot = VaultBackupSnapshot(
+            members = dao.getMembersOnce().map { it.toDomain() },
+            banks = dao.getBankAccountsOnce().map { it.toDomain() },
+            investments = dao.getInvestmentsOnce().map { it.toDomain() },
+            insurances = dao.getInsurancesOnce().map { it.toDomain() },
+            assets = dao.getAssetsOnce().map { it.toDomain() },
+            liabilities = dao.getLiabilitiesOnce().map { it.toDomain() },
+            documents = docs,
+            contacts = dao.getContactsOnce().map { it.toDomain() },
+            instructions = dao.getInstructionsOnce().map { it.toDomain() },
+            trustedContacts = dao.getTrustedContactsOnce().map { it.toDomain() },
+            nominees = dao.getNomineesOnce().map { it.toDomain() },
+            attachments = attachments,
+            missingAttachmentsAtExport = missingAtExport
+        )
+
+        val encrypted = try {
+            VaultBackupCodec.encodeAndVerify(
+                snapshot = snapshot,
+                passphrase = passphrase,
+                dbVersion = VaultBackupCodec.CURRENT_DB_VERSION
+            )
+        } finally {
+            attachments.forEach { it.plainBytes.fill(0) }
+        }
+        logAudit(
+            "BACKUP_EXPORT",
+            "Created verified v2 encrypted Family Vault backup (${attachments.size} attachment(s) bundled)"
+        )
         return encrypted
     }
 
-    /** Atomically restores Family Legacy Vault tables from an encrypted backup without touching Expense Manager data. */
-    suspend fun restoreEncryptedBackup(encryptedPayload: String, passphrase: String) {
-        val plainJson = VaultSecurityManager.decryptVaultBackup(encryptedPayload, passphrase)
-        val root = JSONObject(plainJson)
-        require(root.optString("schema") == "family_legacy_vault_v1") { "Unsupported Family Vault backup version" }
+    /**
+     * Decrypts and verifies a backup bundle to return a non-destructive [VaultBackupPreview]
+     * before asking the user to confirm restoration.
+     */
+    fun previewEncryptedBackup(encryptedPayload: String, passphrase: String): VaultBackupPreview {
+        return VaultBackupCodec.decodeAndVerify(encryptedPayload, passphrase).preview
+    }
+
+    /**
+     * Atomically restores all Family Legacy Vault tables and attachment files from an encrypted
+     * v2 (or legacy v1) backup without touching Expense Manager data.
+     * Re-encrypts EVERY sensitive field and attachment file using the destination device's Keystore.
+     */
+    suspend fun restoreEncryptedBackup(
+        encryptedPayload: String,
+        passphrase: String,
+        secureDocsDir: File? = null
+    ): VaultRestoreReport {
+        val decoded = VaultBackupCodec.decodeAndVerify(encryptedPayload, passphrase)
+        val root = decoded.dataRoot
+        VaultBackupCodec.advanceIdWatermark(root)
+
+        val restoredMemberIds = mutableSetOf<Long>()
+        val restoredDocumentIds = mutableSetOf<Long>()
+        val orphanedRefs = mutableListOf<String>()
+
+        var memberCount = 0
+        var bankCount = 0
+        var investmentCount = 0
+        var insuranceCount = 0
+        var assetCount = 0
+        var liabilityCount = 0
+        var contactCount = 0
+        var instructionCount = 0
+        var trustedCount = 0
+        var documentCount = 0
+        var nomineeCount = 0
 
         runAtomic {
             dao.clearMembers()
@@ -828,261 +801,47 @@ class VaultRepository(
             dao.clearNominees()
 
             root.optJSONArray("members")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveMember(
-                    VaultMember(
-                        id = o.optLong("id", System.nanoTime()),
-                        fullName = o.optString("fullName"),
-                        relationship = o.optString("relationship", "Other"),
-                        dateOfBirth = o.optString("dob"),
-                        mobile = o.optString("mobile"),
-                        email = o.optString("email"),
-                        address = o.optString("address"),
-                        emergencyContact = o.optString("emergencyContact"),
-                        idRefs = o.optString("idRefs"),
-                        consentConfirmed = o.optBoolean("consentConfirmed", true),
-                        consentNote = o.optString("consentNote"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val id = o.optLong("id", IdGenerator.nextId())
+                    restoredMemberIds.add(id)
+                    saveMember(
+                        VaultMember(
+                            id = id,
+                            fullName = o.optString("fullName"),
+                            relationship = o.optString("relationship", "Other"),
+                            dateOfBirth = o.optString("dob"),
+                            mobile = o.optString("mobile"),
+                            email = o.optString("email"),
+                            address = o.optString("address"),
+                            emergencyContact = o.optString("emergencyContact"),
+                            idRefs = o.optString("idRefs"),
+                            photoFileName = o.optString("photoFileName"),
+                            consentConfirmed = o.optBoolean("consentConfirmed", true),
+                            consentNote = o.optString("consentNote"),
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
                     )
-                )
+                    memberCount++
+                }
             }
-        }
-        root.optJSONArray("banks")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveBankAccount(
-                    VaultBankAccount(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = o.optLong("memberId"),
-                        linkedExpenseAccountId = if (o.isNull("linkedExpenseAccountId")) null else o.optLong("linkedExpenseAccountId"),
-                        bankName = o.optString("bankName"),
-                        branch = o.optString("branch"),
-                        accountHolder = o.optString("accountHolder"),
-                        accountType = o.optString("accountType", "Savings Account"),
-                        accountNumber = o.optString("accountNumber"),
-                        maskedAccountNumber = o.optString("maskedAccountNumber"),
-                        ifsc = o.optString("ifsc"),
-                        jointHolder = o.optString("jointHolder"),
-                        nomineeName = o.optString("nomineeName"),
-                        nomineeRelationship = o.optString("nomineeRelationship"),
-                        nomineeContact = o.optString("nomineeContact"),
-                        nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
-                        internetBankingUrl = o.optString("internetBankingUrl"),
-                        branchContact = o.optString("branchContact"),
-                        approxBalance = o.optDouble("approxBalance", 0.0),
-                        investmentAmount = o.optDouble("investmentAmount", 0.0),
-                        maturityAmount = o.optDouble("maturityAmount", 0.0),
-                        maturityDate = o.optString("maturityDate"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("investments")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveInvestment(
-                    VaultInvestment(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = o.optLong("memberId"),
-                        category = o.optString("category", "Mutual Funds"),
-                        institutionName = o.optString("institutionName"),
-                        schemeOrPortfolioName = o.optString("scheme"),
-                        accountOrFolio = o.optString("accountOrFolio"),
-                        secondaryId = o.optString("secondaryId"),
-                        holderName = o.optString("holderName"),
-                        jointHolder = o.optString("jointHolder"),
-                        nomineeName = o.optString("nomineeName"),
-                        nomineeRelationship = o.optString("nomineeRelationship"),
-                        nomineeContact = o.optString("nomineeContact"),
-                        nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
-                        approxValue = o.optDouble("approxValue", 0.0),
-                        statementDate = o.optString("statementDate"),
-                        maturityDate = o.optString("maturityDate"),
-                        supportContact = o.optString("supportContact"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("insurances")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveInsurance(
-                    VaultInsurance(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = o.optLong("memberId"),
-                        linkedExpenseInsuranceId = if (o.isNull("linkedExpenseInsuranceId")) null else o.optLong("linkedExpenseInsuranceId"),
-                        section = o.optString("section", "Term Life"),
-                        insurer = o.optString("insurer"),
-                        policyNumber = o.optString("policyNumber"),
-                        policyholder = o.optString("policyholder"),
-                        lifeAssuredOrMembers = o.optString("lifeAssuredOrMembers"),
-                        planType = o.optString("planType", "Individual"),
-                        sumAssured = o.optDouble("sumAssured", 0.0),
-                        commencementDate = o.optString("commencementDate"),
-                        premiumAmount = o.optDouble("premiumAmount", 0.0),
-                        premiumFrequency = o.optString("premiumFrequency", "Yearly"),
-                        nextPremiumDueDate = o.optString("nextPremiumDueDate"),
-                        policyExpiryDate = o.optString("policyExpiryDate"),
-                        nomineeName = o.optString("nomineeName"),
-                        nomineeRelationship = o.optString("nomineeRelationship"),
-                        nomineeContact = o.optString("nomineeContact"),
-                        nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
-                        beneficiaryDetails = o.optString("beneficiaryDetails"),
-                        cashlessNetworkOrTpa = o.optString("cashlessNetworkOrTpa"),
-                        agentContact = o.optString("agentContact"),
-                        claimHelpline = o.optString("claimHelpline"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("assets")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveAsset(
-                    VaultAsset(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = o.optLong("memberId"),
-                        assetType = o.optString("assetType", "Residential Property"),
-                        description = o.optString("description"),
-                        ownerName = o.optString("ownerName"),
-                        jointOwner = o.optString("jointOwner"),
-                        purchaseDate = o.optString("purchaseDate"),
-                        approxValue = o.optDouble("approxValue", 0.0),
-                        documentRef = o.optString("documentRef"),
-                        storageLocation = o.optString("storageLocation"),
-                        nomineeName = o.optString("nomineeName"),
-                        nomineeRelationship = o.optString("nomineeRelationship"),
-                        nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
-                        successionNotes = o.optString("successionNotes"),
-                        importantContact = o.optString("importantContact"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("liabilities")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveLiability(
-                    VaultLiability(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = o.optLong("memberId"),
-                        linkedExpenseLoanId = if (o.isNull("linkedExpenseLoanId")) null else o.optLong("linkedExpenseLoanId"),
-                        linkedExpenseCardId = if (o.isNull("linkedExpenseCardId")) null else o.optLong("linkedExpenseCardId"),
-                        liabilityType = o.optString("liabilityType", "Home Loan"),
-                        lender = o.optString("lender"),
-                        loanHolder = o.optString("loanHolder"),
-                        accountRef = o.optString("accountRef"),
-                        outstandingPrincipal = o.optDouble("outstandingPrincipal", 0.0),
-                        emi = o.optDouble("emi", 0.0),
-                        interestRate = o.optDouble("interestRate", 0.0),
-                        nextDueDate = o.optString("nextDueDate"),
-                        maturityDate = o.optString("maturityDate"),
-                        coBorrower = o.optString("coBorrower"),
-                        guarantor = o.optString("guarantor"),
-                        lenderContact = o.optString("lenderContact"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("contacts")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveContact(
-                    VaultContact(
-                        id = o.optLong("id", System.nanoTime()),
-                        memberId = if (o.isNull("memberId")) null else o.optLong("memberId"),
-                        name = o.optString("name"),
-                        roleCategory = o.optString("roleCategory", "Trusted Family"),
-                        organization = o.optString("organization"),
-                        phone = o.optString("phone"),
-                        email = o.optString("email"),
-                        website = o.optString("website"),
-                        notes = o.optString("notes"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("instructions")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveInstruction(
-                    VaultInstruction(
-                        id = o.optLong("id", System.nanoTime()),
-                        category = o.optString("category", "Physical Documents"),
-                        title = o.optString("title"),
-                        content = o.optString("content"),
-                        isChecklistItem = o.optBoolean("isChecklistItem", false),
-                        isCompleted = o.optBoolean("isCompleted", false),
-                        sortOrder = o.optInt("sortOrder", 0),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                        lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
-                        verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
-                    )
-                )
-            }
-        }
-        root.optJSONArray("trustedContacts")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                saveTrustedContact(
-                    VaultTrustedContact(
-                        id = o.optLong("id", System.nanoTime()),
-                        name = o.optString("name"),
-                        relationship = o.optString("relationship"),
-                        phone = o.optString("phone"),
-                        email = o.optString("email"),
-                        permittedScopes = o.optString("permittedScopes").split(",").filter { it.isNotBlank() }.toSet(),
-                        verificationRequirement = o.optString("verificationRequirement"),
-                        isRevoked = o.optBoolean("isRevoked", false),
-                        grantedAt = o.optLong("grantedAt", System.currentTimeMillis()),
-                        revokedAt = if (o.isNull("revokedAt")) null else o.optLong("revokedAt"),
-                        notes = o.optString("notes")
-                    )
-                )
-            }
-        }
             root.optJSONArray("documents")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
+                    val id = o.optLong("id", IdGenerator.nextId())
+                    val mId = if (o.isNull("memberId")) null else o.optLong("memberId")
+                    if (mId != null && mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
+                        orphanedRefs.add("Document '${o.optString("title")}' references unknown memberId=$mId")
+                    }
+                    restoredDocumentIds.add(id)
                     saveDocument(
                         VaultDocument(
-                            id = o.optLong("id", System.nanoTime()),
-                            memberId = if (o.isNull("memberId")) null else o.optLong("memberId"),
+                            id = id,
+                            memberId = mId,
                             title = o.optString("title"),
                             category = o.optString("category", "Other Legal"),
                             internalFileName = o.optString("internalFileName"),
@@ -1098,6 +857,266 @@ class VaultRepository(
                             verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
                         )
                     )
+                    documentCount++
+                }
+            }
+            root.optJSONArray("banks")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val mId = o.optLong("memberId")
+                    val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    if (mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
+                        orphanedRefs.add("Bank '${o.optString("bankName")}' references unknown memberId=$mId")
+                    }
+                    if (docId != null && docId > 0L && docId !in restoredDocumentIds) {
+                        orphanedRefs.add("Bank '${o.optString("bankName")}' references missing documentId=$docId")
+                    }
+                    saveBankAccount(
+                        VaultBankAccount(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = mId,
+                            linkedExpenseAccountId = if (o.isNull("linkedExpenseAccountId")) null else o.optLong("linkedExpenseAccountId"),
+                            bankName = o.optString("bankName"),
+                            branch = o.optString("branch"),
+                            accountHolder = o.optString("accountHolder"),
+                            accountType = o.optString("accountType", "Savings Account"),
+                            accountNumber = o.optString("accountNumber"),
+                            maskedAccountNumber = o.optString("maskedAccountNumber"),
+                            ifsc = o.optString("ifsc"),
+                            jointHolder = o.optString("jointHolder"),
+                            nomineeName = o.optString("nomineeName"),
+                            nomineeRelationship = o.optString("nomineeRelationship"),
+                            nomineeContact = o.optString("nomineeContact"),
+                            nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
+                            internetBankingUrl = o.optString("internetBankingUrl"),
+                            branchContact = o.optString("branchContact"),
+                            approxBalance = o.optDouble("approxBalance", 0.0),
+                            investmentAmount = o.optDouble("investmentAmount", 0.0),
+                            maturityAmount = o.optDouble("maturityAmount", 0.0),
+                            maturityDate = o.optString("maturityDate"),
+                            documentId = docId,
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
+                    )
+                    bankCount++
+                }
+            }
+            root.optJSONArray("investments")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val mId = o.optLong("memberId")
+                    val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    if (mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
+                        orphanedRefs.add("Investment '${o.optString("institutionName")}' references unknown memberId=$mId")
+                    }
+                    saveInvestment(
+                        VaultInvestment(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = mId,
+                            category = o.optString("category", "Mutual Funds"),
+                            institutionName = o.optString("institutionName"),
+                            schemeOrPortfolioName = o.optString("scheme"),
+                            accountOrFolio = o.optString("accountOrFolio"),
+                            secondaryId = o.optString("secondaryId"),
+                            holderName = o.optString("holderName"),
+                            jointHolder = o.optString("jointHolder"),
+                            nomineeName = o.optString("nomineeName"),
+                            nomineeRelationship = o.optString("nomineeRelationship"),
+                            nomineeContact = o.optString("nomineeContact"),
+                            nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
+                            approxValue = o.optDouble("approxValue", 0.0),
+                            statementDate = o.optString("statementDate"),
+                            maturityDate = o.optString("maturityDate"),
+                            supportContact = o.optString("supportContact"),
+                            documentId = docId,
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
+                    )
+                    investmentCount++
+                }
+            }
+            root.optJSONArray("insurances")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val mId = o.optLong("memberId")
+                    val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    if (mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
+                        orphanedRefs.add("Insurance '${o.optString("insurer")}' references unknown memberId=$mId")
+                    }
+                    saveInsurance(
+                        VaultInsurance(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = mId,
+                            linkedExpenseInsuranceId = if (o.isNull("linkedExpenseInsuranceId")) null else o.optLong("linkedExpenseInsuranceId"),
+                            section = o.optString("section", "Term Life"),
+                            insurer = o.optString("insurer"),
+                            policyNumber = o.optString("policyNumber"),
+                            policyholder = o.optString("policyholder"),
+                            lifeAssuredOrMembers = o.optString("lifeAssuredOrMembers"),
+                            planType = o.optString("planType", "Individual"),
+                            sumAssured = o.optDouble("sumAssured", 0.0),
+                            commencementDate = o.optString("commencementDate"),
+                            premiumAmount = o.optDouble("premiumAmount", 0.0),
+                            premiumFrequency = o.optString("premiumFrequency", "Yearly"),
+                            nextPremiumDueDate = o.optString("nextPremiumDueDate"),
+                            policyExpiryDate = o.optString("policyExpiryDate"),
+                            nomineeName = o.optString("nomineeName"),
+                            nomineeRelationship = o.optString("nomineeRelationship"),
+                            nomineeContact = o.optString("nomineeContact"),
+                            nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
+                            beneficiaryDetails = o.optString("beneficiaryDetails"),
+                            cashlessNetworkOrTpa = o.optString("cashlessNetworkOrTpa"),
+                            agentContact = o.optString("agentContact"),
+                            claimHelpline = o.optString("claimHelpline"),
+                            documentId = docId,
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
+                    )
+                    insuranceCount++
+                }
+            }
+            root.optJSONArray("assets")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val mId = o.optLong("memberId")
+                    val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    saveAsset(
+                        VaultAsset(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = mId,
+                            assetType = o.optString("assetType", "Residential Property"),
+                            description = o.optString("description"),
+                            ownerName = o.optString("ownerName"),
+                            jointOwner = o.optString("jointOwner"),
+                            purchaseDate = o.optString("purchaseDate"),
+                            approxValue = o.optDouble("approxValue", 0.0),
+                            documentRef = o.optString("documentRef"),
+                            storageLocation = o.optString("storageLocation"),
+                            nomineeName = o.optString("nomineeName"),
+                            nomineeRelationship = o.optString("nomineeRelationship"),
+                            nomineeVerifiedDate = o.optString("nomineeVerifiedDate"),
+                            successionNotes = o.optString("successionNotes"),
+                            importantContact = o.optString("importantContact"),
+                            documentId = docId,
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
+                    )
+                    assetCount++
+                }
+            }
+            root.optJSONArray("liabilities")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val mId = o.optLong("memberId")
+                    val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    saveLiability(
+                        VaultLiability(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = mId,
+                            linkedExpenseLoanId = if (o.isNull("linkedExpenseLoanId")) null else o.optLong("linkedExpenseLoanId"),
+                            linkedExpenseCardId = if (o.isNull("linkedExpenseCardId")) null else o.optLong("linkedExpenseCardId"),
+                            liabilityType = o.optString("liabilityType", "Home Loan"),
+                            lender = o.optString("lender"),
+                            loanHolder = o.optString("loanHolder"),
+                            accountRef = o.optString("accountRef"),
+                            outstandingPrincipal = o.optDouble("outstandingPrincipal", 0.0),
+                            emi = o.optDouble("emi", 0.0),
+                            interestRate = o.optDouble("interestRate", 0.0),
+                            nextDueDate = o.optString("nextDueDate"),
+                            maturityDate = o.optString("maturityDate"),
+                            coBorrower = o.optString("coBorrower"),
+                            guarantor = o.optString("guarantor"),
+                            lenderContact = o.optString("lenderContact"),
+                            documentId = docId,
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.ESTIMATE)
+                        )
+                    )
+                    liabilityCount++
+                }
+            }
+            root.optJSONArray("contacts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    saveContact(
+                        VaultContact(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            memberId = if (o.isNull("memberId")) null else o.optLong("memberId"),
+                            name = o.optString("name"),
+                            roleCategory = o.optString("roleCategory", "Trusted Family"),
+                            organization = o.optString("organization"),
+                            phone = o.optString("phone"),
+                            email = o.optString("email"),
+                            website = o.optString("website"),
+                            notes = o.optString("notes"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
+                        )
+                    )
+                    contactCount++
+                }
+            }
+            root.optJSONArray("instructions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    saveInstruction(
+                        VaultInstruction(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            category = o.optString("category", "Physical Documents"),
+                            title = o.optString("title"),
+                            content = o.optString("content"),
+                            isChecklistItem = o.optBoolean("isChecklistItem", false),
+                            isCompleted = o.optBoolean("isCompleted", false),
+                            sortOrder = o.optInt("sortOrder", 0),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                            lastVerifiedAt = o.optLong("lastVerifiedAt", System.currentTimeMillis()),
+                            verificationStatus = o.optString("verificationStatus", VaultVerificationStatus.VERIFIED)
+                        )
+                    )
+                    instructionCount++
+                }
+            }
+            root.optJSONArray("trustedContacts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    saveTrustedContact(
+                        VaultTrustedContact(
+                            id = o.optLong("id", IdGenerator.nextId()),
+                            name = o.optString("name"),
+                            relationship = o.optString("relationship"),
+                            phone = o.optString("phone"),
+                            email = o.optString("email"),
+                            permittedScopes = o.optString("permittedScopes").split(",").filter { it.isNotBlank() }.toSet(),
+                            verificationRequirement = o.optString("verificationRequirement"),
+                            isRevoked = o.optBoolean("isRevoked", false),
+                            grantedAt = o.optLong("grantedAt", System.currentTimeMillis()),
+                            revokedAt = if (o.isNull("revokedAt")) null else o.optLong("revokedAt"),
+                            notes = o.optString("notes")
+                        )
+                    )
+                    trustedCount++
                 }
             }
             root.optJSONArray("nominees")?.let { arr ->
@@ -1106,7 +1125,7 @@ class VaultRepository(
                     val now = System.currentTimeMillis()
                     dao.upsertNominee(
                         VaultNomineeEntity(
-                            id = o.optLong("id", System.nanoTime()),
+                            id = o.optLong("id", IdGenerator.nextId()),
                             recordType = o.optString("recordType", VaultNomineeRecordType.BANK),
                             recordId = o.optLong("recordId"),
                             memberId = o.optLong("memberId"),
@@ -1127,10 +1146,55 @@ class VaultRepository(
                             updatedAt = o.optLong("updatedAt", now)
                         )
                     )
+                    nomineeCount++
                 }
             }
-            logAudit("BACKUP_RESTORE", "Restored Family Legacy Vault from encrypted backup")
         }
+
+        // Restore & re-encrypt attachment files onto destination device's Keystore
+        val expectedAttachments = run {
+            val docsArr = root.optJSONArray("documents") ?: VaultJsonArray()
+            var count = 0
+            for (i in 0 until docsArr.length()) {
+                if (docsArr.optJSONObject(i)?.optString("internalFileName").orEmpty().isNotBlank()) count++
+            }
+            count
+        }
+        val (attRestored, missingAtts, corruptedAtts) = if (secureDocsDir != null) {
+            VaultBackupCodec.restoreAttachmentsToDir(decoded, secureDocsDir)
+        } else {
+            Triple(0, decoded.preview.missingAttachmentsInBundle, emptyList())
+        }
+
+        clearDecryptionHealth()
+
+        val totalRecords = memberCount + bankCount + investmentCount + insuranceCount + assetCount +
+            liabilityCount + contactCount + instructionCount + trustedCount + documentCount + nomineeCount
+        logAudit(
+            "BACKUP_RESTORE",
+            "Restored $totalRecords Family Vault records and $attRestored/$expectedAttachments attachments (re-encrypted with device Keystore)"
+        )
+
+        return VaultRestoreReport(
+            schema = decoded.preview.schema,
+            dbVersion = decoded.preview.dbVersion,
+            restoredAt = System.currentTimeMillis(),
+            totalRecordsRestored = totalRecords,
+            memberCount = memberCount,
+            bankCount = bankCount,
+            investmentCount = investmentCount,
+            insuranceCount = insuranceCount,
+            assetCount = assetCount,
+            liabilityCount = liabilityCount,
+            documentCount = documentCount,
+            nomineeCount = nomineeCount,
+            attachmentsExpected = expectedAttachments,
+            attachmentsRestored = attRestored,
+            missingAttachments = missingAtts,
+            corruptedAttachments = corruptedAtts,
+            orphanedReferences = orphanedRefs,
+            reEncryptedWithCurrentKeystore = true
+        )
     }
 
     private fun VaultMemberEntity.toDomain() = VaultMember(
@@ -1138,15 +1202,15 @@ class VaultRepository(
         fullName = fullName,
         relationship = relationship,
         dateOfBirth = dateOfBirth,
-        mobile = VaultSecurityManager.decryptField(mobileEnc),
-        email = VaultSecurityManager.decryptField(emailEnc),
-        address = VaultSecurityManager.decryptField(addressEnc),
-        emergencyContact = VaultSecurityManager.decryptField(emergencyContactEnc),
-        idRefs = VaultSecurityManager.decryptField(idRefsEnc),
+        mobile = decryptTracked(mobileEnc),
+        email = decryptTracked(emailEnc),
+        address = decryptTracked(addressEnc),
+        emergencyContact = decryptTracked(emergencyContactEnc),
+        idRefs = decryptTracked(idRefsEnc),
         photoFileName = photoFileName,
         consentConfirmed = consentConfirmed,
         consentNote = consentNote,
-        notes = VaultSecurityManager.decryptField(notesEnc),
+        notes = decryptTracked(notesEnc),
         createdAt = createdAt,
         updatedAt = updatedAt,
         lastVerifiedAt = lastVerifiedAt,
@@ -1161,16 +1225,16 @@ class VaultRepository(
         branch = branch,
         accountHolder = accountHolder,
         accountType = accountType,
-        accountNumber = VaultSecurityManager.decryptField(accountNumberEnc),
+        accountNumber = decryptTracked(accountNumberEnc),
         maskedAccountNumber = maskedAccountNumber,
-        ifsc = VaultSecurityManager.decryptField(ifscEnc),
+        ifsc = decryptTracked(ifscEnc),
         jointHolder = jointHolder,
         nomineeName = nomineeName,
         nomineeRelationship = nomineeRelationship,
-        nomineeContact = VaultSecurityManager.decryptField(nomineeContactEnc),
+        nomineeContact = decryptTracked(nomineeContactEnc),
         nomineeVerifiedDate = nomineeVerifiedDate,
         internetBankingUrl = internetBankingUrl,
-        branchContact = VaultSecurityManager.decryptField(branchContactEnc),
+        branchContact = decryptTracked(branchContactEnc),
         approxBalance = approxBalance,
         investmentAmount = investmentAmount,
         maturityAmount = maturityAmount,
@@ -1189,19 +1253,19 @@ class VaultRepository(
         category = category,
         institutionName = institutionName,
         schemeOrPortfolioName = schemeOrPortfolioName,
-        accountOrFolio = VaultSecurityManager.decryptField(accountOrFolioEnc),
+        accountOrFolio = decryptTracked(accountOrFolioEnc),
         maskedAccountOrFolio = maskedAccountOrFolio,
-        secondaryId = VaultSecurityManager.decryptField(secondaryIdEnc),
+        secondaryId = decryptTracked(secondaryIdEnc),
         holderName = holderName,
         jointHolder = jointHolder,
         nomineeName = nomineeName,
         nomineeRelationship = nomineeRelationship,
-        nomineeContact = VaultSecurityManager.decryptField(nomineeContactEnc),
+        nomineeContact = decryptTracked(nomineeContactEnc),
         nomineeVerifiedDate = nomineeVerifiedDate,
         approxValue = approxValue,
         statementDate = statementDate,
         maturityDate = maturityDate,
-        supportContact = VaultSecurityManager.decryptField(supportContactEnc),
+        supportContact = decryptTracked(supportContactEnc),
         documentId = documentId,
         notes = notes,
         createdAt = createdAt,
@@ -1216,7 +1280,7 @@ class VaultRepository(
         linkedExpenseInsuranceId = linkedExpenseInsuranceId,
         section = section,
         insurer = insurer,
-        policyNumber = VaultSecurityManager.decryptField(policyNumberEnc),
+        policyNumber = decryptTracked(policyNumberEnc),
         maskedPolicyNumber = maskedPolicyNumber,
         policyholder = policyholder,
         lifeAssuredOrMembers = lifeAssuredOrMembers,
@@ -1229,12 +1293,12 @@ class VaultRepository(
         policyExpiryDate = policyExpiryDate,
         nomineeName = nomineeName,
         nomineeRelationship = nomineeRelationship,
-        nomineeContact = VaultSecurityManager.decryptField(nomineeContactEnc),
+        nomineeContact = decryptTracked(nomineeContactEnc),
         nomineeVerifiedDate = nomineeVerifiedDate,
         beneficiaryDetails = beneficiaryDetails,
         cashlessNetworkOrTpa = cashlessNetworkOrTpa,
-        agentContact = VaultSecurityManager.decryptField(agentContactEnc),
-        claimHelpline = VaultSecurityManager.decryptField(claimHelplineEnc),
+        agentContact = decryptTracked(agentContactEnc),
+        claimHelpline = decryptTracked(claimHelplineEnc),
         documentId = documentId,
         notes = notes,
         createdAt = createdAt,
@@ -1252,13 +1316,13 @@ class VaultRepository(
         jointOwner = jointOwner,
         purchaseDate = purchaseDate,
         approxValue = approxValue,
-        documentRef = VaultSecurityManager.decryptField(documentRefEnc),
-        storageLocation = VaultSecurityManager.decryptField(storageLocationEnc),
+        documentRef = decryptTracked(documentRefEnc),
+        storageLocation = decryptTracked(storageLocationEnc),
         nomineeName = nomineeName,
         nomineeRelationship = nomineeRelationship,
         nomineeVerifiedDate = nomineeVerifiedDate,
         successionNotes = successionNotes,
-        importantContact = VaultSecurityManager.decryptField(importantContactEnc),
+        importantContact = decryptTracked(importantContactEnc),
         documentId = documentId,
         notes = notes,
         createdAt = createdAt,
@@ -1275,7 +1339,7 @@ class VaultRepository(
         liabilityType = liabilityType,
         lender = lender,
         loanHolder = loanHolder,
-        accountRef = VaultSecurityManager.decryptField(accountRefEnc),
+        accountRef = decryptTracked(accountRefEnc),
         maskedAccountRef = maskedAccountRef,
         outstandingPrincipal = outstandingPrincipal,
         emi = emi,
@@ -1284,7 +1348,7 @@ class VaultRepository(
         maturityDate = maturityDate,
         coBorrower = coBorrower,
         guarantor = guarantor,
-        lenderContact = VaultSecurityManager.decryptField(lenderContactEnc),
+        lenderContact = decryptTracked(lenderContactEnc),
         documentId = documentId,
         notes = notes,
         createdAt = createdAt,
@@ -1298,7 +1362,7 @@ class VaultRepository(
         memberId = memberId,
         title = title,
         category = category,
-        internalFileName = VaultSecurityManager.decryptField(fileNameEnc),
+        internalFileName = decryptTracked(fileNameEnc),
         originalFileName = originalFileName,
         mimeType = mimeType,
         fileSizeBytes = fileSizeBytes,
@@ -1317,8 +1381,8 @@ class VaultRepository(
         name = name,
         roleCategory = roleCategory,
         organization = organization,
-        phone = VaultSecurityManager.decryptField(phoneEnc),
-        email = VaultSecurityManager.decryptField(emailEnc),
+        phone = decryptTracked(phoneEnc),
+        email = decryptTracked(emailEnc),
         website = website,
         notes = notes,
         createdAt = createdAt,
@@ -1331,7 +1395,7 @@ class VaultRepository(
         id = id,
         category = category,
         title = title,
-        content = VaultSecurityManager.decryptField(contentEnc),
+        content = decryptTracked(contentEnc),
         isChecklistItem = isChecklistItem,
         isCompleted = isCompleted,
         sortOrder = sortOrder,
@@ -1345,8 +1409,8 @@ class VaultRepository(
         id = id,
         name = name,
         relationship = relationship,
-        phone = VaultSecurityManager.decryptField(phoneEnc),
-        email = VaultSecurityManager.decryptField(emailEnc),
+        phone = decryptTracked(phoneEnc),
+        email = decryptTracked(emailEnc),
         permittedScopes = permittedScopes.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
         verificationRequirement = verificationRequirement,
         isRevoked = isRevoked,
@@ -1363,14 +1427,14 @@ class VaultRepository(
         fullName = fullName,
         relationship = relationship,
         dateOfBirth = dateOfBirth,
-        contact = VaultSecurityManager.decryptField(contactEnc),
-        address = VaultSecurityManager.decryptField(addressEnc),
+        contact = decryptTracked(contactEnc),
+        address = decryptTracked(addressEnc),
         allocationPercent = allocationPercent,
         isMinor = isMinor,
         guardianName = guardianName,
         guardianRelationship = guardianRelationship,
-        guardianContact = VaultSecurityManager.decryptField(guardianContactEnc),
-        notes = VaultSecurityManager.decryptField(notesEnc),
+        guardianContact = decryptTracked(guardianContactEnc),
+        notes = decryptTracked(notesEnc),
         status = status,
         verifiedDate = verifiedDate,
         createdAt = createdAt,

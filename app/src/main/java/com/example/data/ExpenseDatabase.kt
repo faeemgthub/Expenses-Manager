@@ -53,8 +53,8 @@ import com.example.vault.data.VaultTrustedContactEntity
         AccountReconciliationEntity::class,
         NetWorthSnapshotEntity::class
     ],
-    version = 7,
-    exportSchema = false
+    version = 8,
+    exportSchema = true
 )
 abstract class ExpenseDatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
@@ -502,6 +502,43 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe, non-destructive additive migration v7 → v8 adding query indices across transactions,
+         * reconciliation/net-worth history, and Family Legacy Vault tables. Preserves 100% of records.
+         */
+        val MIGRATION_7_8_STATEMENTS: List<String> = listOf(
+            "CREATE INDEX IF NOT EXISTS `index_transactions_date` ON `transactions` (`date`)",
+            "CREATE INDEX IF NOT EXISTS `index_transactions_paymentMode` ON `transactions` (`paymentMode`)",
+            "CREATE INDEX IF NOT EXISTS `index_transactions_category` ON `transactions` (`category`)",
+            "CREATE INDEX IF NOT EXISTS `index_account_reconciliations_accountId` ON `account_reconciliations` (`accountId`)",
+            "CREATE INDEX IF NOT EXISTS `index_net_worth_snapshots_date` ON `net_worth_snapshots` (`date`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_bank_accounts_memberId` ON `vault_bank_accounts` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_investments_memberId` ON `vault_investments` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_insurances_memberId` ON `vault_insurances` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_assets_memberId` ON `vault_assets` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_liabilities_memberId` ON `vault_liabilities` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_documents_memberId` ON `vault_documents` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_contacts_memberId` ON `vault_contacts` (`memberId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_nominees_recordType_recordId` ON `vault_nominees` (`recordType`, `recordId`)",
+            "CREATE INDEX IF NOT EXISTS `index_vault_nominees_memberId` ON `vault_nominees` (`memberId`)"
+        )
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_7_8_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+        )
+
         fun getInstance(context: Context): ExpenseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -509,7 +546,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
                     ExpenseDatabase::class.java,
                     "expense_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }

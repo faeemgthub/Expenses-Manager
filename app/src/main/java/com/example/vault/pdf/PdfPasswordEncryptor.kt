@@ -11,11 +11,11 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 enum class PdfPasswordStrength(val label: String, val guidance: String) {
-    EMPTY("Required", "Enter a strong password (minimum 6 characters) to protect this PDF."),
-    WEAK("Weak", "Use at least 8 characters with uppercase, lowercase, numbers, and symbols."),
-    FAIR("Fair", "Add numbers or special characters to strengthen protection."),
-    GOOD("Good", "Solid protection. Adding a symbol or extra length makes it stronger."),
-    STRONG("Strong", "Strong password suitable for protecting confidential family records.")
+    EMPTY("Required", "Enter a strong password (minimum 8 characters; 12+ strongly recommended) to protect this PDF."),
+    WEAK("Weak", "Minimum 8 characters required; use 12+ characters with uppercase, lowercase, numbers, and symbols."),
+    FAIR("Fair", "Meets minimum length. Strongly recommended: use 12+ characters with numbers and symbols."),
+    GOOD("Good", "Solid protection. Extending to 12+ characters with mixed case and symbols is recommended."),
+    STRONG("Strong", "Strong 12+ character password well-suited for protecting confidential family records.")
 }
 
 data class PdfPasswordValidation(
@@ -39,7 +39,8 @@ data class PdfPasswordValidation(
  */
 object PdfPasswordEncryptor {
 
-    const val MIN_PASSWORD_LENGTH = 6
+    const val MIN_PASSWORD_LENGTH = 8
+    const val RECOMMENDED_PASSWORD_LENGTH = 12
     const val ENCRYPTION_SPEC_LABEL = "AES-256 (ISO 32000-2 V5/R6)"
 
     // ISO 32000-2 Table 22 permissions: allow high-quality printing & accessibility; restrict modification
@@ -92,16 +93,17 @@ object PdfPasswordEncryptor {
 
     fun assessStrength(password: String): PdfPasswordStrength {
         if (password.isEmpty()) return PdfPasswordStrength.EMPTY
+        if (password.length < MIN_PASSWORD_LENGTH) return PdfPasswordStrength.WEAK
         var score = 0
-        if (password.length >= 6) score++
-        if (password.length >= 10) score++
+        if (password.length >= MIN_PASSWORD_LENGTH) score++
+        if (password.length >= RECOMMENDED_PASSWORD_LENGTH) score++
         if (password.any { it.isUpperCase() } && password.any { it.isLowerCase() }) score++
         if (password.any { it.isDigit() }) score++
         if (password.any { !it.isLetterOrDigit() }) score++
         return when {
-            password.length < MIN_PASSWORD_LENGTH || score <= 1 -> PdfPasswordStrength.WEAK
+            score <= 1 -> PdfPasswordStrength.WEAK
             score == 2 -> PdfPasswordStrength.FAIR
-            score == 3 -> PdfPasswordStrength.GOOD
+            score == 3 || password.length < RECOMMENDED_PASSWORD_LENGTH -> PdfPasswordStrength.GOOD
             else -> PdfPasswordStrength.STRONG
         }
     }
@@ -315,7 +317,19 @@ object PdfPasswordEncryptor {
             append("%%EOF\n")
         }
         out.write(trailerSb.toByteArray(StandardCharsets.ISO_8859_1))
-        return out.toByteArray()
+        val encryptedPdf = out.toByteArray()
+
+        // Mandatory cryptographic post-encryption self-verification: confirm the exported PDF
+        // genuinely requires cleanUserPwd and rejects empty/wrong passwords before returning bytes.
+        val verifiedFek = verifyPasswordAndUnwrapFek(encryptedPdf, cleanUserPwd)
+            ?: throw IllegalStateException("Encrypted PDF verification failed: could not validate open password.")
+        verifiedFek.fill(0)
+        if (verifyPasswordAndUnwrapFek(encryptedPdf, "") != null ||
+            verifyPasswordAndUnwrapFek(encryptedPdf, "${cleanUserPwd}_invalid") != null
+        ) {
+            throw IllegalStateException("Encrypted PDF verification failed: unauthorized password accepted.")
+        }
+        return encryptedPdf
     }
 
     /**

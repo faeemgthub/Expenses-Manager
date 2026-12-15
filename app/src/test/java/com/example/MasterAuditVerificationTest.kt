@@ -112,8 +112,8 @@ class MasterAuditVerificationTest {
         )
         val txs = listOf(
             TransactionEntity(1L, 40_000.0, "Income", true, "Salary", "", "2026-12-01", "a:1"),
-            // Legacy EMI with zero stored principal/interest parts -> split via loan formula
-            TransactionEntity(2L, 29_285.0, "Bills", false, "EMI – Home Loan", "emi,loan:5", "2026-12-10", "a:1"),
+            // EMI with historical balance-before-payment tag -> splits using historical balance, marked estimated
+            TransactionEntity(2L, 29_285.0, "Bills", false, "EMI – Home Loan", "emi,loan:5,bal_before:3454300.0,rate:8.4", "2026-12-10", "a:1"),
             // PPF logged under Bills -> classified as Savings & Investments, NOT spending
             TransactionEntity(3L, 500.0, "Bills", false, "PPF", "", "2026-12-05", "a:1"),
             TransactionEntity(4L, 1_500.0, "Food", false, "Groceries", "", "2026-12-07", "a:1")
@@ -137,6 +137,12 @@ class MasterAuditVerificationTest {
         val spendingCats = txs.filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) }
         assertEquals(1, spendingCats.size)
         assertEquals("Food", spendingCats.single().category)
+        // Legacy EMI with NO stored split and NO historical balance must NOT fabricate interest from today's balance
+        val legacyUnsplit = TransactionEntity(9L, 29_285.0, "Bills", false, "EMI – Home Loan", "emi,loan:5", "2025-01-10", "a:1")
+        val legacySplit = FinancialAnalyticsEngine.splitLoanEmiPaymentDetailed(legacyUnsplit, listOf(loan))
+        assertTrue(legacySplit.isEstimated)
+        assertEquals(0.0, legacySplit.interest, 0.001)
+        assertEquals(29_285.0, legacySplit.principal, 0.001)
     }
 
     @Test

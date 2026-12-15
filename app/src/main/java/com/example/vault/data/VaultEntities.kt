@@ -1,6 +1,7 @@
 package com.example.vault.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 object VaultVerificationStatus {
@@ -174,7 +175,10 @@ data class VaultMemberEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_bank_accounts")
+@Entity(
+    tableName = "vault_bank_accounts",
+    indices = [Index(value = ["memberId"], name = "index_vault_bank_accounts_memberId")]
+)
 data class VaultBankAccountEntity(
     @PrimaryKey val id: Long,
     val memberId: Long,
@@ -205,7 +209,10 @@ data class VaultBankAccountEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_investments")
+@Entity(
+    tableName = "vault_investments",
+    indices = [Index(value = ["memberId"], name = "index_vault_investments_memberId")]
+)
 data class VaultInvestmentEntity(
     @PrimaryKey val id: Long,
     val memberId: Long,
@@ -233,7 +240,10 @@ data class VaultInvestmentEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_insurances")
+@Entity(
+    tableName = "vault_insurances",
+    indices = [Index(value = ["memberId"], name = "index_vault_insurances_memberId")]
+)
 data class VaultInsuranceEntity(
     @PrimaryKey val id: Long,
     val memberId: Long,
@@ -267,7 +277,10 @@ data class VaultInsuranceEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_assets")
+@Entity(
+    tableName = "vault_assets",
+    indices = [Index(value = ["memberId"], name = "index_vault_assets_memberId")]
+)
 data class VaultAssetEntity(
     @PrimaryKey val id: Long,
     val memberId: Long,
@@ -292,7 +305,10 @@ data class VaultAssetEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_liabilities")
+@Entity(
+    tableName = "vault_liabilities",
+    indices = [Index(value = ["memberId"], name = "index_vault_liabilities_memberId")]
+)
 data class VaultLiabilityEntity(
     @PrimaryKey val id: Long,
     val memberId: Long,
@@ -319,7 +335,10 @@ data class VaultLiabilityEntity(
     val verificationStatus: String = VaultVerificationStatus.ESTIMATE
 )
 
-@Entity(tableName = "vault_documents")
+@Entity(
+    tableName = "vault_documents",
+    indices = [Index(value = ["memberId"], name = "index_vault_documents_memberId")]
+)
 data class VaultDocumentEntity(
     @PrimaryKey val id: Long,
     val memberId: Long?,
@@ -338,7 +357,10 @@ data class VaultDocumentEntity(
     val verificationStatus: String = VaultVerificationStatus.VERIFIED
 )
 
-@Entity(tableName = "vault_contacts")
+@Entity(
+    tableName = "vault_contacts",
+    indices = [Index(value = ["memberId"], name = "index_vault_contacts_memberId")]
+)
 data class VaultContactEntity(
     @PrimaryKey val id: Long,
     val memberId: Long? = null,
@@ -469,7 +491,13 @@ object VaultNomineeStatus {
  * Investment, Insurance Policy, or Property/Asset. Supports multiple nominees per record,
  * allocation percentages, minor guardian details, encrypted contact/address/notes, and status tracking.
  */
-@Entity(tableName = "vault_nominees")
+@Entity(
+    tableName = "vault_nominees",
+    indices = [
+        Index(value = ["recordType", "recordId"], name = "index_vault_nominees_recordType_recordId"),
+        Index(value = ["memberId"], name = "index_vault_nominees_memberId")
+    ]
+)
 data class VaultNomineeEntity(
     @PrimaryKey val id: Long,
     val recordType: String, // VaultNomineeRecordType.*
