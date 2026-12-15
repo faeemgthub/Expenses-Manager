@@ -94,7 +94,7 @@ fun DebtsScreen(
     onSaveLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (Long) -> Unit,
     onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
-    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double) -> Unit)? = null,
+    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double, Double?) -> Unit)? = null,
     onSaveCard: (CreditCardEntity) -> Unit,
     onDeleteCard: (Long) -> Unit,
     onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
@@ -839,8 +839,8 @@ fun DebtsScreen(
                 onDeleteLoan = { id -> onDeleteLoan(id); onDismissSheet() },
                 onPayEmi = { loan, emi, extra, dt, fromAcc -> onPayEmi(loan, emi, extra, dt, fromAcc); onDismissSheet() },
                 onPayEmiDetailed = onPayEmiDetailed?.let { cb ->
-                    { loan, emi, extra, dt, fromAcc, ch, ins ->
-                        cb(loan, emi, extra, dt, fromAcc, ch, ins)
+                    { loan, emi, extra, dt, fromAcc, ch, ins, manualInt ->
+                        cb(loan, emi, extra, dt, fromAcc, ch, ins, manualInt)
                         onDismissSheet()
                     }
                 },

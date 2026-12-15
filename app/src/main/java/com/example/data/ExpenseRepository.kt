@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.room.withTransaction
+import com.example.domain.BalanceLedgerCalculator
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.IdGenerator
 import com.example.domain.MoneyUtils
@@ -71,16 +72,16 @@ class ExpenseRepository(
         if (paymentKey.startsWith("a:")) {
             val id = paymentKey.removePrefix("a:").toLongOrNull() ?: return
             val acc = dao.getAccountById(id) ?: return
-            dao.upsertAccount(acc.copy(balance = MoneyUtils.addMoney(acc.balance, delta)))
+            dao.upsertAccount(acc.copy(balance = BalanceLedgerCalculator.adjustAccountBalance(acc.balance, delta)))
         } else if (paymentKey.startsWith("c:")) {
             val id = paymentKey.removePrefix("c:").toLongOrNull() ?: return
             val card = dao.getCardById(id) ?: return
-            dao.upsertCard(card.copy(outstanding = max(0.0, MoneyUtils.subMoney(card.outstanding, delta))))
+            dao.upsertCard(card.copy(outstanding = BalanceLedgerCalculator.adjustCardOutstanding(card.outstanding, delta)))
         }
     }
 
     private fun hasNoBalanceTag(tags: String): Boolean =
-        tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("no-bal", ignoreCase = true) }
+        BalanceLedgerCalculator.hasNoBalanceTag(tags)
 
     private fun withNoBalanceTag(tags: String): String {
         if (hasNoBalanceTag(tags)) return tags
@@ -100,31 +101,18 @@ class ExpenseRepository(
             if (cardId != null) {
                 val card = dao.getCardById(cardId)
                 if (card != null) {
-                    val newOut = if (sign > 0) {
-                        max(0.0, MoneyUtils.subMoney(card.outstanding, tx.amount))
-                    } else {
-                        max(0.0, MoneyUtils.addMoney(card.outstanding, tx.amount))
-                    }
+                    val newOut = BalanceLedgerCalculator.applyCardBillPayment(card.outstanding, tx.amount, sign)
                     dao.upsertCard(card.copy(outstanding = newOut))
                 }
             }
         }
         // Keep linked loan principal in sync when deleting, editing, or restoring a loan EMI / prepayment transaction
-        val loanTag = tx.tags.split(Regex("""\s*,\s*""")).firstOrNull { it.trim().startsWith("loan:", ignoreCase = true) }
-        val loanId = loanTag?.trim()?.substringAfter(":")?.toLongOrNull()
+        val loanId = FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags)
         if (loanId != null && !tx.isIncome) {
             val loan = dao.getLoanById(loanId)
             if (loan != null) {
-                val principalEffect = if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
-                    tx.principalPart
-                } else {
-                    tx.amount
-                }
-                val newOut = if (sign > 0) {
-                    max(0.0, MoneyUtils.subMoney(loan.outstanding, principalEffect))
-                } else {
-                    max(0.0, MoneyUtils.addMoney(loan.outstanding, principalEffect))
-                }
+                val principalEffect = BalanceLedgerCalculator.resolveLoanPrincipalEffect(tx)
+                val newOut = BalanceLedgerCalculator.applyLoanPrincipalEffect(loan.outstanding, principalEffect, sign)
                 dao.upsertLoan(loan.copy(outstanding = newOut))
             }
         }
@@ -469,7 +457,8 @@ class ExpenseRepository(
         date: String,
         paidFromAccountKey: String = "",
         otherCharges: Double = 0.0,
-        insurancePremium: Double = 0.0
+        insurancePremium: Double = 0.0,
+        manualInterestAmount: Double? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val safeEmi = MoneyUtils.round2(emiAmount)
         val safeExtra = MoneyUtils.round2(max(0.0, extraPrepayment))
@@ -489,13 +478,17 @@ class ExpenseRepository(
                 return@runAtomic
             }
 
-            val balanceBefore = MoneyUtils.round2(freshLoan.outstanding)
-            val accruedInterest = MoneyUtils.round2(balanceBefore * freshLoan.interestRate / 1200.0)
-            // Partial EMI safety: actual interest paid cannot exceed the EMI payment amount itself.
-            val actualInterest = min(safeEmi, accruedInterest)
-            val emiPrincipal = max(0.0, MoneyUtils.subMoney(safeEmi, actualInterest))
-            val balanceAfterEmi = max(0.0, MoneyUtils.subMoney(balanceBefore, emiPrincipal))
-            val newOut = max(0.0, MoneyUtils.subMoney(balanceAfterEmi, safeExtra))
+            val split = BalanceLedgerCalculator.computeLoanEmiSplit(
+                balanceBefore = freshLoan.outstanding,
+                annualRate = freshLoan.interestRate,
+                emiAmount = safeEmi,
+                manualInterestOverride = manualInterestAmount
+            )
+            val balanceBefore = split.balanceBefore
+            val actualInterest = split.interestPart
+            val emiPrincipal = split.principalPart
+            val balanceAfterEmi = split.balanceAfterEmi
+            val newOut = BalanceLedgerCalculator.applyLoanPrincipalEffect(balanceAfterEmi, safeExtra, +1)
             dao.upsertLoan(freshLoan.copy(outstanding = newOut))
 
             // Resolve bank/cash account to deduct EMI from
@@ -511,6 +504,7 @@ class ExpenseRepository(
                 }
             }
 
+            val interestSourceTag = if (split.isInterestFromStatement) "interest_src:statement" else "interest_src:formula"
             val nowTs = System.currentTimeMillis()
             val emiTx = TransactionEntity(
                 id = IdGenerator.nextId(),
@@ -518,7 +512,7 @@ class ExpenseRepository(
                 category = "Bills",
                 isIncome = false,
                 note = "EMI – ${freshLoan.name}",
-                tags = "emi,loan:${freshLoan.id},bal_before:$balanceBefore,bal_after:$balanceAfterEmi,rate:${freshLoan.interestRate}",
+                tags = "emi,loan:${freshLoan.id},bal_before:$balanceBefore,bal_after:$balanceAfterEmi,rate:${freshLoan.interestRate},$interestSourceTag",
                 date = txDate,
                 paymentMode = resolvedPm.ifBlank { "Bank" },
                 txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
@@ -597,7 +591,7 @@ class ExpenseRepository(
         require(safeAmt > 0.0) { "Card payment amount must be positive" }
         runAtomic {
             val freshCard = dao.getCardById(card.id) ?: card
-            val newOut = max(0.0, MoneyUtils.subMoney(freshCard.outstanding, safeAmt))
+            val newOut = BalanceLedgerCalculator.applyCardBillPayment(freshCard.outstanding, safeAmt, +1)
             dao.upsertCard(freshCard.copy(outstanding = newOut))
             if (paidFromAccountKey.isNotBlank() && paidFromAccountKey.startsWith("a:")) {
                 adjustAccountOrCard(paidFromAccountKey, -safeAmt)

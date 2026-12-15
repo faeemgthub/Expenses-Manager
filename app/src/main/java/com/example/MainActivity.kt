@@ -885,6 +885,7 @@ private fun ExpenseManagerApp(
                                         onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
                                         onScanReceipt = { launchReceiptScanner() },
                                         onOpenFinancialTools = { showFinancialTools = true },
+                                        onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
                                         openCommitmentsTrigger = openCommitmentsTrigger
                                     )
                                     MainTab.TRANSACTIONS -> TransactionsScreen(
@@ -904,6 +905,7 @@ private fun ExpenseManagerApp(
                                         onDeleteTransactionsBatch = viewModel::deleteTransactionsBatch,
                                         onDuplicateTransactionsBatch = viewModel::duplicateTransactionsBatch,
                                         onDeleteTransfer = viewModel::deleteTransfer,
+                                        onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
                                         todayFilterTrigger = todayFilterTrigger
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
@@ -932,6 +934,7 @@ private fun ExpenseManagerApp(
                                         onSaveLoan = viewModel::saveLoan,
                                         onDeleteLoan = viewModel::deleteLoan,
                                         onPayEmi = viewModel::payLoanEmi,
+                                        onPayEmiDetailed = viewModel::payLoanEmiDetailed,
                                         onSaveCard = viewModel::saveCard,
                                         onDeleteCard = viewModel::deleteCard,
                                         onPayCard = viewModel::payCardBill,

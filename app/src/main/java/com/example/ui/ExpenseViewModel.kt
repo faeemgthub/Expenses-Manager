@@ -1329,10 +1329,46 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         date: String,
         paidFromAccountKey: String = ""
     ) {
+        payLoanEmiDetailed(
+            loan = loan,
+            emiAmount = emiAmount,
+            extraPrepayment = extraPrepayment,
+            date = date,
+            paidFromAccountKey = paidFromAccountKey,
+            otherCharges = 0.0,
+            insurancePremium = 0.0,
+            manualInterestAmount = null
+        )
+    }
+
+    fun payLoanEmiDetailed(
+        loan: LoanEntity,
+        emiAmount: Double,
+        extraPrepayment: Double,
+        date: String,
+        paidFromAccountKey: String = "",
+        otherCharges: Double = 0.0,
+        insurancePremium: Double = 0.0,
+        manualInterestAmount: Double? = null
+    ) {
         viewModelScope.launch {
-            val posted = repo.payLoanEmi(loan, emiAmount, extraPrepayment, date, paidFromAccountKey)
+            val posted = repo.payLoanEmi(
+                loan = loan,
+                emiAmount = emiAmount,
+                extraPrepayment = extraPrepayment,
+                date = date,
+                paidFromAccountKey = paidFromAccountKey,
+                otherCharges = otherCharges,
+                insurancePremium = insurancePremium,
+                manualInterestAmount = manualInterestAmount
+            )
             if (posted) {
-                showToast("EMI recorded")
+                val msg = if (manualInterestAmount != null) {
+                    "EMI recorded with lender statement interest"
+                } else {
+                    "EMI recorded"
+                }
+                showToast(msg)
             } else {
                 val dateLbl = MoneyUtils.formatDisplayDate(date.ifBlank { MoneyUtils.todayYmd() })
                 showToast("Duplicate blocked: ${loan.name} EMI for $dateLbl is already recorded")

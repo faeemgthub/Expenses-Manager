@@ -1028,6 +1028,10 @@ fun TransactionsScreen(
                                             onDelete = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 onDeleteTransaction(tx)
+                                            },
+                                            onQuickCorrectAutoClassified = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onReclassifyTransaction(tx, TransactionKind.CONSUMPTION_EXPENSE)
                                             }
                                         )
                                     }
@@ -1148,7 +1152,8 @@ private fun SwipeableTimelineRow(
     onLongClick: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onQuickCorrectAutoClassified: () -> Unit = {}
 ) {
     val mc = LocalMoneyColors.current
     val dismissState = rememberSwipeToDismissBoxState(
@@ -1268,7 +1273,11 @@ private fun SwipeableTimelineRow(
                 )
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+        val isAutoClassified = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
+            FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = tx.note.ifBlank { tx.category },
                     style = MaterialTheme.typography.titleSmall,
@@ -1285,6 +1294,42 @@ private fun SwipeableTimelineRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (isAutoClassified && !isMultiSelect) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = mc.warning.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "Auto-classified",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.warning,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onQuickCorrectAutoClassified,
+                            shape = RoundedCornerShape(8.dp),
+                            color = mc.surfacePill,
+                            border = BorderStroke(1.dp, mc.dividerLine),
+                            modifier = Modifier.testTag("tx_auto_fix_${tx.id}")
+                        ) {
+                            Text(
+                                text = "Mark as Expense",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Text(
@@ -1433,13 +1478,22 @@ private fun TransactionDetailAuditSheet(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                DetailRow("Classification", kind.label)
+                val isAuto = FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
+                DetailRow(
+                    "Classification",
+                    if (isAuto) "${kind.label} (Auto-classified)" else kind.label
+                )
                 DetailRow("Account / Card", uiState.paymentModeName(tx.paymentMode).ifBlank { "Unspecified" })
                 if (tx.tags.isNotBlank()) DetailRow("Tags", tx.tags)
                 if (tx.principalPart > 0.0 || tx.interestPart > 0.0) {
+                    val srcLabel = if (tx.tags.contains("interest_src:statement", ignoreCase = true)) {
+                        " · Statement"
+                    } else {
+                        ""
+                    }
                     DetailRow(
                         "EMI Split",
-                        "Principal ${MoneyUtils.formatMoney(tx.principalPart, uiState.currency)} · Interest ${MoneyUtils.formatMoney(tx.interestPart, uiState.currency)}"
+                        "Principal ${MoneyUtils.formatMoney(tx.principalPart, uiState.currency)} · Interest ${MoneyUtils.formatMoney(tx.interestPart, uiState.currency)}$srcLabel"
                     )
                 }
                 if (tx.chargesPart > 0.0) {

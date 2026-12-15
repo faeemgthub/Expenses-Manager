@@ -37,6 +37,7 @@ import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.TransactionKind
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.RecurringItemSource
@@ -90,6 +91,7 @@ fun SpendScreen(
     onGoToTransactions: () -> Unit = {},
     onScanReceipt: () -> Unit = {},
     onOpenFinancialTools: () -> Unit = {},
+    onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit = { _, _ -> },
     openCommitmentsTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -1068,7 +1070,10 @@ fun SpendScreen(
                             HomeTransactionRow(
                                 tx = tx,
                                 uiState = uiState,
-                                onClick = { onEditTransaction(tx) }
+                                onClick = { onEditTransaction(tx) },
+                                onQuickCorrectAutoClassified = {
+                                    onReclassifyTransaction(tx, TransactionKind.CONSUMPTION_EXPENSE)
+                                }
                             )
                         }
                     }
@@ -1531,15 +1536,25 @@ private fun CommitmentHorizontalCard(
 private fun HomeTransactionRow(
     tx: TransactionEntity,
     uiState: ExpenseUiState,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onQuickCorrectAutoClassified: () -> Unit = {}
 ) {
     val mc = LocalMoneyColors.current
     val cat = uiState.categoryInfo(tx.category)
     val catColor = parseHexColor(cat.colorHex)
     val pmName = uiState.paymentModeName(tx.paymentMode)
+    val txKind = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
+        FinancialAnalyticsEngine.classifyTransaction(tx)
+    }
+    val isAutoClassified = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
+        FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
+    }
     // Phase 4: clean "Category · Account" subtitle on Home (no truncated dates)
     val subtitle = buildString {
         append(tx.category)
+        if (txKind != TransactionKind.CONSUMPTION_EXPENSE && txKind != TransactionKind.INCOME) {
+            append(" · ${txKind.label}")
+        }
         if (pmName.isNotBlank()) append(" · $pmName")
     }
     val amountColor = if (tx.isIncome) mc.income else MaterialTheme.colorScheme.onSurface
@@ -1584,6 +1599,42 @@ private fun HomeTransactionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (isAutoClassified) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = mc.warning.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "Auto-classified",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.warning,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = onQuickCorrectAutoClassified,
+                        shape = RoundedCornerShape(8.dp),
+                        color = mc.surfacePill,
+                        border = BorderStroke(1.dp, mc.dividerLine),
+                        modifier = Modifier.testTag("home_tx_auto_fix_${tx.id}")
+                    ) {
+                        Text(
+                            text = "Mark as Expense",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Column(horizontalAlignment = Alignment.End) {

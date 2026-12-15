@@ -41,6 +41,7 @@ import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.OutfitDisplay
 import com.example.ui.theme.parseHexColor
+import kotlin.math.max
 
 enum class AddSheetMode { EXPENSE, INCOME, TRANSFER, SPLIT }
 
@@ -613,6 +614,11 @@ private fun ExpenseIncomeForm(
     )
 
     var txKindOverride by remember(editing) { mutableStateOf(editing?.txKind ?: "") }
+    var statementInterestInput by remember(editing) {
+        mutableStateOf(
+            if (editing != null && editing.interestPart > 0.0) editing.interestPart.toString() else ""
+        )
+    }
     var pendingDuplicateTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var duplicateMatches by remember { mutableStateOf<List<TransactionEntity>>(emptyList()) }
 
@@ -654,6 +660,19 @@ private fun ExpenseIncomeForm(
                         modifier = Modifier.testTag("tx_kind_chip_${code.ifBlank { "auto" }.lowercase()}")
                     )
                 }
+            }
+            val isLoanEmiEntry = txKindOverride == TransactionKind.LOAN_EMI_REPAYMENT.name ||
+                (txKindOverride.isBlank() && editing != null &&
+                    FinancialAnalyticsEngine.classifyTransaction(editing) == TransactionKind.LOAN_EMI_REPAYMENT)
+            if (isLoanEmiEntry) {
+                MoneyTextField(
+                    value = statementInterestInput,
+                    onValueChange = { statementInterestInput = it },
+                    label = "Interest from lender statement (optional)",
+                    placeholder = "Enter exact interest portion to override estimate",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("tx_emi_statement_interest_input")
+                )
             }
         }
     }
@@ -715,20 +734,54 @@ private fun ExpenseIncomeForm(
                 return@PrimaryActionButton
             }
             val finalDate = date.ifBlank { MoneyUtils.todayYmd() }
+            val existingCharges = editing?.chargesPart ?: 0.0
+            val isLoanEmiSave = !isIncome && (
+                txKindOverride == TransactionKind.LOAN_EMI_REPAYMENT.name ||
+                    (txKindOverride.isBlank() && editing != null &&
+                        FinancialAnalyticsEngine.classifyTransaction(editing) == TransactionKind.LOAN_EMI_REPAYMENT)
+                )
+            val manualIntRaw = statementInterestInput.trim()
+            val manualIntParsed = if (isLoanEmiSave && manualIntRaw.isNotEmpty()) manualIntRaw.toDoubleOrNull() else null
+            val netEmiForSplit = max(0.0, MoneyUtils.subMoney(evaluated, existingCharges))
+            if (isLoanEmiSave && manualIntRaw.isNotEmpty() &&
+                (manualIntParsed == null || manualIntParsed < 0.0 || manualIntParsed > netEmiForSplit)
+            ) {
+                errorMsg = "Statement interest must be between 0 and the EMI amount."
+                return@PrimaryActionButton
+            }
+            val finalInterestPart = when {
+                isLoanEmiSave && manualIntParsed != null -> MoneyUtils.round2(manualIntParsed)
+                else -> editing?.interestPart ?: 0.0
+            }
+            val finalPrincipalPart = when {
+                isLoanEmiSave && manualIntParsed != null -> MoneyUtils.subMoney(netEmiForSplit, finalInterestPart)
+                else -> editing?.principalPart ?: 0.0
+            }
+            val finalTags = run {
+                val baseTags = tags.trim()
+                if (isLoanEmiSave && manualIntParsed != null) {
+                    val cleaned = baseTags.split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("interest_src:", ignoreCase = true) }
+                    (cleaned + "interest_src:statement").joinToString(",")
+                } else {
+                    baseTags
+                }
+            }
             val tx = TransactionEntity(
                 id = editing?.id ?: com.example.domain.IdGenerator.nextId(),
                 amount = evaluated,
                 category = if (isIncome) "Income" else selectedCategory,
                 isIncome = isIncome,
                 note = note.trim(),
-                tags = tags.trim(),
+                tags = finalTags,
                 date = finalDate,
                 paymentMode = paymentMode,
                 ref = editing?.ref,
                 txKind = if (isIncome) "" else txKindOverride,
-                principalPart = editing?.principalPart ?: 0.0,
-                interestPart = editing?.interestPart ?: 0.0,
-                chargesPart = editing?.chargesPart ?: 0.0,
+                principalPart = finalPrincipalPart,
+                interestPart = finalInterestPart,
+                chargesPart = existingCharges,
                 receiptUri = editing?.receiptUri ?: "",
                 createdAt = editing?.createdAt ?: 0L,
                 updatedAt = System.currentTimeMillis()

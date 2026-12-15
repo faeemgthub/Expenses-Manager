@@ -219,23 +219,40 @@ data class MonthComparisonRow(
  */
 object FinancialAnalyticsEngine {
 
+    private fun wordBoundaryRegex(phrase: String): Regex {
+        val trimmed = phrase.trim()
+        val escaped = Regex.escape(trimmed)
+        val startBound = if (trimmed.isNotEmpty() && trimmed.first().isLetterOrDigit()) "\\b" else ""
+        val endBound = if (trimmed.isNotEmpty() && trimmed.last().isLetterOrDigit()) "\\b" else ""
+        return Regex("$startBound$escaped$endBound", RegexOption.IGNORE_CASE)
+    }
+
     private val INVESTMENT_KEYWORDS = listOf(
-        "ppf", "sip", "mutual fund", "mf ", "nps", "epf", "vpf", "elss", "fd ", "fixed deposit",
-        "rd ", "recurring deposit", "sukanya", "ssy", "stocks", "equity", "zerodha", "groww",
-        "kuvera", "coin ", "demat", "sgb", "sovereign gold", "gold etf", "etf", "index fund",
+        "ppf", "sip", "mutual fund", "mf", "nps", "epf", "vpf", "elss", "fd", "fixed deposit",
+        "rd", "recurring deposit", "sukanya", "ssy", "stocks", "equity", "zerodha", "groww",
+        "kuvera", "coin", "demat", "sgb", "sovereign gold", "gold etf", "etf", "index fund",
         "nifty", "sensex", "investment", "savings goal", "goal:"
     )
 
     private val INSURANCE_KEYWORDS = listOf(
         "insurance", "lic", "term plan", "term life", "health policy", "mediclaim",
         "premium", "star health", "hdfc ergo", "icici lombard", "max bupa", "niva bupa",
-        "care health", "policybazaar"
+        "care health", "policybazaar", "max life", "axis max life", "life insurance",
+        "health insurance", "motor insurance", "car insurance", "bike insurance"
     )
 
-    private val LOAN_EMI_KEYWORDS = listOf(
-        "emi", "home loan", "car loan", "personal loan", "education loan", "loan repayment",
-        "prepayment", "mortgage"
-    )
+    private val INVESTMENT_REGEXES: List<Regex> = INVESTMENT_KEYWORDS.map(::wordBoundaryRegex)
+    private val INSURANCE_REGEXES: List<Regex> = INSURANCE_KEYWORDS.map(::wordBoundaryRegex)
+
+    private fun parseTagTokens(tags: String): List<String> =
+        tags.split(",").map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
+
+    private fun hasExplicitLoanOrEmiTag(tagTokens: List<String>, rawTags: String): Boolean {
+        if (extractLoanIdFromTags(rawTags) != null) return true
+        return tagTokens.any { token ->
+            token == "emi" || token == "loan" || token == "prepayment" || token.startsWith("loan:")
+        }
+    }
 
     fun classifyTransaction(tx: TransactionEntity): TransactionKind {
         // 1. Honor explicit user reclassification override first
@@ -246,56 +263,69 @@ object FinancialAnalyticsEngine {
             }
         }
 
-        val tagsLower = tx.tags.lowercase(Locale.US)
+        val tagTokens = parseTagTokens(tx.tags)
         val noteLower = tx.note.lowercase(Locale.US)
         val catLower = tx.category.lowercase(Locale.US)
-        val combined = "$catLower $noteLower $tagsLower"
+        val combined = "$catLower $noteLower ${tagTokens.joinToString(" ")}"
 
         // 2. Refunds and reimbursements take precedence over generic income/expense flags
-        if (tagsLower.contains("refund") || catLower == "refund" || catLower == "refunds") {
+        if (tagTokens.any { it == "refund" } || catLower == "refund" || catLower == "refunds") {
             return TransactionKind.REFUND
         }
-        if (tagsLower.contains("reimbursement") || catLower == "reimbursement" || catLower == "reimbursements") {
+        if (tagTokens.any { it == "reimbursement" } || catLower == "reimbursement" || catLower == "reimbursements") {
             return TransactionKind.REIMBURSEMENT
         }
 
         // 3. Income classifies as INCOME
         if (tx.isIncome) return TransactionKind.INCOME
 
-        // 4. Explicit tags & system-generated records
-        if (MoneyUtils.isCardBillPayment(tx) || tagsLower.contains("card-payment")) {
+        // 4. Explicit system & structural tags (card payments, transfers)
+        if (MoneyUtils.isCardBillPayment(tx) || tagTokens.any { it == "card-payment" }) {
             return TransactionKind.CREDIT_CARD_PAYMENT
         }
-        if (tagsLower.contains("transfer") || catLower == "transfer") {
+        if (tagTokens.any { it == "transfer" } || catLower == "transfer") {
             return TransactionKind.INTERNAL_TRANSFER
         }
-        if (tagsLower.contains("emi") || tagsLower.contains("loan:") || tagsLower.contains("prepayment") ||
-            catLower == "emi" || catLower == "loan" || catLower == "loans"
-        ) {
-            return TransactionKind.LOAN_EMI_REPAYMENT
-        }
-        if (tagsLower.contains("insurance") || tagsLower.contains("ins:") || catLower == "insurance") {
+
+        // 5. Insurance checked BEFORE loan EMI (explicit tags, category, and whole-word regexes)
+        if (tagTokens.any { it == "insurance" || it.startsWith("ins:") } || catLower == "insurance") {
             return TransactionKind.INSURANCE_PREMIUM
         }
-        if (tagsLower.contains("investment") || tagsLower.contains("goal") ||
+        val isLinkedOrTaggedLoan = hasExplicitLoanOrEmiTag(tagTokens, tx.tags)
+        if (!isLinkedOrTaggedLoan && INSURANCE_REGEXES.any { it.containsMatchIn(combined) }) {
+            return TransactionKind.INSURANCE_PREMIUM
+        }
+
+        // 6. Loan EMI ONLY when linked to a loan ID or explicitly tagged emi/loan/prepayment
+        if (isLinkedOrTaggedLoan) {
+            return TransactionKind.LOAN_EMI_REPAYMENT
+        }
+
+        // 7. Savings & Investments (explicit tags, category, or whole-word regex match)
+        if (tagTokens.any { it == "investment" || it == "goal" || it.startsWith("goal:") } ||
             catLower == "investment" || catLower == "investments" || catLower == "savings" ||
             catLower == "savings & investments" || catLower == "savings and investments"
         ) {
             return TransactionKind.INVESTMENT_CONTRIBUTION
         }
-
-        // 5. Keyword heuristics (conservative to avoid false positives)
-        if (LOAN_EMI_KEYWORDS.any { combined.contains(it) }) {
-            return TransactionKind.LOAN_EMI_REPAYMENT
-        }
-        if (INVESTMENT_KEYWORDS.any { combined.contains(it) }) {
+        if (INVESTMENT_REGEXES.any { it.containsMatchIn(combined) }) {
             return TransactionKind.INVESTMENT_CONTRIBUTION
-        }
-        if (INSURANCE_KEYWORDS.any { combined.contains(it) }) {
-            return TransactionKind.INSURANCE_PREMIUM
         }
 
         return TransactionKind.CONSUMPTION_EXPENSE
+    }
+
+    /**
+     * Returns true when a transaction has NO explicit `txKind` saved on disk and was inferred
+     * into a non-default financial classification (e.g., Insurance, Savings & Investments,
+     * Loan EMI, Card Bill, Transfer, Refund, or Reimbursement) via keywords or tags.
+     * Used to display an "Auto-classified" indicator with one-tap correction in the UI without
+     * rewriting stored records.
+     */
+    fun isAutoClassifiedSpecial(tx: TransactionEntity): Boolean {
+        if (tx.isIncome) return false
+        if (tx.txKind.trim().isNotEmpty()) return false
+        return classifyTransaction(tx) != TransactionKind.CONSUMPTION_EXPENSE
     }
 
     fun looksLikeMisclassifiedInvestment(tx: TransactionEntity): Boolean {
@@ -306,7 +336,7 @@ object FinancialAnalyticsEngine {
         val catLower = tx.category.lowercase(Locale.US)
         val noteLower = tx.note.lowercase(Locale.US)
         val isGenericCat = catLower !in setOf("investment", "investments", "savings", "savings & investments", "savings and investments")
-        val matchesInv = INVESTMENT_KEYWORDS.any { noteLower.contains(it) }
+        val matchesInv = INVESTMENT_REGEXES.any { it.containsMatchIn(noteLower) }
         return isGenericCat && matchesInv
     }
 
@@ -1093,7 +1123,17 @@ object FinancialAnalyticsEngine {
     ): List<DuplicateTransactionGroup> {
         val emiTxs = transactions
             .distinctBy { it.id }
-            .filter { !it.isIncome && classifyTransaction(it) == TransactionKind.LOAN_EMI_REPAYMENT }
+            .filter { tx ->
+                !tx.isIncome && (
+                    classifyTransaction(tx) == TransactionKind.LOAN_EMI_REPAYMENT ||
+                        loans.any { l ->
+                            l.name.isNotBlank() &&
+                                tx.note.contains(l.name, ignoreCase = true) &&
+                                l.emi > 0.0 &&
+                                abs(tx.amount - l.emi) < 0.01
+                        }
+                    )
+            }
 
         return emiTxs.groupBy { tx ->
             val d = tx.date.trim().take(10)

@@ -51,7 +51,7 @@ fun DebtBottomSheetHost(
     onSaveLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (Long) -> Unit = {},
     onPayEmi: (LoanEntity, Double, Double, String, String) -> Unit,
-    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double) -> Unit)? = null,
+    onPayEmiDetailed: ((LoanEntity, Double, Double, String, String, Double, Double, Double?) -> Unit)? = null,
     onSaveCard: (CreditCardEntity) -> Unit,
     onPayCard: (CreditCardEntity, Double, Boolean, String, String) -> Unit,
     onAddCardOutstanding: (CreditCardEntity, Double, String, String, String, Boolean) -> Unit,
@@ -553,6 +553,7 @@ fun DebtBottomSheetHost(
             is DebtSheetState.PayEmi -> {
                 val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
                 var emiAmt by remember { mutableStateOf(sheet.loan.emi.toString()) }
+                var manualInterestAmt by remember { mutableStateOf("") }
                 var extraAmt by remember { mutableStateOf("0") }
                 var chargesAmt by remember { mutableStateOf("0") }
                 var insuranceAmt by remember { mutableStateOf("0") }
@@ -561,8 +562,17 @@ fun DebtBottomSheetHost(
                 var err by remember { mutableStateOf("") }
 
                 val parsedEmi = emiAmt.toDoubleOrNull() ?: 0.0
-                val estInterest = MoneyUtils.round2(min(parsedEmi, sheet.loan.outstanding * sheet.loan.interestRate / 1200.0))
-                val estPrincipal = MoneyUtils.round2(max(0.0, MoneyUtils.subMoney(parsedEmi, estInterest)))
+                val parsedManualInterest = manualInterestAmt.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                val formulaInterest = MoneyUtils.round2(
+                    min(max(0.0, parsedEmi), max(0.0, sheet.loan.outstanding) * sheet.loan.interestRate / 1200.0)
+                )
+                val usingStatementInterest = parsedManualInterest != null && parsedManualInterest >= 0.0 && parsedManualInterest <= parsedEmi
+                val effectiveInterest = if (parsedManualInterest != null && parsedManualInterest >= 0.0 && parsedManualInterest <= parsedEmi) {
+                    MoneyUtils.round2(parsedManualInterest)
+                } else {
+                    formulaInterest
+                }
+                val effectivePrincipal = MoneyUtils.round2(max(0.0, MoneyUtils.subMoney(parsedEmi, effectiveInterest)))
 
                 Text("Pay EMI: ${sheet.loan.name}", style = MaterialTheme.typography.headlineSmall)
                 if (parsedEmi > 0.0) {
@@ -571,28 +581,48 @@ fun DebtBottomSheetHost(
                         shape = RoundedCornerShape(14.dp),
                         color = mc.surfacePill
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "Est. Principal: ${MoneyUtils.formatMoney(estPrincipal, uiState.currency)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = mc.income,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Est. Interest: ${MoneyUtils.formatMoney(estInterest, uiState.currency)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = mc.warning,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${if (usingStatementInterest) "Principal" else "Est. Principal"}: ${MoneyUtils.formatMoney(effectivePrincipal, uiState.currency)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = mc.income,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${if (usingStatementInterest) "Statement Int." else "Est. Interest"}: ${MoneyUtils.formatMoney(effectiveInterest, uiState.currency)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = mc.warning,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (usingStatementInterest) {
+                                Text(
+                                    text = "Using exact interest from your lender statement instead of formula estimate.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.mutedText
+                                )
+                            }
                         }
                     }
                 }
                 MoneyTextField(emiAmt, { emiAmt = it }, "EMI amount", keyboardType = KeyboardType.Decimal)
+                MoneyTextField(
+                    value = manualInterestAmt,
+                    onValueChange = { manualInterestAmt = it },
+                    label = "Interest from lender statement (optional)",
+                    placeholder = "Leave blank to use estimate (${MoneyUtils.formatMoney(formulaInterest, uiState.currency)})",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("emi_manual_interest_input")
+                )
                 MoneyTextField(extraAmt, { extraAmt = it }, "Extra principal prepayment (optional)", keyboardType = KeyboardType.Decimal)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MoneyTextField(chargesAmt, { chargesAmt = it }, "Other charges", placeholder = "0", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
@@ -615,21 +645,28 @@ fun DebtBottomSheetHost(
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Confirm payment", onClick = {
                     val a = emiAmt.toDoubleOrNull()
+                    val manualRaw = manualInterestAmt.trim()
+                    val manualInt = if (manualRaw.isEmpty()) null else manualRaw.toDoubleOrNull()
                     val x = max(0.0, extraAmt.toDoubleOrNull() ?: 0.0)
                     val ch = max(0.0, chargesAmt.toDoubleOrNull() ?: 0.0)
                     val ins = max(0.0, insuranceAmt.toDoubleOrNull() ?: 0.0)
-                    if (a == null || a <= 0) err = "Enter the EMI amount."
-                    else if (onPayEmiDetailed != null) {
-                        onPayEmiDetailed(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey, ch, ins)
-                    } else {
-                        onPayEmi(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey)
+                    when {
+                        a == null || a <= 0 -> err = "Enter the EMI amount."
+                        manualRaw.isNotEmpty() && (manualInt == null || manualInt < 0.0 || manualInt > a) ->
+                            err = "Interest from statement must be between 0 and the EMI amount."
+                        onPayEmiDetailed != null -> {
+                            onPayEmiDetailed(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey, ch, ins, manualInt)
+                        }
+                        else -> {
+                            onPayEmi(sheet.loan, a, x, date.ifBlank { MoneyUtils.todayYmd() }, paidFromKey)
+                        }
                     }
                 })
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = mc.mutedText) }
             }
             is DebtSheetState.PayCard -> {
                 val bankOptions = remember(uiState.accounts) { uiState.bankAccountOptionsOnly() }
-                var payAmt by remember { mutableStateOf(sheet.card.outstanding.toString()) }
+                var payAmt by remember { mutableStateOf(max(0.0, sheet.card.outstanding).toString()) }
                 var paidFromKey by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull()?.key ?: "") }
                 var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
                 var logLedger by remember { mutableStateOf(true) }
