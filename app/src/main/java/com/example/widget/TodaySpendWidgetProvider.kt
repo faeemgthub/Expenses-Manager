@@ -79,44 +79,8 @@ class TodaySpendWidgetProvider : AppWidgetProvider() {
         WidgetRefreshScheduler.cancelMidnightRollover(context)
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        val appCtx = context.applicationContext
-        when (intent.action) {
-            ACTION_REFRESH_WIDGET -> {
-                val mgr = AppWidgetManager.getInstance(appCtx)
-                val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodaySpendWidgetProvider::class.java))
-                if (ids.isNotEmpty()) {
-                    onUpdate(appCtx, mgr, ids)
-                }
-            }
-            ACTION_MIDNIGHT_REFRESH -> {
-                val mgr = AppWidgetManager.getInstance(appCtx)
-                val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodaySpendWidgetProvider::class.java))
-                if (ids.isNotEmpty()) {
-                    WidgetRefreshScheduler.scheduleMidnightRollover(appCtx)
-                    onUpdate(appCtx, mgr, ids)
-                }
-            }
-            ACTION_TOGGLE_HIDE_BALANCES -> {
-                val pendingResult = goAsync()
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    try {
-                        val prefsRepo = PreferencesRepository(appCtx)
-                        val cur = prefsRepo.getSnapshot()
-                        prefsRepo.setHideBalances(!cur.hideBalances)
-                        val mgr = AppWidgetManager.getInstance(appCtx)
-                        val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodaySpendWidgetProvider::class.java))
-                        if (ids.isNotEmpty()) {
-                            renderWidgets(appCtx, mgr, ids)
-                        }
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
-            }
-        }
-    }
+    // Custom widget actions (refresh, midnight rollover, hide-balances toggle) are handled
+    // exclusively by the non-exported WidgetActionReceiver via explicit immutable PendingIntents.
 
     companion object {
         const val ACTION_REFRESH_WIDGET = "com.example.widget.ACTION_REFRESH_WIDGET"
@@ -457,7 +421,8 @@ class TodaySpendWidgetProvider : AppWidgetProvider() {
             widgetId: Int,
             actionCode: Int
         ): PendingIntent {
-            val intent = Intent(context, TodaySpendWidgetProvider::class.java).apply {
+            val intent = Intent(context, WidgetActionReceiver::class.java).apply {
+                setPackage(context.packageName)
                 action = actionName
                 data = Uri.parse("expensemanager://widget-action/$widgetId/$actionName")
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)

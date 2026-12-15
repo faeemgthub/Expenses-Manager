@@ -1,17 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <include domain="database" path="." />
-        <include domain="file" path="datastore/" />
-        <include domain="sharedpref" path="." />
-        <!-- Strictly allowlist only datastore/ under domain="file".
-             Hardware-Keystore-encrypted vault_secure_docs/ and vault_temp/ are excluded from cloud backup;
-             use the passphrase-encrypted Family Vault Migration Bundle for cross-device migration. -->
+        <!-- Exclude Room database, PIN/passcode DataStore, SharedPreferences, and Keystore-encrypted
+             Family Vault directories from Android cloud backup (API 31+).
+             Use the passphrase-encrypted AES-256 Backup / Family Vault Migration Bundle instead. -->
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="vault_secure_docs/" />
+        <exclude domain="file" path="vault_temp/" />
+        <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
-        <include domain="database" path="." />
-        <include domain="file" path="datastore/" />
-        <include domain="sharedpref" path="." />
-        <!-- Hardware-Keystore-encrypted vault_secure_docs/ and vault_temp/ are excluded by the allowlist above. -->
+        <!-- Exclude Room database, PIN/passcode DataStore, SharedPreferences, and Keystore-encrypted
+             Family Vault directories from unencrypted device-to-device transfer;
+             migrate securely via the passphrase-encrypted Backup Bundle. -->
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="vault_secure_docs/" />
+        <exclude domain="file" path="vault_temp/" />
+        <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

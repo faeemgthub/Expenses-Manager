@@ -30,10 +30,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Reschedule recurring bill reminders and refresh Home screen widget after device reboot -->
+        <!-- Reschedule recurring bill reminders and refresh Home screen widget after device reboot.
+             System UID still delivers protected BOOT_COMPLETED/MY_PACKAGE_REPLACED broadcasts when exported=false. -->
         <receiver
             android:name=".domain.BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -55,21 +56,23 @@
             android:name=".domain.UpdateInstallReceiver"
             android:exported="false" />
 
-        <!-- Home Screen Widget: Today's Spending + Quick Add -->
+        <!-- Home Screen Widget: Today's Spending + Quick Add (only standard APPWIDGET_UPDATE exported) -->
         <receiver
             android:name=".widget.TodaySpendWidgetProvider"
             android:exported="true"
             android:label="@string/widget_today_spend_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.widget.ACTION_REFRESH_WIDGET" />
-                <action android:name="com.example.widget.ACTION_TOGGLE_HIDE_BALANCES" />
-                <action android:name="com.example.widget.ACTION_MIDNIGHT_REFRESH" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/today_spend_widget_info" />
         </receiver>
+
+        <!-- Non-exported Receiver for Private Widget Actions (Refresh, Midnight Rollover, Hide Balances) -->
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

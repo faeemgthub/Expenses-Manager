@@ -157,6 +157,15 @@ fun AddEditTransactionSheetContent(
             }
         }
 
+        if (editing == null && editingTransfer == null && onScanReceipt != null) {
+            Text(
+                text = "Receipt OCR runs on-device; ML Kit may send anonymous usage metrics to Google.",
+                style = MaterialTheme.typography.labelSmall,
+                color = mcSheet.mutedText,
+                modifier = Modifier.testTag("sheet_ocr_telemetry_notice")
+            )
+        }
+
         // Clean 3-way Fintech Segmented Selector (Expense | Income | Transfer)
         val primaryModes = if (editing == null) {
             listOf(

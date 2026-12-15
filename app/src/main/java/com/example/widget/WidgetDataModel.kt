@@ -396,7 +396,8 @@ object WidgetRefreshScheduler {
     }
 
     private fun midnightPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context, TodaySpendWidgetProvider::class.java).apply {
+        val intent = Intent(context, WidgetActionReceiver::class.java).apply {
+            setPackage(context.packageName)
             action = TodaySpendWidgetProvider.ACTION_MIDNIGHT_REFRESH
         }
         return PendingIntent.getBroadcast(

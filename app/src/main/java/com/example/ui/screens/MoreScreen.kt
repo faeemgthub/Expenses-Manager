@@ -305,7 +305,7 @@ fun MoreScreen(
                 FintechSettingsRow(
                     icon = Icons.Rounded.DocumentScanner,
                     title = "Receipt Scanner (OCR)",
-                    subtitle = "Extract amount & merchant from photo",
+                    subtitle = "On-device scan · OCR may send anonymous usage metrics to Google",
                     iconTint = mc.income,
                     onClick = onScanReceipt,
                     modifier = Modifier.testTag("more_row_ocr")
@@ -446,6 +446,37 @@ fun MoreScreen(
                     onClick = { sheet = MoreSheetState.AppUpdates },
                     modifier = Modifier.testTag("more_row_updates")
                 )
+                FintechHairlineDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("more_privacy_telemetry_notice"),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = "Privacy and telemetry notice",
+                        tint = mc.mutedText,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Privacy & OCR Telemetry",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Your database and PIN preferences stay on-device and are excluded from cloud backup. Receipt OCR runs on-device, but ML Kit may send anonymous usage metrics to Google.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
             }
         }
     }

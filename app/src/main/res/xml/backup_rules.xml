@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <include domain="database" path="." />
-    <include domain="file" path="datastore/" />
-    <include domain="sharedpref" path="." />
-    <!-- Strictly allowlist only datastore/ under domain="file".
-         Hardware-Keystore-encrypted vault_secure_docs/ and vault_temp/ are therefore excluded
-         from Android Auto Backup; migrate Family Vault securely via the passphrase-encrypted Migration Bundle. -->
+    <!-- Exclude Room database, PIN/passcode DataStore, SharedPreferences, and Keystore-encrypted
+         Family Vault directories from Android Auto Backup (API 24-30) so unencrypted financial
+         records and PIN preferences never leave the device via cloud backup.
+         Use the passphrase-encrypted AES-256 Backup / Family Vault Migration Bundle instead. -->
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="vault_secure_docs/" />
+    <exclude domain="file" path="vault_temp/" />
+    <exclude domain="sharedpref" path="." />
 </full-backup-content>

@@ -11,7 +11,9 @@ import kotlin.coroutines.resume
 
 /**
  * On-device ML Kit Receipt OCR helper. Processes images selected via the zero-permission
- * Android Photo Picker completely offline and extracts total amount, merchant, date, and category.
+ * Android Photo Picker locally on-device to extract total amount, merchant, date, and category.
+ * Note: Google ML Kit's bundled runtime may send anonymous usage metrics to Google; this is
+ * disclosed to the user in-app alongside the Scan button and under More -> About.
  */
 object ReceiptOcrHelper {
 

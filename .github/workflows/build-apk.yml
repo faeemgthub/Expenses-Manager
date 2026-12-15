@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Signed Release APK
 
 on:
   push:
@@ -34,36 +34,44 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore cached signing keystore fallback (if repo keystore is absent)
-        if: hashFiles('debug.keystore.base64') == ''
-        uses: actions/cache@v4
-        with:
-          path: debug.keystore
-          key: expense-manager-signing-keystore-v2
-
-      - name: Restore permanent signing keystore (preserves app data on updates)
+      - name: Decode private release keystore from CI secrets
         id: sign
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > debug.keystore
-            echo "Using signing keystore from ANDROID_KEYSTORE_BASE64 secret"
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            echo "Using permanent repository signing keystore (debug.keystore.base64)"
-          elif [ ! -f debug.keystore ]; then
-            echo "Generating new fallback debug.keystore (will be cached)"
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          else
-            echo "Using cached debug.keystore"
+          if [ -z "$RELEASE_KEYSTORE_B64" ] || [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::error::Missing release signing secrets. Configure RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD in GitHub repository Settings -> Secrets and variables -> Actions (see RELEASE_SIGNING.md). Never sign releases with debug.keystore."
+            exit 1
           fi
-          CERT_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA256:/ {print $2; exit}')
-          echo "Signing SHA256: ${CERT_SHA256}"
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-upload-key.jks"
+          printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          CERT_SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$RELEASE_STORE_PASSWORD" -alias upload | awk '/SHA256:/ {print $2; exit}')
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Could not read SHA-256 fingerprint for key alias 'upload' in RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+          echo "Release Signing SHA256: ${CERT_SHA256}"
           echo "sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.AuditRegressionUnitTest" \
+            --tests "com.example.ClassificationReversibilityAndEmiInterestTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.FamilyVaultUnitTest" \
+            --tests "com.example.FinancialLogicUnitTest" \
+            --tests "com.example.InsuranceLogicUnitTest" \
+            --tests "com.example.MasterAuditVerificationTest" \
+            --tests "com.example.MoneyOverviewWidgetTest" \
+            --tests "com.example.ReadinessScoringUnitTest" \
+            --tests "com.example.SecurityAndFinancialHardeningTest" \
+            --tests "com.example.VaultPdfDossierUnitTest" \
+            --no-daemon --stacktrace
 
       - name: Compute auto-incrementing version metadata
         id: meta
@@ -75,24 +83,33 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK (arm64-v8a, R8 minified)
+        id: apk
+        env:
+          KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          gradle :app:assembleDebug \
+          gradle :app:assembleRelease \
             -PappVersionCode="${{ steps.meta.outputs.version_code }}" \
             -PappVersionName="${{ steps.meta.outputs.version_name }}" \
             -PappCommitSha="${{ steps.meta.outputs.short_sha }}" \
             -PappGitHubRepo="${{ github.repository }}" \
             --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk ExpenseManager.apk
+          cp app/build/outputs/apk/release/app-release.apk ExpenseManager.apk
+          APK_SHA256=$(sha256sum ExpenseManager.apk | awk '{print toupper($1)}')
+          echo "Release APK SHA256: ${APK_SHA256}"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Generate in-app update manifest
         env:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           SIGNING_SHA256: ${{ steps.sign.outputs.sha256 }}
+          APK_SHA256: ${{ steps.apk.outputs.apk_sha256 }}
         run: |
           python3 - <<'PY'
           import json, os, datetime
-          msg = (os.environ.get("COMMIT_MSG") or "Latest build from GitHub").splitlines()[0][:140]
+          msg = (os.environ.get("COMMIT_MSG") or "Latest release build from GitHub").splitlines()[0][:140]
           manifest = {
               "versionCode": int("${{ steps.meta.outputs.version_code }}"),
               "versionName": "${{ steps.meta.outputs.version_name }}",
@@ -100,26 +117,34 @@ jobs:
               "commitMessage": msg,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "apkName": "ExpenseManager.apk",
-              "signingSha256": os.environ.get("SIGNING_SHA256", "")
+              "signingSha256": os.environ.get("SIGNING_SHA256", ""),
+              "apkSha256": os.environ.get("APK_SHA256", "")
           }
           with open("update-manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
           PY
 
-      - name: Upload APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ExpenseManager-APK
+          name: ExpenseManager-Release-APK
           path: ExpenseManager.apk
           if-no-files-found: error
 
-      - name: Publish APK & Update Manifest to Latest Release
+      - name: Upload R8 ProGuard mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExpenseManager-R8-Mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
+      - name: Publish Release APK & Update Manifest to Latest Release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHORT_KEY=$(echo "${{ steps.sign.outputs.sha256 }}" | cut -c1-17)
-          NOTES="Version ${{ steps.meta.outputs.version_name }} (build ${{ steps.meta.outputs.version_code }}, commit ${{ steps.meta.outputs.short_sha }}, key ${SHORT_KEY})."
+          NOTES="Signed Release v${{ steps.meta.outputs.version_name }} (build ${{ steps.meta.outputs.version_code }}, commit ${{ steps.meta.outputs.short_sha }}, arm64-v8a, key ${SHORT_KEY})."
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --title "Expense Manager v${{ steps.meta.outputs.version_name }}" --notes "$NOTES"
             gh release upload latest ExpenseManager.apk update-manifest.json --clobber
@@ -127,4 +152,11 @@ jobs:
             gh release create latest ExpenseManager.apk update-manifest.json \
               --title "Expense Manager v${{ steps.meta.outputs.version_name }}" \
               --notes "$NOTES"
+          fi
+
+      - name: Shred temporary release keystore
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/release-upload-key.jks" ]; then
+            shred -u "${RUNNER_TEMP}/release-upload-key.jks" 2>/dev/null || rm -f "${RUNNER_TEMP}/release-upload-key.jks"
           fi
