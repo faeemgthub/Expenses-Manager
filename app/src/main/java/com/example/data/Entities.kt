@@ -169,3 +169,19 @@ data class NetWorthSnapshotEntity(
     val netWorth: Double,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "assets",
+    indices = [Index(value = ["linkedLoanId"], name = "index_assets_linkedLoanId")]
+)
+data class AssetEntity(
+    @PrimaryKey val id: Long,
+    val name: String,
+    val category: String = "Other", // Property, Vehicle, Gold, Fixed Deposit, PPF, EPF, NPS, Mutual Funds, Other
+    val currentValue: Double,
+    val lastUpdatedDate: String = "", // YYYY-MM-DD
+    val linkedLoanId: Long? = null,
+    val notes: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

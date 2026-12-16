@@ -35,6 +35,18 @@ object MoneyUtils {
         CategoryEntity(CATEGORY_SAVINGS_INVESTMENTS, "📈", "#0EA5E9", 0.0, 7)
     )
 
+    val ASSET_CATEGORIES = listOf(
+        "Property",
+        "Vehicle",
+        "Gold",
+        "Fixed Deposit",
+        "PPF",
+        "EPF",
+        "NPS",
+        "Mutual Funds",
+        "Other"
+    )
+
     val CATEGORY_COLORS = listOf(
         "Orange" to "#F97316",
         "Blue" to "#3B82F6",
@@ -213,6 +225,24 @@ object MoneyUtils {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Parses user-entered decimal or currency-formatted strings (e.g., "1,00,000.50", "₹ 25,000")
+     * safely without failing on locale grouping commas or leading currency symbols.
+     */
+    fun parseDecimalInput(raw: String): Double? {
+        val cleaned = raw.trim()
+            .replace(",", "")
+            .replace("_", "")
+            .replace(" ", "")
+            .replace("₹", "")
+            .replace("$", "")
+            .replace("€", "")
+            .replace("£", "")
+        if (cleaned.isEmpty()) return null
+        val parsed = cleaned.toDoubleOrNull() ?: return null
+        return if (parsed.isNaN() || parsed.isInfinite()) null else parsed
     }
 
     private class ExprParser(private val s: String) {
@@ -647,9 +677,9 @@ object MoneyUtils {
         return tx.tags.split(",").any { it.trim().equals("card-payment", ignoreCase = true) }
     }
 
-    /** True if a transaction is a true operating expense (excludes income and credit card bill repayments). */
+    /** True if a transaction is a true spending-category expense (excludes income, transfers, investments, loan EMIs, and card bills). */
     fun isOperatingExpense(tx: TransactionEntity): Boolean =
-        !tx.isIncome && !isCardBillPayment(tx)
+        FinancialAnalyticsEngine.isSpendingCategoryTransaction(tx)
 
     /** Extracts the linked credit card id from tags such as "card-payment,card:3". */
     fun extractCardIdFromTags(tags: String): Long? {
@@ -926,12 +956,40 @@ object MoneyUtils {
             append("</Row>\n")
         }
 
-        val totalIncome = transactions.filter { it.isIncome }.fold(BigDecimal.ZERO) { acc, tx ->
-            acc.add(BigDecimal.valueOf(tx.amount))
-        }.setScale(2, RoundingMode.HALF_UP).toDouble()
-        val totalExpense = transactions.filter { isOperatingExpense(it) }.fold(BigDecimal.ZERO) { acc, tx ->
-            acc.add(BigDecimal.valueOf(tx.amount))
-        }.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val uniqueTxs = transactions.distinctBy { it.id }
+        val totalIncome = uniqueTxs
+            .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INCOME }
+            .fold(BigDecimal.ZERO) { acc, tx -> acc.add(BigDecimal.valueOf(round2(tx.amount))) }
+            .setScale(2, RoundingMode.HALF_UP).toDouble()
+        var consumptionTotal = BigDecimal.ZERO
+        var refundTotal = BigDecimal.ZERO
+        var loanInterestTotal = BigDecimal.ZERO
+        var loanPrincipalTotal = BigDecimal.ZERO
+        var insuranceTotal = BigDecimal.ZERO
+        var investmentTotal = BigDecimal.ZERO
+        var cardBillsTotal = BigDecimal.ZERO
+        uniqueTxs.forEach { tx ->
+            val amt = BigDecimal.valueOf(round2(tx.amount))
+            when (FinancialAnalyticsEngine.classifyTransaction(tx)) {
+                TransactionKind.CONSUMPTION_EXPENSE -> consumptionTotal = consumptionTotal.add(amt)
+                TransactionKind.INSURANCE_PREMIUM -> insuranceTotal = insuranceTotal.add(amt)
+                TransactionKind.LOAN_EMI_REPAYMENT -> {
+                    val split = FinancialAnalyticsEngine.splitLoanEmiPaymentDetailed(tx, loans)
+                    loanInterestTotal = loanInterestTotal.add(BigDecimal.valueOf(addMoney(split.interest, split.charges)))
+                    loanPrincipalTotal = loanPrincipalTotal.add(BigDecimal.valueOf(split.principal))
+                }
+                TransactionKind.INVESTMENT_CONTRIBUTION -> investmentTotal = investmentTotal.add(amt)
+                TransactionKind.CREDIT_CARD_PAYMENT -> cardBillsTotal = cardBillsTotal.add(amt)
+                TransactionKind.REFUND -> refundTotal = refundTotal.add(amt)
+                else -> Unit
+            }
+        }
+        val netConsumption = consumptionTotal.subtract(refundTotal).max(BigDecimal.ZERO)
+        val totalExpense = netConsumption.add(insuranceTotal).add(loanInterestTotal)
+            .setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalLoanPrincipal = loanPrincipalTotal.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalInvestments = investmentTotal.setScale(2, RoundingMode.HALF_UP).toDouble()
+        val totalCardBills = cardBillsTotal.setScale(2, RoundingMode.HALF_UP).toDouble()
         val totalLiquid = accounts.fold(BigDecimal.ZERO) { acc, a ->
             acc.add(BigDecimal.valueOf(a.balance))
         }.setScale(2, RoundingMode.HALF_UP).toDouble()
@@ -953,6 +1011,9 @@ object MoneyUtils {
             append(rowXml(listOf("Metric" to false, "Value (${currencyCode(currency)})" to false)))
             append(rowXml(listOf("Total Income" to false, totalIncome.toString() to true)))
             append(rowXml(listOf("Total Expenses" to false, totalExpense.toString() to true)))
+            append(rowXml(listOf("Loan Principal Repaid" to false, totalLoanPrincipal.toString() to true)))
+            append(rowXml(listOf("Investments & Savings" to false, totalInvestments.toString() to true)))
+            append(rowXml(listOf("Card Bill Settlements" to false, totalCardBills.toString() to true)))
             append(rowXml(listOf("Net Cashflow" to false, subMoney(totalIncome, totalExpense).toString() to true)))
             append(rowXml(listOf("Bank & Cash Balance" to false, totalLiquid.toString() to true)))
             append(rowXml(listOf("Credit Card Outstanding" to false, totalCardDebt.toString() to true)))
@@ -963,7 +1024,7 @@ object MoneyUtils {
             // Sheet 2: Transactions
             append(" <Worksheet ss:Name=\"Transactions\">\n  <Table>\n")
             append(rowXml(listOf("Date" to false, "Type" to false, "Category" to false, "Note" to false, "Tags" to false, "Amount" to false)))
-            transactions.sortedByDescending { it.date }.forEach { tx ->
+            uniqueTxs.sortedByDescending { it.date }.forEach { tx ->
                 append(
                     rowXml(
                         listOf(

@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.AccountEntity
+import com.example.data.AssetEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
@@ -19,6 +20,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class TransactionKind(val label: String) {
     INCOME("Income"),
@@ -100,7 +102,17 @@ data class PeriodFinancialSummary(
     val reimbursementsTotal: Double = 0.0,
     /** True when one or more historical EMIs lacked stored principal/interest splits and could not be verified. */
     val hasEstimatedLoanSplits: Boolean = false,
-    val estimatedLoanSplitCount: Int = 0
+    val estimatedLoanSplitCount: Int = 0,
+    /** Number of EMI transactions in the period that have NO stored split (interest missing -> savings rate is only an upper bound). */
+    val missingInterestEmiCount: Int = 0
+)
+
+data class SavingsRateTrustDisplay(
+    val label: String,
+    val note: String?,
+    val isAmberWarning: Boolean,
+    val isDeficit: Boolean,
+    val missingInterestEmiCount: Int
 )
 
 data class NetWorthBreakdown(
@@ -114,10 +126,11 @@ data class NetWorthBreakdown(
     val payables: Double,
     val vaultUnlinkedLiabilities: Double,
     val totalLiabilities: Double,
-    val netWorth: Double
+    val netWorth: Double,
+    val recordedAssets: Double = 0.0
 ) {
     companion object {
-        val EMPTY = NetWorthBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        val EMPTY = NetWorthBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     }
 }
 
@@ -210,6 +223,65 @@ data class MonthComparisonRow(
     val insurance: Double,
     val totalOutflow: Double,
     val netCashFlow: Double
+)
+
+data class RecurringCommitmentAnalysisRow(
+    val id: String,
+    val title: String,
+    val group: String,
+    val category: String,
+    val monthlyCost: Double,
+    val annualCost: Double,
+    val dueDay: Int,
+    val isPaidThisMonth: Boolean
+)
+
+data class SubscriptionRecurringAnalysis(
+    val items: List<RecurringCommitmentAnalysisRow>,
+    val totalMonthlyCommitment: Double,
+    val totalAnnualizedCommitment: Double,
+    val recurringBillsMonthly: Double,
+    val loanEmisMonthly: Double,
+    val cardDuesMonthly: Double,
+    val insuranceMonthlyEq: Double,
+    val paidCount: Int,
+    val pendingCount: Int
+)
+
+data class CashFlowForecastMonth(
+    val year: Int,
+    val month: Int,
+    val monthLabel: String,
+    val estimatedIncome: Double,
+    val scheduledCommitments: Double,
+    val estimatedOtherSpend: Double,
+    val estimatedNetCashFlow: Double,
+    val projectedClosingLiquidBalance: Double,
+    val isEstimate: Boolean = true
+)
+
+data class CashFlowForecastReport(
+    val startingLiquidBalance: Double,
+    val historicalMonthsUsed: Int,
+    val averageMonthlyIncome: Double,
+    val averageMonthlyVariableSpend: Double,
+    val months: List<CashFlowForecastMonth>,
+    val basisSummary: String
+)
+
+data class FinancialHealthDashboard(
+    val overallScore: Int,
+    val ratingLabel: String,
+    val hasEnoughData: Boolean,
+    val savingsRatePercent: Double?,
+    val emergencyMonthsCovered: Double,
+    val monthlyIncome: Double,
+    val monthlyEmiBurden: Double,
+    val emiToIncomePercent: Double?,
+    val creditCardUtilizationPercent: Double?,
+    val activeInsuranceCount: Int,
+    val dataQualityIssues: Int,
+    val observations: List<String>
 )
 
 /**
@@ -488,14 +560,105 @@ object FinancialAnalyticsEngine {
             ?.toDoubleOrNull()
     }
 
+    fun extractInterestSource(tags: String): String? {
+        val tok = tags.split(",")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("interest_src:", ignoreCase = true) }
+            ?: return null
+        return tok.substringAfter(":").trim().lowercase(Locale.US).ifBlank { null }
+    }
+
+    fun hasStoredEmiSplit(tx: TransactionEntity): Boolean {
+        if (tx.principalPart > 0.005 || tx.interestPart > 0.005 || tx.chargesPart > 0.005) return true
+        val src = extractInterestSource(tx.tags)
+        return src == "statement" || src == "estimated" || src == "formula"
+    }
+
+    /**
+     * Reconstructs a loan's historical balance just prior to [tx] by starting from [loan.outstanding]
+     * and adding back principal paid on the same loan in transactions occurring after [tx], unless
+     * a reliable `bal_before:<amount>` tag is already stored on [tx].
+     * Estimates reducing-balance monthly interest using [loan.interestRate] at that date.
+     */
+    fun estimateLoanEmiSplitAtDate(
+        tx: TransactionEntity,
+        loan: LoanEntity,
+        allTransactions: List<TransactionEntity> = emptyList()
+    ): LoanEmiSplitResult {
+        val amt = MoneyUtils.round2(tx.amount)
+        val charges = MoneyUtils.round2(tx.chargesPart.coerceAtLeast(0.0))
+        val netAmt = max(0.0, MoneyUtils.subMoney(amt, charges))
+        val txDate = tx.date.trim().take(10)
+
+        val storedBalBefore = extractTagDouble(tx.tags, "bal_before:")?.takeIf { it > 0.01 }
+        val reconstructedBalBefore = storedBalBefore ?: run {
+            val tagLoanId = extractLoanIdFromTags(tx.tags)
+            val txAlreadyAdjustsThisLoan = !BalanceLedgerCalculator.hasNoBalanceTag(tx.tags) &&
+                !BalanceLedgerCalculator.hasLoanNoBalanceTag(tx.tags) &&
+                tagLoanId == loan.id
+
+            val subsequentPrincipal = allTransactions
+                .distinctBy { it.id }
+                .filter { other ->
+                    if (other.id == tx.id || other.isIncome) return@filter false
+                    if (BalanceLedgerCalculator.hasNoBalanceTag(other.tags) || BalanceLedgerCalculator.hasLoanNoBalanceTag(other.tags)) {
+                        return@filter false
+                    }
+                    val otherLoanId = extractLoanIdFromTags(other.tags)
+                    if (otherLoanId != loan.id) return@filter false
+                    val od = other.date.trim().take(10)
+                    od > txDate || (od == txDate && other.id > tx.id)
+                }
+                .fold(0.0) { acc, other ->
+                    MoneyUtils.addMoney(acc, BalanceLedgerCalculator.resolveLoanPrincipalEffect(other))
+                }
+
+            val selfPriorPrincipal = if (txAlreadyAdjustsThisLoan) {
+                BalanceLedgerCalculator.resolveLoanPrincipalEffect(tx)
+            } else 0.0
+
+            MoneyUtils.addMoney(
+                loan.outstanding.coerceAtLeast(0.0),
+                MoneyUtils.addMoney(subsequentPrincipal, selfPriorPrincipal)
+            )
+        }
+
+        if (netAmt <= 0.005) {
+            return LoanEmiSplitResult(
+                principal = 0.0,
+                interest = 0.0,
+                charges = charges,
+                isEstimated = true,
+                outstandingBefore = reconstructedBalBefore,
+                outstandingAfter = reconstructedBalBefore
+            )
+        }
+
+        val comp = BalanceLedgerCalculator.computeLoanEmiSplit(
+            balanceBefore = reconstructedBalBefore,
+            annualRate = loan.interestRate,
+            emiAmount = netAmt,
+            manualInterestOverride = null
+        )
+        return LoanEmiSplitResult(
+            principal = comp.principalPart,
+            interest = comp.interestPart,
+            charges = charges,
+            isEstimated = true,
+            outstandingBefore = comp.balanceBefore,
+            outstandingAfter = comp.balanceAfterEmi
+        )
+    }
+
     /**
      * Splits an EMI payment into (principal, interest, charges) with explicit estimation metadata.
      *
      * Rules:
-     * 1. If the transaction stores explicit principal/interest/charges parts, return them as verified (`isEstimated = false`).
+     * 1. If the transaction stores explicit principal/interest/charges parts, return them directly;
+     *    `isEstimated` is true if explicitly tagged `interest_src:estimated`, else false.
      * 2. Else if reliable historical balance (`bal_before:<amount>`) is recorded in tags along with a rate,
      *    compute the reducing-balance split from that historical balance and mark `isEstimated = true`.
-     * 3. NEVER reconstruct historical interest from today's mutated `loan.outstanding` balance; mark
+     * 3. NEVER reconstruct historical interest from today's mutated `loan.outstanding` balance automatically; mark
      *    unsplit legacy EMIs as `isEstimated = true` with `interest = 0.0` so estimated interest is
      *    never presented as verified actual interest.
      */
@@ -506,13 +669,14 @@ object FinancialAnalyticsEngine {
         val amt = MoneyUtils.round2(tx.amount)
         val balBefore = extractTagDouble(tx.tags, "bal_before:")
         val balAfter = extractTagDouble(tx.tags, "bal_after:")
+        val interestSrc = extractInterestSource(tx.tags)
 
         if (tx.principalPart > 0.0 || tx.interestPart > 0.0 || tx.chargesPart > 0.0) {
             return LoanEmiSplitResult(
                 principal = MoneyUtils.round2(tx.principalPart),
                 interest = MoneyUtils.round2(tx.interestPart),
                 charges = MoneyUtils.round2(tx.chargesPart),
-                isEstimated = false,
+                isEstimated = interestSrc == "estimated",
                 outstandingBefore = balBefore,
                 outstandingAfter = balAfter
             )
@@ -641,6 +805,8 @@ object FinancialAnalyticsEngine {
         var cardPurchases = 0.0
         var refunds = 0.0
         var reimbursements = 0.0
+        var cardRefunds = 0.0
+        var bankRefundAndReimbOffset = 0.0
         var bankCashOutflow = 0.0
         var txTransfers = 0.0
         var incomeCount = 0
@@ -648,6 +814,7 @@ object FinancialAnalyticsEngine {
         var loanEmiCount = 0
         var investmentCount = 0
         var estimatedLoanSplitCount = 0
+        var missingInterestEmiCount = 0
 
         for (tx in periodTxs) {
             val amt = MoneyUtils.round2(tx.amount)
@@ -673,6 +840,7 @@ object FinancialAnalyticsEngine {
                     loanInterest = MoneyUtils.addMoney(loanInterest, split.interest)
                     loanCharges = MoneyUtils.addMoney(loanCharges, split.charges)
                     if (split.isEstimated) estimatedLoanSplitCount++
+                    if (!hasStoredEmiSplit(tx)) missingInterestEmiCount++
                     if (!onCreditCard) {
                         bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
                     } else {
@@ -712,11 +880,10 @@ object FinancialAnalyticsEngine {
                 }
                 TransactionKind.REFUND -> {
                     refunds = MoneyUtils.addMoney(refunds, amt)
-                    consumption = max(0.0, MoneyUtils.subMoney(consumption, amt))
                     if (onCreditCard) {
-                        cardPurchases = max(0.0, MoneyUtils.subMoney(cardPurchases, amt))
+                        cardRefunds = MoneyUtils.addMoney(cardRefunds, amt)
                     } else {
-                        bankCashOutflow = max(0.0, MoneyUtils.subMoney(bankCashOutflow, amt))
+                        bankRefundAndReimbOffset = MoneyUtils.addMoney(bankRefundAndReimbOffset, amt)
                     }
                 }
                 TransactionKind.REIMBURSEMENT -> {
@@ -724,11 +891,14 @@ object FinancialAnalyticsEngine {
                     if (!tx.isIncome && !onCreditCard) {
                         bankCashOutflow = MoneyUtils.addMoney(bankCashOutflow, amt)
                     } else if (tx.isIncome && !onCreditCard) {
-                        bankCashOutflow = max(0.0, MoneyUtils.subMoney(bankCashOutflow, amt))
+                        bankRefundAndReimbOffset = MoneyUtils.addMoney(bankRefundAndReimbOffset, amt)
                     }
                 }
             }
         }
+        consumption = max(0.0, MoneyUtils.subMoney(consumption, refunds))
+        cardPurchases = max(0.0, MoneyUtils.subMoney(cardPurchases, cardRefunds))
+        bankCashOutflow = max(0.0, MoneyUtils.subMoney(bankCashOutflow, bankRefundAndReimbOffset))
 
         val periodTransfers = transfers
             .distinctBy { it.id }
@@ -800,13 +970,68 @@ object FinancialAnalyticsEngine {
             refundsTotal = refunds,
             reimbursementsTotal = reimbursements,
             hasEstimatedLoanSplits = estimatedLoanSplitCount > 0,
-            estimatedLoanSplitCount = estimatedLoanSplitCount
+            estimatedLoanSplitCount = estimatedLoanSplitCount,
+            missingInterestEmiCount = missingInterestEmiCount
         )
     }
 
     /**
-     * Single shared definition of Net Worth (Assets - Liabilities) used by Accounts, Reports,
+     * Formats the savings rate with explicit EMI-interest trust semantics:
+     * when one or more EMIs in the period lack stored interest splits, the true expense
+     * may be higher than shown, so the rate is capped with `"up to X%"` in amber with a
+     * clear count note (`"2 EMIs without interest"`) — never a plain green figure.
+     */
+    fun formatSavingsRateTrust(summary: PeriodFinancialSummary): SavingsRateTrustDisplay {
+        if (summary.totalCount == 0) {
+            return SavingsRateTrustDisplay(
+                label = "No data",
+                note = null,
+                isAmberWarning = false,
+                isDeficit = false,
+                missingInterestEmiCount = 0
+            )
+        }
+        val missing = summary.missingInterestEmiCount
+        val missingNote = if (missing > 0) {
+            "$missing ${if (missing == 1) "EMI" else "EMIs"} without interest"
+        } else null
+        val rate = summary.savingsRatePercent
+        if (rate == null) {
+            return SavingsRateTrustDisplay(
+                label = "No income",
+                note = missingNote,
+                isAmberWarning = missing > 0,
+                isDeficit = false,
+                missingInterestEmiCount = missing
+            )
+        }
+        val pct = kotlin.math.round(rate).toInt()
+        if (missing > 0) {
+            val lbl = if (pct < 0) "at least ${abs(pct)}% deficit" else "up to ${pct}%"
+            return SavingsRateTrustDisplay(
+                label = lbl,
+                note = missingNote,
+                isAmberWarning = true,
+                isDeficit = pct < 0,
+                missingInterestEmiCount = missing
+            )
+        }
+        val lbl = if (pct < 0) "${abs(pct)}% deficit" else "${pct}% saved"
+        return SavingsRateTrustDisplay(
+            label = lbl,
+            note = null,
+            isAmberWarning = false,
+            isDeficit = pct < 0,
+            missingInterestEmiCount = 0
+        )
+    }
+
+    /**
+     * Single shared definition of Net Worth (Assets - Liabilities) used by Home, Accounts, Reports,
      * Financial Tools, PDF Reports, and Family Legacy Vault. Deduplicates linked Vault items.
+     *
+     * Net worth = accounts + assets + goals + money to receive (+ unlinked vault assets)
+     *             - loans - cards - money to pay (- unlinked vault liabilities).
      */
     fun computeNetWorth(
         accounts: List<AccountEntity>,
@@ -817,13 +1042,15 @@ object FinancialAnalyticsEngine {
         vaultBanks: List<VaultBankAccount> = emptyList(),
         vaultInvestments: List<VaultInvestment> = emptyList(),
         vaultAssets: List<VaultAsset> = emptyList(),
-        vaultLiabilities: List<VaultLiability> = emptyList()
+        vaultLiabilities: List<VaultLiability> = emptyList(),
+        assets: List<AssetEntity> = emptyList()
     ): NetWorthBreakdown {
         val accountIds = accounts.map { it.id }.toSet()
         val loanIds = loans.map { it.id }.toSet()
         val cardIds = cards.map { it.id }.toSet()
 
         val liquidAssets = accounts.fold(0.0) { acc, a -> MoneyUtils.addMoney(acc, a.balance) }
+        val recordedAssetsTotal = assets.fold(0.0) { acc, a -> MoneyUtils.addMoney(acc, a.currentValue.coerceAtLeast(0.0)) }
         val goalsAssets = goals.fold(0.0) { acc, g -> MoneyUtils.addMoney(acc, g.savedAmount.coerceAtLeast(0.0)) }
         val receivables = ious.filter { !it.isSettled && it.isLent }
             .fold(0.0) { acc, i -> MoneyUtils.addMoney(acc, i.amount.coerceAtLeast(0.0)) }
@@ -846,8 +1073,8 @@ object FinancialAnalyticsEngine {
         }
 
         val totalAssets = MoneyUtils.addMoney(
-            MoneyUtils.addMoney(liquidAssets, goalsAssets),
-            MoneyUtils.addMoney(receivables, vaultExtraAssets)
+            MoneyUtils.addMoney(liquidAssets, recordedAssetsTotal),
+            MoneyUtils.addMoney(goalsAssets, MoneyUtils.addMoney(receivables, vaultExtraAssets))
         )
 
         val loanLiabilities = loans.fold(0.0) { acc, l -> MoneyUtils.addMoney(acc, l.outstanding.coerceAtLeast(0.0)) }
@@ -881,9 +1108,21 @@ object FinancialAnalyticsEngine {
             payables = payables,
             vaultUnlinkedLiabilities = vaultExtraLiabilities,
             totalLiabilities = totalLiabilities,
-            netWorth = netWorth
+            netWorth = netWorth,
+            recordedAssets = recordedAssetsTotal
         )
     }
+
+    /** True when the user tracks active loans but hasn't added any physical/investment assets yet. */
+    fun shouldPromptMissingAssets(
+        assets: List<AssetEntity>,
+        loans: List<LoanEntity>,
+        vaultAssets: List<VaultAsset> = emptyList(),
+        vaultInvestments: List<VaultInvestment> = emptyList()
+    ): Boolean = assets.isEmpty() &&
+        vaultAssets.isEmpty() &&
+        vaultInvestments.isEmpty() &&
+        loans.any { it.outstanding > 0.01 }
 
     /**
      * Builds a truthful Net Worth trend over up to 6 months ending at (viewYear, viewMonth).
@@ -1635,6 +1874,8 @@ object FinancialAnalyticsEngine {
             var inv = 0.0
             var ins = 0.0
             var bankOut = 0.0
+            var consRefunds = 0.0
+            var bankOffsets = 0.0
 
             for (tx in mTxs) {
                 val onCard = isCreditCardMode(tx.paymentMode)
@@ -1660,16 +1901,18 @@ object FinancialAnalyticsEngine {
                         if (!onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
                     }
                     TransactionKind.REFUND -> {
-                        cons = max(0.0, MoneyUtils.subMoney(cons, tx.amount))
-                        if (!onCard) bankOut = max(0.0, MoneyUtils.subMoney(bankOut, tx.amount))
+                        consRefunds = MoneyUtils.addMoney(consRefunds, tx.amount)
+                        if (!onCard) bankOffsets = MoneyUtils.addMoney(bankOffsets, tx.amount)
                     }
                     TransactionKind.REIMBURSEMENT -> {
                         if (!tx.isIncome && !onCard) bankOut = MoneyUtils.addMoney(bankOut, tx.amount)
-                        else if (tx.isIncome && !onCard) bankOut = max(0.0, MoneyUtils.subMoney(bankOut, tx.amount))
+                        else if (tx.isIncome && !onCard) bankOffsets = MoneyUtils.addMoney(bankOffsets, tx.amount)
                     }
                     TransactionKind.INTERNAL_TRANSFER -> Unit
                 }
             }
+            cons = max(0.0, MoneyUtils.subMoney(cons, consRefunds))
+            bankOut = max(0.0, MoneyUtils.subMoney(bankOut, bankOffsets))
             val totalOut = MoneyUtils.round2(bankOut)
             MonthComparisonRow(
                 year = year,
@@ -1710,5 +1953,376 @@ object FinancialAnalyticsEngine {
             .sortedWith(compareByDescending<TransactionEntity> { it.amount }.thenByDescending { it.date }.thenByDescending { it.id })
             .take(limit)
             .toList()
+    }
+
+    /**
+     * Phase 9 (#5): Subscription & Recurring Payment Analyser.
+     * Aggregates active manual recurring bills/subscriptions, active loan EMIs, credit card dues,
+     * and annual/periodic insurance premiums into exact monthly and annualized commitments.
+     */
+    fun computeSubscriptionRecurringAnalysis(
+        recurring: List<RecurringEntity>,
+        loans: List<LoanEntity>,
+        cards: List<CreditCardEntity>,
+        insurances: List<InsuranceEntity>,
+        transactions: List<TransactionEntity>,
+        year: Int,
+        month: Int
+    ): SubscriptionRecurringAnalysis {
+        val ymKey = MoneyUtils.yearMonthKey(year, month)
+        val ymIndex = year * 12 + month
+        val monthTxs = transactions.distinctBy { it.id }.filter { it.date.startsWith(ymKey) }
+        val rows = mutableListOf<RecurringCommitmentAnalysisRow>()
+
+        recurring.forEach { rec ->
+            val paid = rec.lastPostedYearMonth == ymIndex || monthTxs.any {
+                it.note.equals(rec.name, ignoreCase = true) && abs(it.amount - rec.amount) < 1.0
+            }
+            val monthly = MoneyUtils.round2(max(0.0, rec.amount))
+            rows.add(
+                RecurringCommitmentAnalysisRow(
+                    id = "rec_${rec.id}",
+                    title = rec.name,
+                    group = "Bills & Subscriptions",
+                    category = rec.category.ifBlank { "Bills" },
+                    monthlyCost = monthly,
+                    annualCost = MoneyUtils.round2(monthly * 12.0),
+                    dueDay = rec.dayOfMonth.coerceIn(1, 31),
+                    isPaidThisMonth = paid
+                )
+            )
+        }
+
+        loans.filter { it.outstanding > 0.01 && it.emi > 0.0 }.forEach { loan ->
+            val paid = monthTxs.any {
+                it.tags.contains("loan:${loan.id}") || it.note.contains(loan.name, ignoreCase = true)
+            }
+            val monthly = MoneyUtils.round2(loan.emi)
+            rows.add(
+                RecurringCommitmentAnalysisRow(
+                    id = "loan_${loan.id}",
+                    title = "${loan.name} EMI",
+                    group = "Loan EMIs",
+                    category = "Loan EMI",
+                    monthlyCost = monthly,
+                    annualCost = MoneyUtils.round2(monthly * 12.0),
+                    dueDay = loan.dueDay.coerceIn(1, 31),
+                    isPaidThisMonth = paid
+                )
+            )
+        }
+
+        cards.filter { it.outstanding > 0.01 }.forEach { card ->
+            val paid = monthTxs.any {
+                it.tags.contains("card:${card.id}") && MoneyUtils.isCardBillPayment(it)
+            }
+            val monthly = MoneyUtils.round2(if (card.statementBalance > 0.0) card.statementBalance else card.outstanding)
+            rows.add(
+                RecurringCommitmentAnalysisRow(
+                    id = "card_${card.id}",
+                    title = "${card.name} Statement",
+                    group = "Credit Cards",
+                    category = "Credit Card",
+                    monthlyCost = monthly,
+                    annualCost = monthly, // statement balance is current-cycle obligation, not 12x fixed fee
+                    dueDay = card.dueDay.coerceIn(1, 31),
+                    isPaidThisMonth = paid
+                )
+            )
+        }
+
+        insurances.forEach { ins ->
+            val annual = MoneyUtils.round2(InsuranceUtils.annualizedPremium(ins.premiumAmount, ins.frequency))
+            val monthlyEq = MoneyUtils.round2(annual / 12.0)
+            val paid = monthTxs.any { it.tags.contains("ins:${ins.id}") }
+            val dueDay = ins.nextDueDate.trim().take(10).takeIf { it.length == 10 }
+                ?.substring(8, 10)?.toIntOrNull()?.coerceIn(1, 31) ?: 1
+            rows.add(
+                RecurringCommitmentAnalysisRow(
+                    id = "ins_${ins.id}",
+                    title = ins.name,
+                    group = "Insurance",
+                    category = ins.type.ifBlank { "Insurance" },
+                    monthlyCost = monthlyEq,
+                    annualCost = annual,
+                    dueDay = dueDay,
+                    isPaidThisMonth = paid
+                )
+            )
+        }
+
+        val sorted = rows.sortedWith(compareByDescending<RecurringCommitmentAnalysisRow> { it.monthlyCost }.thenBy { it.title })
+        val recBills = sorted.filter { it.group == "Bills & Subscriptions" }.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.monthlyCost) }
+        val loanEmis = sorted.filter { it.group == "Loan EMIs" }.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.monthlyCost) }
+        val cardDues = sorted.filter { it.group == "Credit Cards" }.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.monthlyCost) }
+        val insEq = sorted.filter { it.group == "Insurance" }.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.monthlyCost) }
+        val totalMonthly = sorted.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.monthlyCost) }
+        val totalAnnual = sorted.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, r.annualCost) }
+
+        return SubscriptionRecurringAnalysis(
+            items = sorted,
+            totalMonthlyCommitment = totalMonthly,
+            totalAnnualizedCommitment = totalAnnual,
+            recurringBillsMonthly = recBills,
+            loanEmisMonthly = loanEmis,
+            cardDuesMonthly = cardDues,
+            insuranceMonthlyEq = insEq,
+            paidCount = sorted.count { it.isPaidThisMonth },
+            pendingCount = sorted.count { !it.isPaidThisMonth }
+        )
+    }
+
+    /**
+     * Phase 9 (#6): Cash-Flow Forecasting (explicitly labeled as Estimate).
+     * Never invents synthetic income or spend: averages only recorded ledger months (up to last 6)
+     * plus actual scheduled EMIs, recurring bills, and upcoming insurance renewals.
+     */
+    fun computeCashFlowForecast(
+        accounts: List<AccountEntity>,
+        recurring: List<RecurringEntity>,
+        loans: List<LoanEntity>,
+        cards: List<CreditCardEntity>,
+        insurances: List<InsuranceEntity>,
+        transactions: List<TransactionEntity>,
+        baseYear: Int,
+        baseMonth: Int,
+        horizonMonths: Int = 3
+    ): CashFlowForecastReport {
+        val startBalance = MoneyUtils.round2(accounts.sumOf { it.balance })
+        val uniqueTxs = transactions.distinctBy { it.id }
+
+        // Group real transactions by YYYY-MM (up to last 6 active months)
+        val byMonth = uniqueTxs
+            .filter { it.date.trim().length >= 7 && MoneyUtils.isValidYmd(it.date.trim().take(10)) }
+            .groupBy { it.date.trim().take(7) }
+            .entries
+            .sortedByDescending { it.key }
+            .take(6)
+
+        val avgIncome = if (byMonth.isNotEmpty()) {
+            MoneyUtils.round2(
+                byMonth.map { (_, list) ->
+                    list.filter { classifyTransaction(it) == TransactionKind.INCOME }.sumOf { it.amount }
+                }.average()
+            )
+        } else 0.0
+
+        val recurringNames = recurring.map { it.name.trim().lowercase(Locale.US) }.toSet()
+        val avgVariableSpend = if (byMonth.isNotEmpty()) {
+            MoneyUtils.round2(
+                byMonth.map { (_, list) ->
+                    list.filter { tx ->
+                        isSpendingCategoryTransaction(tx) &&
+                            tx.note.trim().lowercase(Locale.US) !in recurringNames
+                    }.sumOf { it.amount }
+                }.average()
+            )
+        } else 0.0
+
+        val baseMonthlyEmi = loans.filter { it.outstanding > 0.01 && it.emi > 0.0 }
+            .fold(0.0) { acc, l -> MoneyUtils.addMoney(acc, l.emi) }
+        val baseMonthlyRecurring = recurring.fold(0.0) { acc, r -> MoneyUtils.addMoney(acc, max(0.0, r.amount)) }
+        val cardMinDueOnce = cards.filter { it.outstanding > 0.01 }
+            .fold(0.0) { acc, c -> MoneyUtils.addMoney(acc, if (c.statementBalance > 0.0) c.statementBalance else c.outstanding) }
+
+        val cal = Calendar.getInstance().apply { set(baseYear, baseMonth, 1) }
+        var runningBalance = startBalance
+        val projections = mutableListOf<CashFlowForecastMonth>()
+
+        for (step in 1..horizonMonths.coerceIn(1, 6)) {
+            cal.add(Calendar.MONTH, 1)
+            val y = cal.get(Calendar.YEAR)
+            val m = cal.get(Calendar.MONTH)
+            val ymKey = MoneyUtils.yearMonthKey(y, m)
+            val insInMonth = insurances.filter { ins ->
+                ins.nextDueDate.trim().take(10).startsWith(ymKey)
+            }.fold(0.0) { acc, ins -> MoneyUtils.addMoney(acc, max(0.0, ins.premiumAmount)) }
+
+            val commitments = MoneyUtils.addMoney(
+                MoneyUtils.addMoney(baseMonthlyEmi, baseMonthlyRecurring),
+                MoneyUtils.addMoney(insInMonth, if (step == 1) cardMinDueOnce else 0.0)
+            )
+            val totalEstOut = MoneyUtils.addMoney(commitments, avgVariableSpend)
+            val estNet = MoneyUtils.subMoney(avgIncome, totalEstOut)
+            runningBalance = MoneyUtils.addMoney(runningBalance, estNet)
+            projections.add(
+                CashFlowForecastMonth(
+                    year = y,
+                    month = m,
+                    monthLabel = MoneyUtils.monthShortLabel(y, m),
+                    estimatedIncome = avgIncome,
+                    scheduledCommitments = commitments,
+                    estimatedOtherSpend = avgVariableSpend,
+                    estimatedNetCashFlow = estNet,
+                    projectedClosingLiquidBalance = runningBalance,
+                    isEstimate = true
+                )
+            )
+        }
+
+        val basis = when {
+            byMonth.isNotEmpty() ->
+                "Estimated from ${byMonth.size} recorded ledger month(s) + active EMIs, recurring bills & renewals"
+            else ->
+                "Estimated from scheduled EMIs, recurring bills & renewals only (no ledger history yet)"
+        }
+
+        return CashFlowForecastReport(
+            startingLiquidBalance = startBalance,
+            historicalMonthsUsed = byMonth.size,
+            averageMonthlyIncome = avgIncome,
+            averageMonthlyVariableSpend = avgVariableSpend,
+            months = projections,
+            basisSummary = basis
+        )
+    }
+
+    /**
+     * Phase 9 (#8): Financial Health Dashboard derived strictly from existing ledger,
+     * accounts, loans, cards, insurances, and data-quality status.
+     */
+    fun computeFinancialHealthDashboard(
+        summary: PeriodFinancialSummary,
+        accounts: List<AccountEntity>,
+        loans: List<LoanEntity>,
+        cards: List<CreditCardEntity>,
+        insurances: List<InsuranceEntity>,
+        transactions: List<TransactionEntity>,
+        dataQuality: DataQualityReport
+    ): FinancialHealthDashboard {
+        val uniqueTxs = transactions.distinctBy { it.id }
+        val hasEnoughData = uniqueTxs.isNotEmpty() || accounts.isNotEmpty() || loans.isNotEmpty() || cards.isNotEmpty()
+        val emergency = computeEmergencyFundStatus(accounts, uniqueTxs, targetMonths = 6)
+
+        val monthlyEmi = MoneyUtils.round2(loans.filter { it.outstanding > 0.01 }.sumOf { max(0.0, it.emi) })
+        val emiToIncome = if (summary.totalIncome > 0.01) {
+            MoneyUtils.round2((monthlyEmi / summary.totalIncome) * 100.0)
+        } else null
+
+        val totalLimit = cards.filter { it.creditLimit > 0.0 }.sumOf { it.creditLimit }
+        val totalCardOut = cards.filter { it.creditLimit > 0.0 }.sumOf { max(0.0, it.outstanding) }
+        val cardUtil = if (totalLimit > 0.01) {
+            MoneyUtils.round2((totalCardOut / totalLimit) * 100.0)
+        } else null
+
+        val observations = mutableListOf<String>()
+        var score = 0
+
+        if (!hasEnoughData) {
+            observations.add("Add accounts or record transactions to compute your live financial health indicators.")
+            return FinancialHealthDashboard(
+                overallScore = 0,
+                ratingLabel = "No Data Yet",
+                hasEnoughData = false,
+                savingsRatePercent = null,
+                emergencyMonthsCovered = 0.0,
+                monthlyIncome = 0.0,
+                monthlyEmiBurden = 0.0,
+                emiToIncomePercent = null,
+                creditCardUtilizationPercent = null,
+                activeInsuranceCount = insurances.size,
+                dataQualityIssues = dataQuality.totalIssues,
+                observations = observations
+            )
+        }
+
+        // 1. Savings Rate (up to 30 pts)
+        val sr = summary.savingsRatePercent
+        when {
+            sr == null -> {
+                score += 10
+                observations.add("Record monthly income to measure your savings rate.")
+            }
+            sr >= 25.0 -> {
+                score += 30
+                observations.add("Strong savings rate (${sr.roundToInt()}%) this period.")
+            }
+            sr >= 10.0 -> {
+                score += 20
+                observations.add("Moderate savings rate (${sr.roundToInt()}%); aim for 20%+.")
+            }
+            sr >= 0.0 -> {
+                score += 10
+                observations.add("Tight surplus (${sr.roundToInt()}% savings rate).")
+            }
+            else -> {
+                observations.add("Outflow exceeded income this period (${sr.roundToInt()}% savings rate).")
+            }
+        }
+
+        // 2. Emergency Fund (up to 25 pts)
+        when {
+            emergency.averageMonthlyEssentialBurn <= 0.01 -> score += 12
+            emergency.monthsCovered >= 6.0 -> {
+                score += 25
+                observations.add("Emergency reserve covers ${String.format(Locale.US, "%.1f", emergency.monthsCovered)} months of essentials.")
+            }
+            emergency.monthsCovered >= 3.0 -> {
+                score += 16
+                observations.add("Emergency fund covers ${String.format(Locale.US, "%.1f", emergency.monthsCovered)} months; target 6 months.")
+            }
+            else -> {
+                score += 6
+                observations.add("Low liquid buffer (${String.format(Locale.US, "%.1f", emergency.monthsCovered)} months covered).")
+            }
+        }
+
+        // 3. Debt / EMI Burden (up to 20 pts)
+        when {
+            monthlyEmi <= 0.01 -> score += 20
+            emiToIncome == null -> score += 10
+            emiToIncome <= 25.0 -> score += 20
+            emiToIncome <= 40.0 -> {
+                score += 12
+                observations.add("EMI load is ${emiToIncome.roundToInt()}% of period income.")
+            }
+            else -> {
+                score += 4
+                observations.add("High EMI burden (${emiToIncome.roundToInt()}% of income).")
+            }
+        }
+
+        // 4. Credit Card Utilization (up to 15 pts)
+        when {
+            cardUtil == null || cardUtil <= 10.0 -> score += 15
+            cardUtil <= 30.0 -> score += 12
+            cardUtil <= 60.0 -> {
+                score += 6
+                observations.add("Credit card utilization is ${cardUtil.roundToInt()}%; try keeping below 30%.")
+            }
+            else -> {
+                score += 2
+                observations.add("High credit card utilization (${cardUtil.roundToInt()}%).")
+            }
+        }
+
+        // 5. Data Hygiene & Insurance (up to 10 pts)
+        if (insurances.isNotEmpty()) score += 5
+        else observations.add("No insurance policies recorded in Accounts.")
+        if (dataQuality.totalIssues == 0) score += 5
+        else observations.add("${dataQuality.totalIssues} data quality item(s) waiting for review.")
+
+        val clampedScore = score.coerceIn(0, 100)
+        val rating = when {
+            clampedScore >= 80 -> "Strong"
+            clampedScore >= 60 -> "Healthy"
+            clampedScore >= 40 -> "Fair"
+            else -> "Needs Attention"
+        }
+
+        return FinancialHealthDashboard(
+            overallScore = clampedScore,
+            ratingLabel = rating,
+            hasEnoughData = true,
+            savingsRatePercent = sr,
+            emergencyMonthsCovered = emergency.monthsCovered,
+            monthlyIncome = summary.totalIncome,
+            monthlyEmiBurden = monthlyEmi,
+            emiToIncomePercent = emiToIncome,
+            creditCardUtilizationPercent = cardUtil,
+            activeInsuranceCount = insurances.size,
+            dataQualityIssues = dataQuality.totalIssues,
+            observations = observations
+        )
     }
 }

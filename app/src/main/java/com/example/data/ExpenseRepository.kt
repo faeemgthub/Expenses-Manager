@@ -46,6 +46,7 @@ class ExpenseRepository(
     val insurances: Flow<List<InsuranceEntity>> = dao.observeInsurances()
     val reconciliations: Flow<List<AccountReconciliationEntity>> = dao.observeReconciliations()
     val netWorthSnapshots: Flow<List<NetWorthSnapshotEntity>> = dao.observeNetWorthSnapshots()
+    val assets: Flow<List<AssetEntity>> = dao.observeAssets()
     val preferences: Flow<AppPreferences> = prefs.preferencesFlow
 
     suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
@@ -58,13 +59,27 @@ class ExpenseRepository(
                 CategoryEntity(MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS, "📈", "#0EA5E9", 0.0, nextOrder)
             )
         }
-        if (dao.getAllAccounts().isEmpty()) {
+        val accounts = dao.getAllAccounts()
+        if (accounts.isEmpty()) {
             dao.upsertAccounts(
                 listOf(
                     AccountEntity(1L, "UPI / Bank", 0.0),
                     AccountEntity(2L, "Cash", 0.0)
                 )
             )
+        }
+        // Record monthly Net Worth snapshot automatically if current month lacks one and data exists
+        val today = MoneyUtils.todayYmd()
+        val ymPrefix = today.take(7)
+        val hasCurrentMonthSnap = dao.getAllNetWorthSnapshots().any { it.date.trim().startsWith(ymPrefix) }
+        if (!hasCurrentMonthSnap) {
+            val hasData = accounts.isNotEmpty() ||
+                dao.getAllAssets().isNotEmpty() ||
+                dao.getAllLoans().isNotEmpty() ||
+                dao.getAllCards().isNotEmpty()
+            if (hasData) {
+                recordNetWorthSnapshot(dateYmd = today)
+            }
         }
     }
 
@@ -128,6 +143,7 @@ class ExpenseRepository(
         }
         val now = System.currentTimeMillis()
         val stamped = tx.copy(
+            id = if (tx.id > 0L) tx.id else IdGenerator.nextId(),
             createdAt = if (existing != null && existing.createdAt > 0L) existing.createdAt else if (tx.createdAt > 0L) tx.createdAt else now,
             updatedAt = now
         )
@@ -165,6 +181,100 @@ class ExpenseRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+    }
+
+    /**
+     * Atomically saves a user-entered ("statement") or loan-derived ("estimated") EMI split
+     * into `principalPart` / `interestPart` and updates `interest_src:*` tags.
+     * Reverses and reapplies [applyTxBalanceEffect] inside a database transaction so all account
+     * and linked-loan balances remain strictly reversible with zero drift.
+     */
+    suspend fun updateTransactionEmiSplit(
+        tx: TransactionEntity,
+        interestPart: Double,
+        principalPart: Double,
+        isEstimated: Boolean,
+        matchedLoan: LoanEntity? = null,
+        balBefore: Double? = null,
+        balAfter: Double? = null,
+        rate: Double? = null
+    ) = withContext(Dispatchers.IO) {
+        val safeInterest = MoneyUtils.round2(interestPart.coerceAtLeast(0.0))
+        val safePrincipal = MoneyUtils.round2(principalPart.coerceAtLeast(0.0))
+        runAtomic {
+            val freshTx = dao.getAllTransactions().firstOrNull { it.id == tx.id } ?: tx
+            applyTxBalanceEffect(freshTx, -1)
+
+            val hadExistingLoanLink = FinancialAnalyticsEngine.extractLoanIdFromTags(freshTx.tags) != null
+            val strippedTags = freshTx.tags.split(",")
+                .map { it.trim() }
+                .filter { tok ->
+                    tok.isNotEmpty() &&
+                        !tok.startsWith("interest_src:", ignoreCase = true) &&
+                        !tok.startsWith("bal_before:", ignoreCase = true) &&
+                        !tok.startsWith("bal_after:", ignoreCase = true) &&
+                        !tok.startsWith("rate:", ignoreCase = true)
+                }
+                .toMutableList()
+            if (strippedTags.none { it.equals("emi", ignoreCase = true) }) {
+                strippedTags.add("emi")
+            }
+            if (!hadExistingLoanLink && matchedLoan != null) {
+                strippedTags.add("loan:${matchedLoan.id}")
+                // Newly matched historical entry: preserve existing loan.outstanding unless explicitly linked with balance adjustment
+                if (strippedTags.none { it.equals("loan_no_bal", ignoreCase = true) }) {
+                    strippedTags.add("loan_no_bal")
+                }
+            }
+            if (balBefore != null && balBefore > 0.0) {
+                strippedTags.add("bal_before:${MoneyUtils.round2(balBefore)}")
+            }
+            if (balAfter != null) {
+                strippedTags.add("bal_after:${MoneyUtils.round2(balAfter)}")
+            }
+            if (rate != null && rate > 0.0) {
+                strippedTags.add("rate:$rate")
+            }
+            strippedTags.add(if (isEstimated) "interest_src:estimated" else "interest_src:statement")
+
+            val updated = freshTx.copy(
+                txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+                tags = strippedTags.distinct().joinToString(","),
+                principalPart = safePrincipal,
+                interestPart = safeInterest,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertTransaction(updated)
+            applyTxBalanceEffect(updated, 1)
+        }
+    }
+
+    /**
+     * Reverses a stored or estimated EMI interest split back to an unsplit EMI entry while
+     * maintaining exact account and linked-loan balance reversibility.
+     */
+    suspend fun clearTransactionEmiSplit(tx: TransactionEntity) = withContext(Dispatchers.IO) {
+        runAtomic {
+            val freshTx = dao.getAllTransactions().firstOrNull { it.id == tx.id } ?: tx
+            applyTxBalanceEffect(freshTx, -1)
+            val cleanedTags = freshTx.tags.split(",")
+                .map { it.trim() }
+                .filter { tok ->
+                    tok.isNotEmpty() &&
+                        !tok.startsWith("interest_src:", ignoreCase = true) &&
+                        !tok.startsWith("bal_before:", ignoreCase = true) &&
+                        !tok.startsWith("bal_after:", ignoreCase = true) &&
+                        !tok.startsWith("rate:", ignoreCase = true)
+                }
+            val reverted = freshTx.copy(
+                tags = cleanedTags.joinToString(","),
+                principalPart = 0.0,
+                interestPart = 0.0,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertTransaction(reverted)
+            applyTxBalanceEffect(reverted, 1)
+        }
     }
 
     /**
@@ -517,6 +627,7 @@ class ExpenseRepository(
         vaultLiabilities: List<com.example.vault.data.VaultLiability> = emptyList()
     ) = withContext(Dispatchers.IO) {
         val accounts = dao.getAllAccounts()
+        val assets = dao.getAllAssets()
         val goals = dao.getAllGoals()
         val ious = dao.getAllIous()
         val loans = dao.getAllLoans()
@@ -530,23 +641,44 @@ class ExpenseRepository(
             vaultBanks = vaultBanks,
             vaultInvestments = vaultInvestments,
             vaultAssets = vaultAssets,
-            vaultLiabilities = vaultLiabilities
+            vaultLiabilities = vaultLiabilities,
+            assets = assets
         )
         val ymPrefix = dateYmd.trim().take(7)
         val existingMonthSnap = dao.getAllNetWorthSnapshots()
             .firstOrNull { it.date.trim().startsWith(ymPrefix) }
         val now = System.currentTimeMillis()
+        val totalInvestAndAssets = MoneyUtils.addMoney(
+            breakdown.recordedAssets,
+            MoneyUtils.addMoney(breakdown.goalsAssets, breakdown.vaultUnlinkedAssets)
+        )
         dao.upsertNetWorthSnapshot(
             NetWorthSnapshotEntity(
                 id = existingMonthSnap?.id ?: IdGenerator.nextId(),
                 date = dateYmd,
                 liquidAssets = breakdown.liquidAssets,
-                investments = MoneyUtils.addMoney(breakdown.goalsAssets, breakdown.vaultUnlinkedAssets),
+                investments = totalInvestAndAssets,
                 totalLiabilities = breakdown.totalLiabilities,
                 netWorth = breakdown.netWorth,
                 createdAt = existingMonthSnap?.createdAt ?: now
             )
         )
+    }
+
+    suspend fun saveAsset(asset: AssetEntity) = withContext(Dispatchers.IO) {
+        val cleaned = asset.copy(
+            id = if (asset.id > 0L) asset.id else IdGenerator.nextId(),
+            name = asset.name.trim(),
+            category = asset.category.ifBlank { "Other" },
+            currentValue = MoneyUtils.round2(max(0.0, asset.currentValue)),
+            lastUpdatedDate = asset.lastUpdatedDate.ifBlank { MoneyUtils.todayYmd() },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertAsset(cleaned)
+    }
+
+    suspend fun deleteAsset(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteAsset(id)
     }
 
     suspend fun saveLoan(loan: LoanEntity) = withContext(Dispatchers.IO) {
@@ -807,9 +939,10 @@ class ExpenseRepository(
     }
 
     suspend fun restoreTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
+        val safeTx = if (tx.id > 0L) tx else tx.copy(id = IdGenerator.nextId())
         runAtomic {
-            dao.upsertTransaction(tx)
-            applyTxBalanceEffect(tx, 1)
+            dao.upsertTransaction(safeTx)
+            applyTxBalanceEffect(safeTx, 1)
         }
     }
 
@@ -939,20 +1072,19 @@ class ExpenseRepository(
             } else null
         }
 
-        dao.upsertRecurring(
-            RecurringEntity(
-                id = recId,
-                name = name,
-                amount = amount,
-                category = category,
-                dayOfMonth = dayOfMonth,
-                lastPostedYearMonth = lastYm
+        runAtomic {
+            dao.upsertRecurring(
+                RecurringEntity(
+                    id = recId,
+                    name = name,
+                    amount = amount,
+                    category = category,
+                    dayOfMonth = dayOfMonth,
+                    lastPostedYearMonth = lastYm
+                )
             )
-        )
 
-        if (alreadyPaidThisMonth == true) {
-            prefs.clearRecurringSkipped(recId, curYm)
-            if (logHistoryWithoutBalanceChange) {
+            if (alreadyPaidThisMonth == true && logHistoryWithoutBalanceChange) {
                 val ymPrefix = MoneyUtils.yearMonthKey(curYear, curMonth)
                 val alreadyLogged = dao.getAllTransactions().any { tx ->
                     !tx.isIncome &&
@@ -978,6 +1110,9 @@ class ExpenseRepository(
                     )
                 }
             }
+        }
+        if (alreadyPaidThisMonth == true) {
+            prefs.clearRecurringSkipped(recId, curYm)
         }
     }
 
@@ -1062,7 +1197,7 @@ class ExpenseRepository(
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
-        root.put("schemaVersion", 8)
+        root.put("schemaVersion", 9)
         root.put("lpm", p.lastPaymentMode)
         root.put("ui", JSONObject().apply {
             put("pal", p.paletteKey)
@@ -1207,14 +1342,29 @@ class ExpenseRepository(
         }
         root.put("netWorthSnapshots", nwArr)
 
+        val assetsArr = JSONArray()
+        dao.getAllAssets().forEach { a ->
+            assetsArr.put(JSONObject().apply {
+                put("id", a.id); put("name", a.name); put("cat", a.category)
+                put("val", a.currentValue); put("date", a.lastUpdatedDate)
+                if (a.linkedLoanId != null) put("loanId", a.linkedLoanId)
+                put("notes", a.notes); put("ts", a.updatedAt)
+            })
+        }
+        root.put("assets", assetsArr)
+
         root.toString()
     }
 
     /** Exports complete state as encrypted XPM1 backup string interoperable with the web Expense Manager. */
     suspend fun createEncryptedBackup(passphrase: String): String = withContext(Dispatchers.IO) {
+        require(passphrase.length >= 6) { "Backup passphrase must be at least 6 characters" }
         val json = exportBackupJson()
+        val encrypted = SecurityUtils.encryptBackup(json, passphrase)
+        val verified = SecurityUtils.decryptBackup(encrypted, passphrase)
+        require(verified == json) { "Encrypted backup integrity verification failed" }
         prefs.markBackupNow()
-        SecurityUtils.encryptBackup(json, passphrase)
+        encrypted
     }
 
     /** Decrypts and validates an encrypted backup WITHOUT modifying local data, returning preview counts. */
@@ -1499,6 +1649,25 @@ class ExpenseRepository(
             )
         }
 
+        val assetsList = mutableListOf<AssetEntity>()
+        val assetsArr = root.optJSONArray("assets") ?: JSONArray()
+        for (i in 0 until assetsArr.length()) {
+            val o = assetsArr.optJSONObject(i) ?: continue
+            val loanIdRaw = if (o.has("loanId") && !o.isNull("loanId")) o.optLong("loanId", 0L) else 0L
+            assetsList.add(
+                AssetEntity(
+                    id = restoredId(o),
+                    name = o.optString("name", "Asset"),
+                    category = o.optString("cat", "Other"),
+                    currentValue = o.optDouble("val", 0.0),
+                    lastUpdatedDate = o.optString("date", MoneyUtils.todayYmd()),
+                    linkedLoanId = if (loanIdRaw > 0L) loanIdRaw else null,
+                    notes = o.optString("notes", ""),
+                    updatedAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
         runAtomic {
             dao.clearTransactions()
             dao.clearCategories()
@@ -1513,6 +1682,7 @@ class ExpenseRepository(
             dao.clearInsurances()
             dao.clearReconciliations()
             dao.clearNetWorthSnapshots()
+            dao.clearAssets()
 
             dao.upsertCategories(cats)
             dao.upsertAccounts(accounts)
@@ -1527,6 +1697,7 @@ class ExpenseRepository(
             dao.upsertInsurances(insurancesList)
             if (reconciliationsList.isNotEmpty()) dao.upsertReconciliations(reconciliationsList)
             if (nwList.isNotEmpty()) dao.upsertNetWorthSnapshots(nwList)
+            if (assetsList.isNotEmpty()) dao.upsertAssets(assetsList)
         }
 
         prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)

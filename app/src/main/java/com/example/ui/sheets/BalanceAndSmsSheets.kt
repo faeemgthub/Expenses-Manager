@@ -67,7 +67,7 @@ fun AdjustBalancesSheetContent(
 
     val previousTotal = remember(accounts) { accounts.sumOf { it.balance } }
     val newTotal = accounts.sumOf { acc ->
-        inputMap[acc.id]?.trim()?.toDoubleOrNull() ?: acc.balance
+        inputMap[acc.id]?.let { MoneyUtils.parseDecimalInput(it) } ?: acc.balance
     }
     val delta = MoneyUtils.round2(newTotal - previousTotal)
 
@@ -159,7 +159,7 @@ fun AdjustBalancesSheetContent(
         accounts.forEach { acc ->
             val isCash = acc.name.contains("cash", ignoreCase = true)
             val currentText = inputMap[acc.id] ?: formatEditableNumber(acc.balance)
-            val parsedVal = currentText.trim().toDoubleOrNull()
+            val parsedVal = MoneyUtils.parseDecimalInput(currentText)
             val isNegative = (parsedVal ?: acc.balance) < 0.0
 
             Surface(
@@ -271,7 +271,7 @@ fun AdjustBalancesSheetContent(
                 val updated = mutableListOf<AccountEntity>()
                 for (acc in accounts) {
                     val raw = (inputMap[acc.id] ?: "").trim()
-                    val parsed = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull()
+                    val parsed = if (raw.isEmpty()) 0.0 else MoneyUtils.parseDecimalInput(raw)
                     if (parsed == null) {
                         err = "Enter a valid number for ${acc.name}."
                         return@PrimaryActionButton

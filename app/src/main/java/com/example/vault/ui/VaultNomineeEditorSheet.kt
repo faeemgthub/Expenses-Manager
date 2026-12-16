@@ -127,7 +127,7 @@ fun VaultNomineeEditorSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val parsedAlloc = allocationStr.trim().toDoubleOrNull() ?: 0.0
+    val parsedAlloc = MoneyUtils.parseDecimalInput(allocationStr) ?: 0.0
     val liveValidation = remember(
         status, fullName, relationship, dateOfBirth, verifiedDate, parsedAlloc,
         isMinor, guardianName, guardianRelationship, existingForRecord, existing

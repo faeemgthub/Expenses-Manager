@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.EmptyStateBox
@@ -78,7 +79,7 @@ fun SpendingFlowScreen(
 
     val sourceTxs = remember(uiState.transactions, uiState.viewYear, uiState.viewMonth, allTime) {
         val base = if (allTime) uiState.transactions else uiState.transactionsForMonth()
-        base.filter { MoneyUtils.isOperatingExpense(it) && it.amount > 0 }
+        base.distinctBy { it.id }.filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) && it.amount > 0 }
     }
 
     val links = remember(sourceTxs, dimension, uiState.categories, uiState.accounts, uiState.cards, uiState.ious) {
@@ -93,7 +94,7 @@ fun SpendingFlowScreen(
                     val left = tx.category.ifBlank { "Other" }
                     val right = tx.note.trim().ifBlank { "$left item" }
                     val key = left to right
-                    grouped[key] = (grouped[key] ?: 0.0) + tx.amount
+                    grouped[key] = MoneyUtils.addMoney(grouped[key] ?: 0.0, tx.amount)
                 }
                 grouped.entries
                     .sortedByDescending { it.value }
@@ -109,7 +110,7 @@ fun SpendingFlowScreen(
                     val left = uiState.paymentModeName(tx.paymentMode).ifBlank { "Unspecified" }
                     val right = tx.category.ifBlank { "Other" }
                     val key = left to right
-                    grouped[key] = (grouped[key] ?: 0.0) + tx.amount
+                    grouped[key] = MoneyUtils.addMoney(grouped[key] ?: 0.0, tx.amount)
                 }
                 val leftKeys = grouped.keys.map { it.first }.distinct()
                 grouped.entries
@@ -127,7 +128,7 @@ fun SpendingFlowScreen(
                     val left = iou.person.ifBlank { "Friend" }
                     val right = if (iou.isLent) "Lent" else "Borrowed"
                     val key = left to right
-                    grouped[key] = (grouped[key] ?: 0.0) + iou.amount
+                    grouped[key] = MoneyUtils.addMoney(grouped[key] ?: 0.0, iou.amount)
                 }
                 if (grouped.isEmpty()) {
                     // Fallback to Merchant / Note -> Category so the view is always rich & insightful
@@ -135,7 +136,7 @@ fun SpendingFlowScreen(
                         val left = tx.note.trim().ifBlank { tx.category }
                         val right = tx.category
                         val key = left to right
-                        grouped[key] = (grouped[key] ?: 0.0) + tx.amount
+                        grouped[key] = MoneyUtils.addMoney(grouped[key] ?: 0.0, tx.amount)
                     }
                 }
                 val leftKeys = grouped.keys.map { it.first }.distinct()

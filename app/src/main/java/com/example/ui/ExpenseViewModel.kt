@@ -156,6 +156,7 @@ data class ExpenseUiState(
     val insurances: List<InsuranceEntity> = emptyList(),
     val reconciliations: List<AccountReconciliationEntity> = emptyList(),
     val netWorthSnapshots: List<NetWorthSnapshotEntity> = emptyList(),
+    val assets: List<AssetEntity> = emptyList(),
     val prefs: AppPreferences = AppPreferences(),
     val isLocked: Boolean = false,
     val pinError: String = "",
@@ -274,12 +275,11 @@ data class ExpenseUiState(
     fun alerts(): List<AlertBannerItem> {
         val (cy, cm) = MoneyUtils.currentYearMonth()
         val key = MoneyUtils.yearMonthKey(cy, cm)
+        val monthSummary = periodSummary(cy, cm)
         val byCat = mutableMapOf<String, Double>()
-        var tot = 0.0
-        for (tx in transactions) {
-            if (MoneyUtils.isOperatingExpense(tx) && tx.date.startsWith(key)) {
-                byCat[tx.category] = (byCat[tx.category] ?: 0.0) + tx.amount
-                tot += tx.amount
+        for (tx in transactions.distinctBy { it.id }) {
+            if (FinancialAnalyticsEngine.isSpendingCategoryTransaction(tx) && tx.date.trim().startsWith(key)) {
+                byCat[tx.category] = MoneyUtils.addMoney(byCat[tx.category] ?: 0.0, tx.amount)
             }
         }
         val result = mutableListOf<AlertBannerItem>()
@@ -302,7 +302,7 @@ data class ExpenseUiState(
             }
         }
         if (prefs.monthlyBudget > 0) {
-            checkLimit("Monthly budget", tot, prefs.monthlyBudget)
+            checkLimit("Monthly budget", monthSummary.totalRealExpenses, prefs.monthlyBudget)
         }
         for (cat in categories) {
             val spent = byCat[cat.name] ?: 0.0
@@ -351,7 +351,9 @@ data class ExpenseUiState(
         val postedEmiTxs = monthItems.filter { !it.isIncome && hasTag(it, "emi") }
         val postedCardPayTxs = monthItems.filter { !it.isIncome && hasTag(it, "card-payment") }
         val postedInsuranceTxs = monthItems.filter { !it.isIncome && (hasTag(it, "insurance") || it.txKind == "INSURANCE_PREMIUM") }
-        val monthIncome = monthItems.filter { it.isIncome }.sumOf { it.amount }
+        val monthIncome = monthItems
+            .filter { FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.INCOME }
+            .fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
         val viewYmPrefix = String.format(Locale.US, "%04d-%02d", year, month + 1)
 
         // 1. Manual recurring bills, SIPs & subscriptions
@@ -539,41 +541,49 @@ data class ExpenseUiState(
                     .thenBy { it.source.ordinal }
             )
 
-        // Non-recurring expenses: exclude items already accounted for inside recurring, EMI, insurance, or credit card outstandings
+        // Non-recurring expenses: exclude items already accounted for inside recurring, EMI, insurance, transfers, or credit card outstandings
         val activeCardKeys = cardStatuses.mapNotNull { it.card?.id }.map { "c:$it" }.toSet()
         val nonRecurringSpent = monthItems.filter { tx ->
+            val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
             !tx.isIncome &&
                 !hasTag(tx, "recurring") &&
                 !hasTag(tx, "emi") &&
                 !hasTag(tx, "card-payment") &&
                 !hasTag(tx, "insurance") &&
+                kind != TransactionKind.LOAN_EMI_REPAYMENT &&
+                kind != TransactionKind.CREDIT_CARD_PAYMENT &&
+                kind != TransactionKind.INSURANCE_PREMIUM &&
+                kind != TransactionKind.INTERNAL_TRANSFER &&
                 tx.paymentMode !in activeCardKeys
-        }.sumOf { it.amount }
+        }.fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
 
         val activeStatuses = statuses.filter { !it.isSkippedForMonth }
         val manualRecurringTotal = activeStatuses
             .filter { it.source == RecurringItemSource.MANUAL }
-            .sumOf { it.amount }
+            .fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.amount) }
         val loanEmiTotal = activeStatuses
             .filter { it.source == RecurringItemSource.LOAN_EMI }
-            .sumOf { it.amount }
+            .fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.amount) }
         val cardOutstandingTotal = activeStatuses
             .filter { it.source == RecurringItemSource.CREDIT_CARD }
-            .sumOf { it.amount }
+            .fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.amount) }
         val insuranceDueTotal = activeStatuses
             .filter { it.source == RecurringItemSource.INSURANCE }
-            .sumOf { it.amount }
-        val totalRecurring = MoneyUtils.round2(manualRecurringTotal + loanEmiTotal + cardOutstandingTotal + insuranceDueTotal)
+            .fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.amount) }
+        val totalRecurring = MoneyUtils.addMoney(
+            MoneyUtils.addMoney(manualRecurringTotal, loanEmiTotal),
+            MoneyUtils.addMoney(cardOutstandingTotal, insuranceDueTotal)
+        )
 
         val postedCount = statuses.count { it.isPostedForMonth }
         val pendingCount = statuses.count { it.isPendingConfirmation }
         val skippedCount = statuses.count { it.isSkippedForMonth }
-        val postedAmount = statuses.filter { it.isPostedForMonth }.sumOf { it.amount }
-        val upcomingAmount = (totalRecurring - postedAmount).coerceAtLeast(0.0)
-        val liquidInHand = accounts.sumOf { it.balance }
+        val postedAmount = statuses.filter { it.isPostedForMonth }.fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.amount) }
+        val upcomingAmount = MoneyUtils.subMoney(totalRecurring, postedAmount).coerceAtLeast(0.0)
+        val liquidInHand = accounts.fold(0.0) { acc, a -> MoneyUtils.addMoney(acc, a.balance) }
         val recurringDeductedFromAccounts = postedAmount
         val inHandDeduction = upcomingAmount
-        val inHandAfterRecurring = liquidInHand - inHandDeduction
+        val inHandAfterRecurring = MoneyUtils.subMoney(liquidInHand, inHandDeduction)
 
         val hasMonthlyBase: Boolean
         val unspentBaseLabel: String
@@ -688,7 +698,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val rules: List<CategoryRuleEntity>,
         val insurances: List<InsuranceEntity>,
         val reconciliations: List<AccountReconciliationEntity>,
-        val netWorthSnapshots: List<NetWorthSnapshotEntity>
+        val netWorthSnapshots: List<NetWorthSnapshotEntity>,
+        val assets: List<AssetEntity>
     )
 
     private val dbBundleFlow: Flow<DbBundle> = combine(
@@ -698,8 +709,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         combine(repo.transfers, repo.ious, repo.goals, repo.recurring, repo.rules) { tr, iou, gl, rec, rl ->
             arrayOf(tr, iou, gl, rec, rl)
         },
-        combine(repo.insurances, repo.reconciliations, repo.netWorthSnapshots) { ins, recon, nw ->
-            Triple(ins, recon, nw)
+        combine(repo.insurances, repo.reconciliations, repo.netWorthSnapshots, repo.assets) { ins, recon, nw, ast ->
+            arrayOf(ins, recon, nw, ast)
         }
     ) { first, second, third ->
         @Suppress("UNCHECKED_CAST")
@@ -714,9 +725,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             goals = second[2] as List<SavingsGoalEntity>,
             recurring = second[3] as List<RecurringEntity>,
             rules = second[4] as List<CategoryRuleEntity>,
-            insurances = third.first,
-            reconciliations = third.second,
-            netWorthSnapshots = third.third
+            insurances = third[0] as List<InsuranceEntity>,
+            reconciliations = third[1] as List<AccountReconciliationEntity>,
+            netWorthSnapshots = third[2] as List<NetWorthSnapshotEntity>,
+            assets = third[3] as List<AssetEntity>
         )
     }
 
@@ -810,7 +822,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             vaultBanks = vn.banks,
             vaultInvestments = vn.investments,
             vaultAssets = vn.assets,
-            vaultLiabilities = vn.liabilities
+            vaultLiabilities = vn.liabilities,
+            assets = db.assets
         )
         ExpenseUiState(
             selectedTab = local.tab,
@@ -834,6 +847,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             insurances = db.insurances,
             reconciliations = db.reconciliations,
             netWorthSnapshots = db.netWorthSnapshots,
+            assets = db.assets,
             prefs = prefs,
             isLocked = local.locked,
             pinError = local.pinErr,
@@ -890,7 +904,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 .debounce(1500L)
                 .collect {
                     val s = uiState.value
-                    if (s.accounts.isNotEmpty() || s.loans.isNotEmpty() || s.cards.isNotEmpty() || s.vaultAssets.isNotEmpty()) {
+                    if (s.accounts.isNotEmpty() || s.assets.isNotEmpty() || s.loans.isNotEmpty() || s.cards.isNotEmpty() || s.vaultAssets.isNotEmpty()) {
                         runCatching {
                             repo.recordNetWorthSnapshot(
                                 dateYmd = MoneyUtils.todayYmd(),
@@ -1287,6 +1301,67 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun enterEmiStatementInterest(tx: TransactionEntity, statementInterest: Double) {
+        val netAmt = kotlin.math.max(0.0, MoneyUtils.subMoney(tx.amount, tx.chargesPart))
+        val safeInterest = MoneyUtils.round2(statementInterest)
+        if (safeInterest < 0.0 || safeInterest > netAmt) {
+            showToast("Interest must be between 0 and EMI amount")
+            return
+        }
+        val principal = MoneyUtils.subMoney(netAmt, safeInterest)
+        val matchedLoan = uiState.value.loans.firstOrNull {
+            FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags) == it.id
+        } ?: FinancialAnalyticsEngine.findBestMatchingLoan(tx, uiState.value.loans)
+        viewModelScope.launch {
+            repo.updateTransactionEmiSplit(
+                tx = tx,
+                interestPart = safeInterest,
+                principalPart = principal,
+                isEstimated = false,
+                matchedLoan = matchedLoan
+            )
+            showToast("EMI split saved from statement")
+        }
+    }
+
+    fun estimateEmiInterestFromLoan(tx: TransactionEntity, explicitLoan: LoanEntity? = null) {
+        val loans = uiState.value.loans
+        val loanIdFromTag = FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags)
+        val loan = explicitLoan
+            ?: loans.firstOrNull { loanIdFromTag != null && it.id == loanIdFromTag }
+            ?: FinancialAnalyticsEngine.findBestMatchingLoan(tx, loans)
+            ?: if (loans.size == 1) loans.first() else null
+        if (loan == null) {
+            showToast("Add or select a loan first to estimate from its rate")
+            return
+        }
+        val est = FinancialAnalyticsEngine.estimateLoanEmiSplitAtDate(
+            tx = tx,
+            loan = loan,
+            allTransactions = uiState.value.transactions
+        )
+        viewModelScope.launch {
+            repo.updateTransactionEmiSplit(
+                tx = tx,
+                interestPart = est.interest,
+                principalPart = est.principal,
+                isEstimated = true,
+                matchedLoan = loan,
+                balBefore = est.outstandingBefore,
+                balAfter = est.outstandingAfter,
+                rate = loan.interestRate
+            )
+            showToast("Estimated from ${loan.name} (${loan.interestRate}% p.a.)")
+        }
+    }
+
+    fun clearEmiInterestSplit(tx: TransactionEntity) {
+        viewModelScope.launch {
+            repo.clearTransactionEmiSplit(tx)
+            showToast("EMI split cleared")
+        }
+    }
+
     fun dismissDuplicateGroup(groupKey: String) {
         _dismissedDuplicateKeys.value = _dismissedDuplicateKeys.value + groupKey
         showToast("Marked entries as intentional — kept both")
@@ -1341,6 +1416,21 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteTransfer(transfer: TransferEntity) {
         viewModelScope.launch { repo.deleteTransfer(transfer) }
+    }
+
+    // Assets
+    fun saveAsset(asset: AssetEntity) {
+        viewModelScope.launch {
+            repo.saveAsset(asset)
+            showToast("Asset saved")
+        }
+    }
+
+    fun deleteAsset(id: Long) {
+        viewModelScope.launch {
+            repo.deleteAsset(id)
+            showToast("Asset removed")
+        }
     }
 
     // Loans & Credit Cards

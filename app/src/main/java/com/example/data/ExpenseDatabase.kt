@@ -6,6 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 import com.example.vault.data.VaultAssetEntity
 import com.example.vault.data.VaultAuditLogEntity
@@ -51,9 +55,10 @@ import com.example.vault.data.VaultTrustedContactEntity
         VaultReadinessNaEntity::class,
         VaultNomineeEntity::class,
         AccountReconciliationEntity::class,
-        NetWorthSnapshotEntity::class
+        NetWorthSnapshotEntity::class,
+        AssetEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class ExpenseDatabase : RoomDatabase() {
@@ -529,6 +534,29 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9_STATEMENTS: List<String> = listOf(
+            """
+            CREATE TABLE IF NOT EXISTS `assets` (
+                `id` INTEGER NOT NULL,
+                `name` TEXT NOT NULL,
+                `category` TEXT NOT NULL,
+                `currentValue` REAL NOT NULL,
+                `lastUpdatedDate` TEXT NOT NULL,
+                `linkedLoanId` INTEGER,
+                `notes` TEXT NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_assets_linkedLoanId` ON `assets` (`linkedLoanId`)"
+        )
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_8_9_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -536,19 +564,74 @@ abstract class ExpenseDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         )
+
+        /**
+         * Reads SQLite header user_version (bytes 60..63 big-endian) and creates a local
+         * pre-upgrade copy of the database before Room executes any schema migration.
+         */
+        fun createPreUpgradeBackupIfNeeded(
+            context: Context,
+            dbName: String = "expense_manager.db",
+            targetVersion: Int = 9
+        ): File? {
+            val dbFile = context.getDatabasePath(dbName)
+            if (!dbFile.exists() || dbFile.length() < 64L) return null
+            val diskVersion = runCatching {
+                RandomAccessFile(dbFile, "r").use { raf ->
+                    raf.seek(60L)
+                    val buf = ByteArray(4)
+                    raf.readFully(buf)
+                    ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN).int
+                }
+            }.getOrNull() ?: return null
+
+            if (diskVersion !in 1 until targetVersion) return null
+
+            return runCatching {
+                val backupDir = File(context.filesDir, "pre_upgrade_backups").apply { mkdirs() }
+                val baseName = "${dbName.removeSuffix(".db")}_v${diskVersion}_to_v${targetVersion}_${System.currentTimeMillis()}"
+                val backupFile = File(backupDir, "$baseName.db")
+                dbFile.copyTo(backupFile, overwrite = true)
+
+                listOf("-wal", "-shm").forEach { suffix ->
+                    val sidecar = File(dbFile.parentFile, dbFile.name + suffix)
+                    if (sidecar.exists() && sidecar.length() > 0L) {
+                        sidecar.copyTo(File(backupDir, "$baseName.db$suffix"), overwrite = true)
+                    }
+                }
+
+                // Prune older pre-upgrade backups beyond the latest 5 db snapshots
+                val oldBackups = backupDir.listFiles { f -> f.isFile && f.name.endsWith(".db") }
+                    ?.sortedByDescending { it.lastModified() }
+                    .orEmpty()
+                if (oldBackups.size > 5) {
+                    oldBackups.drop(5).forEach { stale ->
+                        stale.delete()
+                        File(backupDir, "${stale.name}-wal").delete()
+                        File(backupDir, "${stale.name}-shm").delete()
+                    }
+                }
+                backupFile
+            }.getOrNull()
+        }
 
         fun getInstance(context: Context): ExpenseDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    ExpenseDatabase::class.java,
-                    "expense_manager.db"
-                )
-                    .addMigrations(*ALL_MIGRATIONS)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: run {
+                    val appCtx = context.applicationContext
+                    createPreUpgradeBackupIfNeeded(appCtx)
+                    Room.databaseBuilder(
+                        appCtx,
+                        ExpenseDatabase::class.java,
+                        "expense_manager.db"
+                    )
+                        .addMigrations(*ALL_MIGRATIONS)
+                        .build()
+                        .also { INSTANCE = it }
+                }
             }
         }
     }

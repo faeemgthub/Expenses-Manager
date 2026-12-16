@@ -289,7 +289,7 @@ fun AddEditRecurringSheetContent(
         PrimaryActionButton(
             text = if (editing != null) "Update recurring" else "Save recurring",
             onClick = {
-                val a = amt.toDoubleOrNull()
+                val a = MoneyUtils.parseDecimalInput(amt)
                 val d = day.toIntOrNull()
                 when {
                     name.isBlank() || a == null || a <= 0.0 -> err = "Enter a name and valid amount."
@@ -463,7 +463,7 @@ fun ConfirmRecurringSheetContent(
         PrimaryActionButton(
             text = if (adjustBalance) "Yes, Mark Done & Deduct" else "Mark Done (Keep Balance Unchanged)",
             onClick = {
-                val parsed = amountText.toDoubleOrNull()
+                val parsed = MoneyUtils.parseDecimalInput(amountText)
                 if (parsed == null || parsed <= 0.0) {
                     err = "Enter a valid amount."
                 } else {

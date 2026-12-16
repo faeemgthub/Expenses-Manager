@@ -9,6 +9,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -87,7 +89,7 @@ fun VaultReadinessSection(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Text(
-                        "12-section PDF scorecard, gaps, checklist & optional password lock",
+                        "12-section PDF scorecard, gaps, checklist & mandatory AES-256 password lock",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                     )
@@ -230,7 +232,7 @@ fun VaultReadinessSection(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                 ) {
                                     Text(gap.actionLabel, fontWeight = FontWeight.Bold)
-                                    Icon(Icons.Rounded.ArrowForward, contentDescription = gap.actionLabel, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = gap.actionLabel, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }
@@ -395,7 +397,7 @@ fun VaultReadinessSection(
                                     onClick = { onNavigateSection(item.targetSection) }
                                 ) {
                                     Icon(
-                                        Icons.Rounded.OpenInNew,
+                                        Icons.AutoMirrored.Rounded.OpenInNew,
                                         contentDescription = "Add supporting record",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)

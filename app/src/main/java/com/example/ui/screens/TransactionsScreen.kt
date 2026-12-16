@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -29,6 +30,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +120,9 @@ fun TransactionsScreen(
     onConfirmAutoClassification: (TransactionEntity, TransactionKind) -> Unit = onReclassifyTransaction,
     onLinkTransactionToLoan: (TransactionEntity, LoanEntity, Boolean) -> Unit = { _, _, _ -> },
     onLinkTransactionToCard: (TransactionEntity, CreditCardEntity, Boolean) -> Unit = { _, _, _ -> },
+    onEnterEmiInterest: (TransactionEntity, Double) -> Unit = { _, _ -> },
+    onEstimateEmiInterest: (TransactionEntity, LoanEntity?) -> Unit = { _, _ -> },
+    onClearEmiSplit: (TransactionEntity) -> Unit = {},
     todayFilterTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -186,8 +191,8 @@ fun TransactionsScreen(
     ) {
         if (activeTab == LedgerTab.TRANSFERS) emptyList()
         else {
-            val minAmt = minAmtFilter.trim().toDoubleOrNull()
-            val maxAmt = maxAmtFilter.trim().toDoubleOrNull()
+            val minAmt = MoneyUtils.parseDecimalInput(minAmtFilter)
+            val maxAmt = MoneyUtils.parseDecimalInput(maxAmtFilter)
             val filtered = scopedTransactions.filter { tx ->
                 val tabOk = when (activeTab) {
                     LedgerTab.ALL -> true
@@ -728,14 +733,14 @@ fun TransactionsScreen(
                                 ) {
                                     MoneyTextField(
                                         value = minAmtFilter,
-                                        onValueChange = { minAmtFilter = it.filter { c -> c.isDigit() || c == '.' } },
+                                        onValueChange = { minAmtFilter = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
                                         label = "Min (${uiState.currency})",
                                         placeholder = "0",
                                         modifier = Modifier.weight(1f)
                                     )
                                     MoneyTextField(
                                         value = maxAmtFilter,
-                                        onValueChange = { maxAmtFilter = it.filter { c -> c.isDigit() || c == '.' } },
+                                        onValueChange = { maxAmtFilter = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
                                         label = "Max (${uiState.currency})",
                                         placeholder = "Any",
                                         modifier = Modifier.weight(1f)
@@ -1097,6 +1102,9 @@ fun TransactionsScreen(
                 onChangeClassification = { pendingChangeTx = inspected },
                 onLinkLoan = { pendingLinkLoanTx = inspected },
                 onLinkCard = { pendingLinkCardTx = inspected },
+                onEnterEmiInterest = { interestVal -> onEnterEmiInterest(inspected, interestVal) },
+                onEstimateEmiInterest = { loan -> onEstimateEmiInterest(inspected, loan) },
+                onClearEmiSplit = { onClearEmiSplit(inspected) },
                 onEdit = {
                     detailTx = null
                     onEditTransaction(inspected)
@@ -1176,6 +1184,7 @@ private fun FilterPillChip(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 40.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
@@ -1485,7 +1494,7 @@ private fun TransferTimelineRow(
 }
 
 @Composable
-private fun TransactionDetailAuditSheet(
+fun TransactionDetailAuditSheet(
     tx: TransactionEntity,
     uiState: ExpenseUiState,
     onReclassify: (TransactionKind) -> Unit,
@@ -1493,6 +1502,9 @@ private fun TransactionDetailAuditSheet(
     onChangeClassification: () -> Unit,
     onLinkLoan: () -> Unit,
     onLinkCard: () -> Unit,
+    onEnterEmiInterest: (Double) -> Unit = {},
+    onEstimateEmiInterest: (LoanEntity?) -> Unit = {},
+    onClearEmiSplit: () -> Unit = {},
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -1502,10 +1514,21 @@ private fun TransactionDetailAuditSheet(
     val classInfo = FinancialAnalyticsEngine.inspectClassification(tx, uiState.loans, uiState.cards)
     val kind = classInfo.kind
     val tsFmt = remember { SimpleDateFormat("dd-MM-yyyy, h:mm a", Locale.US) }
+    val hasStoredSplit = remember(tx) { FinancialAnalyticsEngine.hasStoredEmiSplit(tx) }
+    val interestSrc = remember(tx.tags) { FinancialAnalyticsEngine.extractInterestSource(tx.tags) }
+    val matchedLoan = remember(tx, uiState.loans) {
+        val tagId = FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags)
+        uiState.loans.firstOrNull { tagId != null && it.id == tagId }
+            ?: FinancialAnalyticsEngine.findBestMatchingLoan(tx, uiState.loans)
+            ?: uiState.loans.singleOrNull()
+    }
+    var showEnterInterestDialog by remember(tx.id) { mutableStateOf(false) }
+    var showSelectLoanEstimateDialog by remember(tx.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1554,16 +1577,19 @@ private fun TransactionDetailAuditSheet(
                 )
                 DetailRow("Account / Card", uiState.paymentModeName(tx.paymentMode).ifBlank { "Unspecified" })
                 if (tx.tags.isNotBlank()) DetailRow("Tags", tx.tags)
-                if (tx.principalPart > 0.0 || tx.interestPart > 0.0) {
-                    val srcLabel = if (tx.tags.contains("interest_src:statement", ignoreCase = true)) {
-                        " · Statement"
-                    } else {
-                        ""
+                if (hasStoredSplit) {
+                    val srcLabel = when (interestSrc) {
+                        "statement" -> " · From statement"
+                        "estimated" -> " · Estimated"
+                        "formula" -> " · Formula"
+                        else -> ""
                     }
                     DetailRow(
                         "EMI Split",
                         "Principal ${MoneyUtils.formatMoney(tx.principalPart, uiState.currency)} · Interest ${MoneyUtils.formatMoney(tx.interestPart, uiState.currency)}$srcLabel"
                     )
+                } else if (kind == TransactionKind.LOAN_EMI_REPAYMENT) {
+                    DetailRow("EMI Interest", "Missing (not split yet)")
                 }
                 if (tx.chargesPart > 0.0) {
                     DetailRow("Loan Charges", MoneyUtils.formatMoney(tx.chargesPart, uiState.currency))
@@ -1576,6 +1602,110 @@ private fun TransactionDetailAuditSheet(
                 DetailRow("Created", createdLabel)
                 if (tx.updatedAt > 0L && tx.updatedAt != tx.createdAt) {
                     DetailRow("Last Edited", tsFmt.format(Date(tx.updatedAt)))
+                }
+            }
+        }
+
+        // Step 1: EMI Interest Trust Controls
+        if (!tx.isIncome && kind == TransactionKind.LOAN_EMI_REPAYMENT) {
+            if (!hasStoredSplit) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("audit_tx_emi_trust_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = mc.warning.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = "Interest missing",
+                                tint = mc.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "EMI interest split missing",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = mc.warning
+                            )
+                        }
+                        Text(
+                            text = "Add the interest from your lender statement or estimate it from the loan rate and balance at that date.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                        Button(
+                            onClick = { showEnterInterestDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("audit_tx_enter_interest_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.EditNote,
+                                contentDescription = "Enter interest",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Enter interest")
+                        }
+                        if (uiState.loans.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (matchedLoan != null) {
+                                        onEstimateEmiInterest(matchedLoan)
+                                    } else {
+                                        showSelectLoanEstimateDialog = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("audit_tx_estimate_interest_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Calculate,
+                                    contentDescription = "Estimate from loan rate and balance",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Estimate from loan rate and balance at that date")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(
+                        onClick = { showEnterInterestDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("audit_tx_edit_interest_btn")
+                    ) {
+                        Text("Update interest")
+                    }
+                    TextButton(
+                        onClick = onClearEmiSplit,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("audit_tx_clear_split_btn")
+                    ) {
+                        Text("Revert split", color = mc.mutedText)
+                    }
                 }
             }
         }
@@ -1657,6 +1787,116 @@ private fun TransactionDetailAuditSheet(
         TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
             Text("Close", color = mc.mutedText)
         }
+    }
+
+    if (showEnterInterestDialog) {
+        val netEmi = kotlin.math.max(0.0, MoneyUtils.subMoney(tx.amount, tx.chargesPart))
+        var interestText by remember(tx.id) {
+            mutableStateOf(if (tx.interestPart > 0.0) tx.interestPart.toString() else "")
+        }
+        var inputErr by remember { mutableStateOf("") }
+        val parsedVal = MoneyUtils.parseDecimalInput(interestText)
+        AlertDialog(
+            onDismissRequest = { showEnterInterestDialog = false },
+            containerColor = mc.cardBackground,
+            title = { Text("Enter Interest from Statement", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "EMI total: ${MoneyUtils.formatMoney(netEmi, uiState.currency)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                    MoneyTextField(
+                        value = interestText,
+                        onValueChange = {
+                            interestText = it
+                            inputErr = ""
+                        },
+                        label = "Interest portion",
+                        placeholder = "e.g. 12450",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.testTag("audit_tx_interest_input")
+                    )
+                    if (parsedVal != null && parsedVal >= 0.0 && parsedVal <= netEmi) {
+                        val estPrincipal = MoneyUtils.subMoney(netEmi, MoneyUtils.round2(parsedVal))
+                        Text(
+                            text = "Principal will be saved as ${MoneyUtils.formatMoney(estPrincipal, uiState.currency)} (From statement)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = mc.income
+                        )
+                    }
+                    if (inputErr.isNotBlank()) {
+                        Text(text = inputErr, style = MaterialTheme.typography.bodySmall, color = mc.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val v = MoneyUtils.parseDecimalInput(interestText)
+                        if (v == null || v < 0.0 || v > netEmi) {
+                            inputErr = "Enter an interest amount between 0 and ${MoneyUtils.formatMoney(netEmi, uiState.currency)}."
+                        } else {
+                            showEnterInterestDialog = false
+                            onEnterEmiInterest(MoneyUtils.round2(v))
+                        }
+                    },
+                    modifier = Modifier.testTag("audit_tx_save_interest_btn")
+                ) {
+                    Text("Save split")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEnterInterestDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showSelectLoanEstimateDialog) {
+        AlertDialog(
+            onDismissRequest = { showSelectLoanEstimateDialog = false },
+            containerColor = mc.cardBackground,
+            title = { Text("Select Loan to Estimate Split", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    uiState.loans.forEach { loan ->
+                        val preview = remember(loan.id, tx.id) {
+                            FinancialAnalyticsEngine.estimateLoanEmiSplitAtDate(tx, loan, uiState.transactions)
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showSelectLoanEstimateDialog = false
+                                    onEstimateEmiInterest(loan)
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = mc.surfacePill,
+                            border = BorderStroke(1.dp, mc.dividerLine)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(loan.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "${loan.interestRate}% p.a. · Est. P ${MoneyUtils.formatMoney(preview.principal, uiState.currency)} / I ${MoneyUtils.formatMoney(preview.interest, uiState.currency)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = mc.mutedText
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSelectLoanEstimateDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -293,8 +293,8 @@ fun VaultBankAccountEditorSheet(
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.testTag("vault_fd_maturity_amount")
                 )
-                val parsedInv = investmentAmountText.toDoubleOrNull() ?: 0.0
-                val parsedMat = maturityAmountText.toDoubleOrNull() ?: 0.0
+                val parsedInv = MoneyUtils.parseDecimalInput(investmentAmountText) ?: 0.0
+                val parsedMat = MoneyUtils.parseDecimalInput(maturityAmountText) ?: 0.0
                 if (parsedInv > 0.0 && parsedMat > parsedInv) {
                     val gain = MoneyUtils.subMoney(parsedMat, parsedInv)
                     val pct = (gain / parsedInv) * 100.0
@@ -387,9 +387,9 @@ fun VaultBankAccountEditorSheet(
                         errorMsg = "Enter bank name"
                         return@PrimaryActionButton
                     }
-                    val invAmt = if (isDeposit) (investmentAmountText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
-                    val matAmt = if (isDeposit) (maturityAmountText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
-                    val enteredBalance = balanceText.toDoubleOrNull()
+                    val invAmt = if (isDeposit) (MoneyUtils.parseDecimalInput(investmentAmountText) ?: 0.0).coerceAtLeast(0.0) else 0.0
+                    val matAmt = if (isDeposit) (MoneyUtils.parseDecimalInput(maturityAmountText) ?: 0.0).coerceAtLeast(0.0) else 0.0
+                    val enteredBalance = MoneyUtils.parseDecimalInput(balanceText)
                     val resolvedBalance = when {
                         enteredBalance != null && enteredBalance > 0.0 -> enteredBalance
                         isDeposit && invAmt > 0.0 -> invAmt
@@ -590,7 +590,7 @@ fun VaultInvestmentEditorSheet(
                             nomineeRelationship = nomineeRel,
                             nomineeContact = nomineeContact,
                             nomineeVerifiedDate = nomineeVerified,
-                            approxValue = valueText.toDoubleOrNull() ?: 0.0,
+                            approxValue = MoneyUtils.parseDecimalInput(valueText) ?: 0.0,
                             statementDate = statementDate,
                             maturityDate = maturityDate,
                             supportContact = supportContact,
@@ -760,9 +760,9 @@ fun VaultInsuranceEditorSheet(
                             policyholder = policyholder,
                             lifeAssuredOrMembers = lifeAssured,
                             planType = planType,
-                            sumAssured = sumAssuredText.toDoubleOrNull() ?: 0.0,
+                            sumAssured = MoneyUtils.parseDecimalInput(sumAssuredText) ?: 0.0,
                             commencementDate = commencement,
-                            premiumAmount = premiumText.toDoubleOrNull() ?: 0.0,
+                            premiumAmount = MoneyUtils.parseDecimalInput(premiumText) ?: 0.0,
                             premiumFrequency = frequency,
                             nextPremiumDueDate = nextDue,
                             policyExpiryDate = expiry,

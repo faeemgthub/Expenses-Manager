@@ -12,6 +12,7 @@ import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.ExpenseUiState
 import com.example.ui.RecurringItemSource
@@ -158,20 +159,27 @@ fun computeWidgetFinancialSnapshot(
     val split = MoneyUtils.splitBankAndCash(accounts)
     val uniqueTxs = transactions.distinctBy { it.id }
 
-    val todayExpenses = uniqueTxs.filter { MoneyUtils.isOperatingExpense(it) && it.date.trim().take(10) == todayYmd }
-    val todaySpent = MoneyUtils.round2(todayExpenses.sumOf { it.amount })
+    val todayExpenses = uniqueTxs.filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) && it.date.trim().take(10) == todayYmd }
+    val todaySpent = todayExpenses.fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
     val todayCount = todayExpenses.size
 
-    val yesterdaySpent = MoneyUtils.round2(
-        uniqueTxs.filter { MoneyUtils.isOperatingExpense(it) && it.date.trim().take(10) == yesterdayYmd }.sumOf { it.amount }
-    )
+    val yesterdaySpent = uniqueTxs
+        .filter { FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) && it.date.trim().take(10) == yesterdayYmd }
+        .fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
     val todayDeltaPct = if (yesterdaySpent > 0.01 && todaySpent > 0.0) {
         MoneyUtils.pctChange(todaySpent, yesterdaySpent)?.roundToInt()
     } else null
 
-    val monthTxs = uniqueTxs.filter { it.date.trim().startsWith(monthPrefix) }
-    val monthIncome = MoneyUtils.round2(monthTxs.filter { it.isIncome }.sumOf { it.amount })
-    val monthExpense = MoneyUtils.round2(monthTxs.filter { MoneyUtils.isOperatingExpense(it) }.sumOf { it.amount })
+    val monthSummary = FinancialAnalyticsEngine.summarizePeriod(
+        transactions = uniqueTxs,
+        transfers = emptyList(),
+        accounts = accounts,
+        startYmd = "$monthPrefix-01",
+        endYmd = "$monthPrefix-31",
+        loans = loans
+    )
+    val monthIncome = monthSummary.totalIncome
+    val monthExpense = monthSummary.totalRealExpenses
 
     val budgetRemaining = if (prefs.monthlyBudget > 0.0) {
         MoneyUtils.subMoney(prefs.monthlyBudget, monthExpense)

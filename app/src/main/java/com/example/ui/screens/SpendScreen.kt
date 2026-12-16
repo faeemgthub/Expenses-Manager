@@ -95,6 +95,7 @@ fun SpendScreen(
     onConfirmAutoClassification: (TransactionEntity, TransactionKind) -> Unit = onReclassifyTransaction,
     onLinkTransactionToLoan: (TransactionEntity, LoanEntity, Boolean) -> Unit = { _, _, _ -> },
     onLinkTransactionToCard: (TransactionEntity, CreditCardEntity, Boolean) -> Unit = { _, _, _ -> },
+    onAddAsset: () -> Unit = onGoToAccounts,
     openCommitmentsTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -517,32 +518,76 @@ fun SpendScreen(
                             modifier = Modifier.testTag("home_available_balance")
                         )
 
-                        // Single clear summary line under balance (no sparkline, no crowded red pill)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (monthNet >= 0.0) Icons.Rounded.NorthEast else Icons.Rounded.SouthEast,
-                                contentDescription = if (monthNet >= 0.0) "Monthly surplus" else "Monthly deficit",
-                                tint = if (monthNet >= 0.0) mc.income else mc.danger,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            val netSign = if (monthNet >= 0.0) "+" else "−"
-                            val netFormatted = MoneyUtils.displayMoney(
-                                abs(monthNet),
-                                uiState.currency,
-                                uiState.hideBalances,
-                                compact = useHeroCompact
-                            )
-                            Text(
-                                text = "Net in $monthShort: $netSign$netFormatted",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (monthNet >= 0.0) mc.income else mc.danger,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        // Single clear summary line under balance + savings rate trust indicator
+                        val savingsTrust = remember(periodSummary) {
+                            FinancialAnalyticsEngine.formatSavingsRateTrust(periodSummary)
+                        }
+                        val showHeroSavingsPill = savingsTrust.isAmberWarning ||
+                            (periodSummary.totalCount > 0 && periodSummary.savingsRatePercent != null && !savingsTrust.isDeficit)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (monthNet >= 0.0) Icons.Rounded.NorthEast else Icons.Rounded.SouthEast,
+                                        contentDescription = if (monthNet >= 0.0) "Monthly surplus" else "Monthly deficit",
+                                        tint = if (monthNet >= 0.0) mc.income else mc.danger,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    val netSign = if (monthNet >= 0.0) "+" else "−"
+                                    val netFormatted = MoneyUtils.displayMoney(
+                                        abs(monthNet),
+                                        uiState.currency,
+                                        uiState.hideBalances,
+                                        compact = useHeroCompact
+                                    )
+                                    Text(
+                                        text = "Net in $monthShort: $netSign$netFormatted",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (monthNet >= 0.0) mc.income else mc.danger,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (showHeroSavingsPill) {
+                                    val pct = periodSummary.savingsRatePercent?.roundToInt()
+                                    val pillColor = when {
+                                        savingsTrust.isAmberWarning -> mc.warning
+                                        pct != null && pct >= 20 -> mc.income
+                                        else -> mc.warning
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = pillColor.copy(alpha = 0.16f),
+                                        modifier = Modifier.testTag("home_savings_rate_badge")
+                                    ) {
+                                        Text(
+                                            text = savingsTrust.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = pillColor,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (savingsTrust.note != null) {
+                                Text(
+                                    text = savingsTrust.note,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = mc.warning,
+                                    modifier = Modifier.testTag("home_missing_interest_note")
+                                )
+                            }
                         }
 
                         HorizontalDivider(
@@ -641,6 +686,90 @@ fun SpendScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = mc.dividerLine.copy(alpha = 0.65f)
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 36.dp)
+                                .clickable(onClick = onGoToAccounts)
+                                .testTag("home_net_worth_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Net Worth",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = mc.mutedText
+                            )
+                            AdaptiveMoneyText(
+                                amount = uiState.netWorthBreakdown.netWorth,
+                                currency = uiState.currency,
+                                hideBalances = uiState.hideBalances,
+                                style = MoneyTextStyles.rowAmount.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (uiState.netWorthBreakdown.netWorth < 0.0) mc.danger else mc.income,
+                                forceCompact = useHeroCompact,
+                                compactThreshold = 10_000_000.0,
+                                labelForDialog = "Net Worth"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (FinancialAnalyticsEngine.shouldPromptMissingAssets(
+                assets = uiState.assets,
+                loans = uiState.loans,
+                vaultAssets = uiState.vaultAssets,
+                vaultInvestments = uiState.vaultInvestments
+            )
+        ) {
+            item(key = "home_missing_assets_prompt") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onAddAsset)
+                        .testTag("home_missing_assets_prompt"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = mc.warning.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = "Add assets",
+                            tint = mc.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Add assets for accurate net worth",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Add asset",
+                            tint = mc.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

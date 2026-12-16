@@ -93,6 +93,7 @@ fun InsightsScreen(
     onDeleteGoal: (SavingsGoalEntity, String) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenFinancialTools: () -> Unit = {},
+    onAddAsset: () -> Unit = {},
     widgetReportFilter: Pair<Int, Boolean>? = null,
     modifier: Modifier = Modifier
 ) {
@@ -125,6 +126,9 @@ fun InsightsScreen(
     val curExpense = monthSummary.totalRealExpenses
     val curNet = monthSummary.savingsAmount
     val savingsRatePct = monthSummary.savingsRatePercent?.roundToInt()
+    val savingsTrust = remember(monthSummary) {
+        FinancialAnalyticsEngine.formatSavingsRateTrust(monthSummary)
+    }
 
     val breakdownItems = remember(monthTxs, uiState.categories, showIncomeBreakdown) {
         buildCategoryBreakdown(monthTxs, uiState, isIncome = showIncomeBreakdown)
@@ -428,19 +432,19 @@ fun InsightsScreen(
                         style = MoneyTextStyles.sectionOverline,
                         color = mc.mutedText
                     )
-                    val badgeLabel = when {
-                        monthSummary.totalCount == 0 -> "No data"
-                        savingsRatePct == null -> "No income"
-                        savingsRatePct < 0 -> "${kotlin.math.abs(savingsRatePct)}% deficit"
-                        else -> "${savingsRatePct}% saved"
-                    }
+                    val badgeLabel = savingsTrust.label
                     val badgeColor = when {
+                        savingsTrust.isAmberWarning -> mc.warning
                         monthSummary.totalCount == 0 || savingsRatePct == null -> mc.mutedText
                         savingsRatePct < 0 -> mc.danger
                         savingsRatePct >= 20 -> mc.income
                         else -> mc.warning
                     }
-                    Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.15f)) {
+                    Surface(
+                        shape = CircleShape,
+                        color = badgeColor.copy(alpha = 0.15f),
+                        modifier = Modifier.testTag("reports_savings_rate_badge")
+                    ) {
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -449,6 +453,16 @@ fun InsightsScreen(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
+                }
+                if (savingsTrust.note != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = savingsTrust.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = mc.warning,
+                        modifier = Modifier.testTag("reports_missing_interest_note")
+                    )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -1030,7 +1044,12 @@ fun InsightsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
                     title = "Savings & Goals",
-                    subtitle = savingsRatePct?.let { "$it% savings rate in $monthShort" } ?: "Track target funds",
+                    subtitle = when {
+                        savingsTrust.isAmberWarning && savingsTrust.note != null ->
+                            "${savingsTrust.label} (${savingsTrust.note}) in $monthShort"
+                        savingsRatePct != null -> "$savingsRatePct% savings rate in $monthShort"
+                        else -> "Track target funds"
+                    },
                     actionLabel = "+ New goal",
                     onAction = { goalSheet = GoalSheetState.NewGoal }
                 )
@@ -1146,6 +1165,61 @@ fun InsightsScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (nwDelta >= 0.0) mc.income else mc.danger,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        append("Assets ")
+                        append(MoneyUtils.displayMoney(nwBreakdown.totalAssets, uiState.currency, uiState.hideBalances, compact = true))
+                        if (nwBreakdown.recordedAssets > 0.0) {
+                            append(" (incl. ")
+                            append(MoneyUtils.displayMoney(nwBreakdown.recordedAssets, uiState.currency, uiState.hideBalances, compact = true))
+                            append(" tracked)")
+                        }
+                        append(" · Debt ")
+                        append(MoneyUtils.displayMoney(nwBreakdown.totalLiabilities, uiState.currency, uiState.hideBalances, compact = true))
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = mc.mutedText
+                )
+
+                if (FinancialAnalyticsEngine.shouldPromptMissingAssets(
+                        assets = uiState.assets,
+                        loans = uiState.loans,
+                        vaultAssets = uiState.vaultAssets,
+                        vaultInvestments = uiState.vaultInvestments
+                    )
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = mc.warning.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onAddAsset)
+                            .testTag("reports_missing_assets_prompt")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Add assets for accurate net worth",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = mc.warning
+                            )
+                            Text(
+                                text = "+ Add",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -1485,7 +1559,7 @@ fun InsightsScreen(
                         DatePickerField("Target date (optional)", targetDate, { targetDate = it }, allowClear = true)
                         if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                         PrimaryActionButton("Create", onClick = {
-                            val t = target.toDoubleOrNull()
+                            val t = MoneyUtils.parseDecimalInput(target)
                             if (name.isBlank() || t == null || t <= 0) err = "Enter a name and target."
                             else {
                                 onCreateGoal(name.trim(), t, targetDate)

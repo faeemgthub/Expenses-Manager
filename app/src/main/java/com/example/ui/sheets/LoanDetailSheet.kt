@@ -75,7 +75,7 @@ fun LoanDetailSheetContent(
 
     // Prepayment simulator input
     var extraInput by remember(loan.id) { mutableStateOf("") }
-    val extraVal = extraInput.trim().toDoubleOrNull() ?: 0.0
+    val extraVal = MoneyUtils.parseDecimalInput(extraInput) ?: 0.0
     val prepayImpact = remember(loan, extraVal) {
         if (extraVal > 0.0 && loan.outstanding > 0.0) {
             MoneyUtils.simulateLoanPrepayment(loan.outstanding, loan.emi, loan.interestRate, extraVal)

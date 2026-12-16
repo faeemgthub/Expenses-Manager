@@ -198,7 +198,7 @@ class RoomMigrationAndPersistenceTest {
             assertEquals("Neha Verma", nominees.single().fullName)
             assertEquals(20L, nominees.single().recordId)
 
-            // Verify all 14 indices from MIGRATION_7_8 exist in sqlite_master
+            // Verify all 14 indices from MIGRATION_7_8 + index_assets_linkedLoanId from MIGRATION_8_9 exist in sqlite_master
             val cursor = migratedDb.openHelper.readableDatabase.query(
                 "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'index_%'"
             )
@@ -208,7 +208,8 @@ class RoomMigrationAndPersistenceTest {
             }
             assertTrue(indexNames.contains("index_transactions_date"))
             assertTrue(indexNames.contains("index_vault_nominees_recordType_recordId"))
-            assertEquals(14, indexNames.size)
+            assertTrue(indexNames.contains("index_assets_linkedLoanId"))
+            assertEquals(15, indexNames.size)
         } finally {
             migratedDb.close()
         }
@@ -240,7 +241,7 @@ class RoomMigrationAndPersistenceTest {
             assertEquals(-150.0, db.expenseDao().getCardById(1L)!!.outstanding, 0.001)
             assertEquals(49_250.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
 
-            // Edit transaction and verify single reversal + export JSON schemaVersion = 8
+            // Edit transaction and verify single reversal + export JSON schemaVersion = 9
             val tx = TransactionEntity(200L, 1_000.0, "Food", false, "Dinner", "", "2026-12-07", "a:1")
             repo.saveTransaction(tx, null)
             assertEquals(48_250.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
@@ -248,15 +249,31 @@ class RoomMigrationAndPersistenceTest {
             repo.saveTransaction(updated, tx)
             assertEquals(47_750.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
 
+            val asset = com.example.data.AssetEntity(
+                id = 300L,
+                name = "Whitefield Flat",
+                category = "Property",
+                currentValue = 7_500_000.0,
+                lastUpdatedDate = "2026-12-01",
+                linkedLoanId = 1L,
+                notes = "Primary residence"
+            )
+            repo.saveAsset(asset)
+
             val json = repo.exportBackupJson()
             val root = JSONObject(json)
-            assertEquals(8, root.getInt("schemaVersion"))
+            assertEquals(9, root.getInt("schemaVersion"))
             assertEquals(-150.0, root.getJSONArray("cards").getJSONObject(0).getDouble("out"), 0.001)
+            assertEquals(1, root.getJSONArray("assets").length())
 
-            // Duplicate JSON restore preserves negative card balance and exact records
+            // Duplicate JSON restore preserves negative card balance, assets, and exact records
             repo.restoreBackupJson(json)
             assertEquals(-150.0, db.expenseDao().getCardById(1L)!!.outstanding, 0.001)
             assertEquals(47_750.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
+            val restoredAsset = db.expenseDao().getAllAssets().single()
+            assertEquals("Whitefield Flat", restoredAsset.name)
+            assertEquals(7_500_000.0, restoredAsset.currentValue, 0.001)
+            assertEquals(1L, restoredAsset.linkedLoanId)
 
             // Family Vault end-to-end backup, cross-Keystore restore & nominee ciphertext preservation
             val memberId = 100L
@@ -335,10 +352,80 @@ class RoomMigrationAndPersistenceTest {
             val bundleWithOrphan = vaultRepo.exportEncryptedBackup("VaultMigration#2026", dirSrc)
             val orphanReport = vaultRepo.restoreEncryptedBackup(bundleWithOrphan, "VaultMigration#2026", dirDst)
             assertTrue("Expected orphan nominee parent warning, got ${orphanReport.orphanedReferences}", orphanReport.orphanedReferences.isNotEmpty())
+
+            // Verify ExpenseRepository createEncryptedBackup + verifyEncryptedBackup + wrong-passphrase failure
+            val expBundle = repo.createEncryptedBackup("ExpensePass#2026")
+            val expPreview = repo.verifyEncryptedBackup(expBundle, "ExpensePass#2026")
+            assertEquals(9, expPreview.schemaVersion)
+            assertEquals(1, expPreview.accountsCount)
+            assertEquals(1, expPreview.loansCount)
+            assertEquals(1, expPreview.cardsCount)
+            val wrongPassFailed = runCatching {
+                repo.verifyEncryptedBackup(expBundle, "WrongPass#2026")
+            }.isFailure
+            assertTrue("Wrong passphrase must fail Expense backup verification", wrongPassFailed)
         } finally {
             db.close()
             dirSrc.deleteRecursively()
             dirDst.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun migrateFromVersion8ToVersion9AddsAssetsTableWithoutAlteringExistingRecords() = runTest {
+        val dbName = "migration_v8_v9_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(7).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'Axis Bank', 42000.0, 'Bank', 'Axis', '1122', 0)")
+            db.execSQL("INSERT INTO loans (id, name, originalAmount, outstanding, emi, interestRate, dueDay, startDate, maturityDate, lender, loanInsuranceName) VALUES (5, 'Bike Loan', 100000.0, 60000.0, 4500.0, 10.5, 5, '2025-01-01', '', 'HDFC', '')")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            assertEquals(42000.0, expDao.getAccountById(1L)!!.balance, 0.001)
+            assertEquals(60000.0, expDao.getAllLoans().single().outstanding, 0.001)
+            expDao.upsertAsset(
+                com.example.data.AssetEntity(
+                    id = 900L,
+                    name = "Fixed Deposit",
+                    category = "Fixed Deposit",
+                    currentValue = 150000.0,
+                    lastUpdatedDate = "2026-12-01",
+                    linkedLoanId = 5L
+                )
+            )
+            val saved = expDao.getAllAssets().single()
+            assertEquals("Fixed Deposit", saved.name)
+            assertEquals(5L, saved.linkedLoanId)
+        } finally {
+            migratedDb.close()
         }
     }
 }

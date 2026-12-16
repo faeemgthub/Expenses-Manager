@@ -439,6 +439,8 @@ object PdfStatementGenerator {
                 if (i == 3) {
                     val rateLabel = when {
                         summary.savingsRatePercent == null -> "Rate: $savingsStr"
+                        summary.missingInterestEmiCount > 0 && summary.savingsRatePercent >= 0 ->
+                            "Rate: up to $savingsStr (${summary.missingInterestEmiCount} w/o interest)"
                         summary.isCashDeficit -> "Deficit rate: $savingsStr"
                         else -> "Savings rate: $savingsStr"
                     }
@@ -635,19 +637,20 @@ object PdfStatementGenerator {
             val overallBudget = state.prefs.monthlyBudget
             val rows = mutableListOf<Triple<String, String, Int>>()
             if (overallBudget > 0.0) {
-                val pct = (summary.consumptionExpenses / overallBudget) * 100.0
+                val pct = (summary.totalRealExpenses / overallBudget) * 100.0
                 rows.add(
                     Triple(
                         "Overall Monthly Budget (${fmt(overallBudget)})",
-                        "Spent ${fmt(summary.consumptionExpenses)} (${String.format(Locale.US, "%.1f%%", pct)})",
+                        "Spent ${fmt(summary.totalRealExpenses)} (${String.format(Locale.US, "%.1f%%", pct)})",
                         if (pct > 100.0) RED else GREEN
                     )
                 )
             }
             state.categories.filter { it.budgetLimit > 0.0 }.forEach { cat ->
                 val spent = periodTxs
-                    .filter { it.category == cat.name && FinancialAnalyticsEngine.classifyTransaction(it) == TransactionKind.CONSUMPTION_EXPENSE }
-                    .sumOf { it.amount }
+                    .distinctBy { it.id }
+                    .filter { it.category == cat.name && FinancialAnalyticsEngine.isSpendingCategoryTransaction(it) }
+                    .fold(0.0) { acc, tx -> MoneyUtils.addMoney(acc, tx.amount) }
                 val pct = (spent / cat.budgetLimit) * 100.0
                 rows.add(
                     Triple(
@@ -668,6 +671,7 @@ object PdfStatementGenerator {
             val nwB = state.netWorthBreakdown
             val rows = mutableListOf(
                 Triple("Liquid Bank & Cash Balances", fmt(nwB.liquidAssets), GREEN),
+                Triple("Tracked Assets (Property, Vehicle, Gold, FD, PPF, MF)", fmt(nwB.recordedAssets), GREEN),
                 Triple("Savings Goals Accumulated", fmt(nwB.goalsAssets), GREEN),
                 Triple("Receivables (Lent IOUs)", fmt(nwB.receivables), GREEN)
             )

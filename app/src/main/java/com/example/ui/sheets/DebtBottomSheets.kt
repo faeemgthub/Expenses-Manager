@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AccountEntity
+import com.example.data.AssetEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
@@ -59,6 +60,8 @@ fun DebtBottomSheetHost(
     onSettleIou: (IouEntity, String) -> Unit,
     onSaveInsurance: (InsuranceEntity) -> Unit,
     onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit,
+    onSaveAsset: (AssetEntity) -> Unit = {},
+    onDeleteAsset: (Long) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -105,9 +108,27 @@ fun DebtBottomSheetHost(
                 ) {
                     Text("Add an insurance policy", fontWeight = FontWeight.SemiBold)
                 }
+                OutlinedButton(
+                    onClick = { onSelectType(DebtSheetState.EditAsset(null)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("choose_add_asset")
+                ) {
+                    Text("Add an asset (Property, Gold, FD, MF)", fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
                 }
+            }
+            is DebtSheetState.EditAsset -> {
+                AddEditAssetSheetContent(
+                    existing = sheet.asset,
+                    loans = uiState.loans,
+                    onSave = onSaveAsset,
+                    onDelete = onDeleteAsset,
+                    onDismiss = onDismiss
+                )
             }
             is DebtSheetState.EditInsurance -> {
                 AddEditInsuranceSheetContent(
@@ -164,7 +185,7 @@ fun DebtBottomSheetHost(
                 MoneyTextField(last4, { last4 = it.filter(Char::isDigit).take(4) }, "Last 4 digits (optional)", placeholder = "e.g. 4821", keyboardType = KeyboardType.Number)
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
-                    val b = bal.toDoubleOrNull()
+                    val b = MoneyUtils.parseDecimalInput(bal)
                     if (name.isBlank() || b == null) err = "Enter an account name and valid balance."
                     else if (onSaveAccountFull != null) {
                         onSaveAccountFull(
@@ -434,8 +455,8 @@ fun DebtBottomSheetHost(
                 }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
-                    val outVal = out.toDoubleOrNull()
-                    val emiVal = emi.toDoubleOrNull()
+                    val outVal = MoneyUtils.parseDecimalInput(out)
+                    val emiVal = MoneyUtils.parseDecimalInput(emi)
                     val dayVal = day.toIntOrNull()
                     when {
                         name.isBlank() || outVal == null || outVal < 0 -> err = "Enter a name and the outstanding amount."
@@ -445,10 +466,10 @@ fun DebtBottomSheetHost(
                             LoanEntity(
                                 id = o?.id ?: com.example.domain.IdGenerator.nextId(),
                                 name = name.trim(),
-                                originalAmount = orig.toDoubleOrNull() ?: 0.0,
+                                originalAmount = MoneyUtils.parseDecimalInput(orig) ?: 0.0,
                                 outstanding = outVal,
                                 emi = emiVal,
-                                interestRate = rate.toDoubleOrNull() ?: 0.0,
+                                interestRate = MoneyUtils.parseDecimalInput(rate) ?: 0.0,
                                 dueDay = dayVal,
                                 startDate = startDate,
                                 maturityDate = maturityDate,
@@ -527,7 +548,7 @@ fun DebtBottomSheetHost(
                 }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Save", onClick = {
-                    val outVal = out.toDoubleOrNull()
+                    val outVal = MoneyUtils.parseDecimalInput(out)
                     val dayVal = day.toIntOrNull()
                     when {
                         name.isBlank() || outVal == null || outVal < 0 -> err = "Enter a name and the outstanding amount."
@@ -537,11 +558,11 @@ fun DebtBottomSheetHost(
                                 id = o?.id ?: com.example.domain.IdGenerator.nextId(),
                                 name = name.trim(),
                                 last4 = last4,
-                                creditLimit = limit.toDoubleOrNull() ?: 0.0,
+                                creditLimit = MoneyUtils.parseDecimalInput(limit) ?: 0.0,
                                 outstanding = outVal,
                                 dueDay = dayVal,
-                                statementBalance = stmtBal.toDoubleOrNull() ?: 0.0,
-                                minDue = minDue.toDoubleOrNull() ?: 0.0,
+                                statementBalance = MoneyUtils.parseDecimalInput(stmtBal) ?: 0.0,
+                                minDue = MoneyUtils.parseDecimalInput(minDue) ?: 0.0,
                                 billingCycleDay = cycleDay.toIntOrNull()?.coerceIn(1, 31) ?: 1
                             )
                         )
@@ -560,8 +581,8 @@ fun DebtBottomSheetHost(
                 var date by remember { mutableStateOf(MoneyUtils.todayYmd()) }
                 var err by remember { mutableStateOf("") }
 
-                val parsedEmi = emiAmt.toDoubleOrNull() ?: 0.0
-                val parsedManualInterest = manualInterestAmt.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                val parsedEmi = MoneyUtils.parseDecimalInput(emiAmt) ?: 0.0
+                val parsedManualInterest = manualInterestAmt.trim().takeIf { it.isNotEmpty() }?.let { MoneyUtils.parseDecimalInput(it) }
                 val formulaInterest = MoneyUtils.round2(
                     min(max(0.0, parsedEmi), max(0.0, sheet.loan.outstanding) * sheet.loan.interestRate / 1200.0)
                 )
@@ -643,12 +664,12 @@ fun DebtBottomSheetHost(
                 QuickDateSelector(dateYmd = date, onDateSelected = { date = it })
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Confirm payment", onClick = {
-                    val a = emiAmt.toDoubleOrNull()
+                    val a = MoneyUtils.parseDecimalInput(emiAmt)
                     val manualRaw = manualInterestAmt.trim()
-                    val manualInt = if (manualRaw.isEmpty()) null else manualRaw.toDoubleOrNull()
-                    val x = max(0.0, extraAmt.toDoubleOrNull() ?: 0.0)
-                    val ch = max(0.0, chargesAmt.toDoubleOrNull() ?: 0.0)
-                    val ins = max(0.0, insuranceAmt.toDoubleOrNull() ?: 0.0)
+                    val manualInt = if (manualRaw.isEmpty()) null else MoneyUtils.parseDecimalInput(manualRaw)
+                    val x = max(0.0, MoneyUtils.parseDecimalInput(extraAmt) ?: 0.0)
+                    val ch = max(0.0, MoneyUtils.parseDecimalInput(chargesAmt) ?: 0.0)
+                    val ins = max(0.0, MoneyUtils.parseDecimalInput(insuranceAmt) ?: 0.0)
                     when {
                         a == null || a <= 0 -> err = "Enter the EMI amount."
                         manualRaw.isNotEmpty() && (manualInt == null || manualInt < 0.0 || manualInt > a) ->
@@ -689,7 +710,7 @@ fun DebtBottomSheetHost(
                 }
                 if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                 PrimaryActionButton("Record payment", onClick = {
-                    val a = payAmt.toDoubleOrNull()
+                    val a = MoneyUtils.parseDecimalInput(payAmt)
                     if (a == null || a <= 0) err = "Enter an amount greater than 0."
                     else onPayCard(sheet.card, a, logLedger, paidFromKey, date.ifBlank { MoneyUtils.todayYmd() })
                 })
@@ -760,3 +781,162 @@ fun DebtBottomSheetHost(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddEditAssetSheetContent(
+    existing: AssetEntity?,
+    loans: List<LoanEntity>,
+    onSave: (AssetEntity) -> Unit,
+    onDelete: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
+    var category by remember(existing) { mutableStateOf(existing?.category?.ifBlank { "Property" } ?: "Property") }
+    var valueText by remember(existing) { mutableStateOf(if (existing != null && existing.currentValue > 0.0) existing.currentValue.toString() else "") }
+    var lastUpdated by remember(existing) { mutableStateOf(existing?.lastUpdatedDate?.ifBlank { MoneyUtils.todayYmd() } ?: MoneyUtils.todayYmd()) }
+    var linkedLoanId by remember(existing) { mutableStateOf(existing?.linkedLoanId) }
+    var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+    var err by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Text(
+        text = if (existing == null) "Add Asset" else "Edit Asset",
+        style = MaterialTheme.typography.headlineSmall
+    )
+    Text(
+        text = "Included in your shared Net Worth across Home, Accounts, Reports, Vault & PDF.",
+        style = MaterialTheme.typography.bodySmall,
+        color = mc.mutedText
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Category", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+        @Suppress("DEPRECATION")
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MoneyUtils.ASSET_CATEGORIES.forEach { cat ->
+                PillChip(
+                    label = cat,
+                    selected = category == cat,
+                    onClick = { category = cat },
+                    modifier = Modifier.testTag("asset_cat_${cat.lowercase(java.util.Locale.US).replace(" ", "_")}")
+                )
+            }
+        }
+    }
+
+    MoneyTextField(
+        value = name,
+        onValueChange = { name = it },
+        label = "Asset name",
+        placeholder = "e.g. Whitefield Flat, SBI PPF, Sovereign Gold",
+        modifier = Modifier.testTag("asset_name_input")
+    )
+    MoneyTextField(
+        value = valueText,
+        onValueChange = { valueText = it },
+        label = "Current value (math allowed)",
+        placeholder = "e.g. 4500000",
+        keyboardType = KeyboardType.Decimal,
+        modifier = Modifier.testTag("asset_value_input")
+    )
+    DatePickerField(
+        label = "Last updated date",
+        dateYmd = lastUpdated,
+        onDateSelected = { lastUpdated = it }
+    )
+
+    if (loans.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Linked loan (optional)", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+            @Suppress("DEPRECATION")
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PillChip(
+                    label = "None",
+                    selected = linkedLoanId == null,
+                    onClick = { linkedLoanId = null }
+                )
+                loans.forEach { loan ->
+                    PillChip(
+                        label = loan.name,
+                        selected = linkedLoanId == loan.id,
+                        onClick = { linkedLoanId = loan.id }
+                    )
+                }
+            }
+        }
+    }
+
+    MoneyTextField(
+        value = notes,
+        onValueChange = { notes = it },
+        label = "Notes (optional)",
+        placeholder = "Folio, locker, registration or valuation note"
+    )
+
+    if (err.isNotEmpty()) {
+        Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+    }
+
+    PrimaryActionButton(
+        text = if (existing == null) "Save Asset" else "Update Asset",
+        onClick = {
+            val v = MoneyUtils.evalMathExpression(valueText) ?: MoneyUtils.parseDecimalInput(valueText)
+            when {
+                name.isBlank() -> err = "Enter an asset name."
+                v == null || v < 0.0 -> err = "Enter a valid non-negative asset value."
+                else -> {
+                    onSave(
+                        AssetEntity(
+                            id = existing?.id ?: com.example.domain.IdGenerator.nextId(),
+                            name = name.trim(),
+                            category = category,
+                            currentValue = MoneyUtils.round2(v),
+                            lastUpdatedDate = lastUpdated.ifBlank { MoneyUtils.todayYmd() },
+                            linkedLoanId = linkedLoanId,
+                            notes = notes.trim(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        },
+        modifier = Modifier.testTag("asset_save_btn")
+    )
+
+    if (existing != null) {
+        if (confirmDelete) {
+            OutlinedButton(
+                onClick = { onDelete(existing.id) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("asset_delete_confirm_btn")
+            ) {
+                Text("Confirm delete asset", color = mc.danger, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            TextButton(
+                onClick = { confirmDelete = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("asset_delete_btn")
+            ) {
+                Text("Delete asset", color = mc.danger)
+            }
+        }
+    }
+
+    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text("Cancel", color = mc.mutedText)
+    }
+}
+

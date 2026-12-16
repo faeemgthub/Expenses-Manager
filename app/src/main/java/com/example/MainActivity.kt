@@ -899,6 +899,10 @@ private fun ExpenseManagerApp(
                                         onConfirmAutoClassification = viewModel::confirmAutoClassification,
                                         onLinkTransactionToLoan = viewModel::linkTransactionToLoan,
                                         onLinkTransactionToCard = viewModel::linkTransactionToCard,
+                                        onAddAsset = {
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.EditAsset(null)
+                                        },
                                         openCommitmentsTrigger = openCommitmentsTrigger
                                     )
                                     MainTab.TRANSACTIONS -> TransactionsScreen(
@@ -922,6 +926,9 @@ private fun ExpenseManagerApp(
                                         onConfirmAutoClassification = viewModel::confirmAutoClassification,
                                         onLinkTransactionToLoan = viewModel::linkTransactionToLoan,
                                         onLinkTransactionToCard = viewModel::linkTransactionToCard,
+                                        onEnterEmiInterest = viewModel::enterEmiStatementInterest,
+                                        onEstimateEmiInterest = viewModel::estimateEmiInterestFromLoan,
+                                        onClearEmiSplit = viewModel::clearEmiInterestSplit,
                                         todayFilterTrigger = todayFilterTrigger
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
@@ -961,6 +968,8 @@ private fun ExpenseManagerApp(
                                         onSaveInsurance = viewModel::saveInsurance,
                                         onDeleteInsurance = viewModel::deleteInsurance,
                                         onPayInsurancePremium = viewModel::payInsurancePremium,
+                                        onSaveAsset = viewModel::saveAsset,
+                                        onDeleteAsset = viewModel::deleteAsset,
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         focusedAccountGroup = focusedAccountGroup,
                                         onClearAccountGroupFocus = { focusedAccountGroup = null }
@@ -996,6 +1005,10 @@ private fun ExpenseManagerApp(
                                         onDeleteGoal = viewModel::deleteGoal,
                                         onShowToast = viewModel::showToast,
                                         onOpenFinancialTools = { showFinancialTools = true },
+                                        onAddAsset = {
+                                            viewModel.selectTab(MainTab.DEBTS)
+                                            debtSheet = DebtSheetState.EditAsset(null)
+                                        },
                                         widgetReportFilter = widgetReportFilter
                                     )
                                     MainTab.MORE -> MoreScreen(

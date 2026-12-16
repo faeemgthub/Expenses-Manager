@@ -41,6 +41,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 enum class FinancialToolTab(val label: String) {
+    HEALTH("Health"),
+    FORECAST("Forecast (Est.)"),
+    SUBSCRIPTIONS("Subscriptions"),
     DATA_QUALITY("Data Quality"),
     CALENDAR("Calendar"),
     EMERGENCY("Emergency Fund"),
@@ -52,10 +55,11 @@ enum class FinancialToolTab(val label: String) {
 }
 
 /**
- * Unified Planning & Audit Tools Hub covering all Part 10 advanced financial tools:
- * Data Quality & Duplicate Centre, Financial Calendar, Emergency Fund Tracker,
- * Debt-Free Avalanche vs Snowball Calculator, Merchant Analysis, Yearly Comparison,
- * Net Worth History, and Account Reconciliation History.
+ * Unified Planning & Audit Tools Hub covering all Phase 9 advanced financial tools:
+ * Financial Health Dashboard, Cash-Flow Forecasting (Estimates), Subscription & Recurring Analyser,
+ * Data Quality & Duplicate Centre, Financial Calendar (EMIs, Cards, Bills, Insurance Renewals),
+ * Emergency Fund Tracker, Debt-Free Avalanche vs Snowball Calculator, Merchant Analysis,
+ * Yearly Comparison, Net Worth History, and Account Reconciliation History.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,11 +81,50 @@ fun FinancialToolsSheet(
     var targetEmergencyMonths by remember { mutableIntStateOf(6) }
     var extraMonthlyDebtPayment by remember { mutableStateOf("5000") }
     var selectedYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
+    var calendarFilterType by remember { mutableStateOf<String?>(null) }
     var pendingRemoveDuplicate by remember { mutableStateOf<TransactionEntity?>(null) }
 
     val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
         val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
         raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
+    }
+    val periodSummary = remember(uiState.transactions, uiState.transfers, uiState.accounts, uiState.loans, uiState.viewYear, uiState.viewMonth) {
+        uiState.periodSummary()
+    }
+    val healthDashboard = remember(periodSummary, uiState.accounts, uiState.loans, uiState.cards, uiState.insurances, uiState.transactions, dataQuality) {
+        FinancialAnalyticsEngine.computeFinancialHealthDashboard(
+            summary = periodSummary,
+            accounts = uiState.accounts,
+            loans = uiState.loans,
+            cards = uiState.cards,
+            insurances = uiState.insurances,
+            transactions = uiState.transactions,
+            dataQuality = dataQuality
+        )
+    }
+    val cashFlowForecast = remember(uiState.accounts, uiState.recurring, uiState.loans, uiState.cards, uiState.insurances, uiState.transactions, uiState.viewYear, uiState.viewMonth) {
+        FinancialAnalyticsEngine.computeCashFlowForecast(
+            accounts = uiState.accounts,
+            recurring = uiState.recurring,
+            loans = uiState.loans,
+            cards = uiState.cards,
+            insurances = uiState.insurances,
+            transactions = uiState.transactions,
+            baseYear = uiState.viewYear,
+            baseMonth = uiState.viewMonth,
+            horizonMonths = 3
+        )
+    }
+    val subscriptionAnalysis = remember(uiState.recurring, uiState.loans, uiState.cards, uiState.insurances, uiState.transactions, uiState.viewYear, uiState.viewMonth) {
+        FinancialAnalyticsEngine.computeSubscriptionRecurringAnalysis(
+            recurring = uiState.recurring,
+            loans = uiState.loans,
+            cards = uiState.cards,
+            insurances = uiState.insurances,
+            transactions = uiState.transactions,
+            year = uiState.viewYear,
+            month = uiState.viewMonth
+        )
     }
     val calendarEvents = remember(
         uiState.loans, uiState.cards, uiState.recurring, uiState.insurances,
@@ -104,7 +147,7 @@ fun FinancialToolsSheet(
             targetMonths = targetEmergencyMonths
         )
     }
-    val extraDebtAmt = extraMonthlyDebtPayment.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val extraDebtAmt = MoneyUtils.parseDecimalInput(extraMonthlyDebtPayment)?.coerceAtLeast(0.0) ?: 0.0
     val debtPlan = remember(uiState.loans, uiState.cards, extraDebtAmt) {
         FinancialAnalyticsEngine.computeDebtFreePlan(
             loans = uiState.loans,
@@ -201,6 +244,244 @@ fun FinancialToolsSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (selectedTab) {
+                        FinancialToolTab.HEALTH -> {
+                            item(key = "health_hero") {
+                                val scoreColor = when {
+                                    !healthDashboard.hasEnoughData -> mc.mutedText
+                                    healthDashboard.overallScore >= 80 -> mc.income
+                                    healthDashboard.overallScore >= 60 -> MaterialTheme.colorScheme.primary
+                                    healthDashboard.overallScore >= 40 -> mc.warning
+                                    else -> mc.danger
+                                }
+                                FintechCard(
+                                    contentPadding = 18.dp,
+                                    cornerRadius = 22.dp,
+                                    borderColor = scoreColor.copy(alpha = 0.38f),
+                                    modifier = Modifier.testTag("financial_health_card")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = "Financial Health Dashboard",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "Live score from your real ledger & accounts",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            Surface(shape = CircleShape, color = scoreColor.copy(alpha = 0.16f)) {
+                                                Text(
+                                                    text = if (healthDashboard.hasEnoughData) "${healthDashboard.overallScore}/100 · ${healthDashboard.ratingLabel}" else "No Data",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = scoreColor,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (healthDashboard.overallScore / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                                            color = scoreColor,
+                                            trackColor = mc.surfacePill
+                                        )
+                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
+                                        ToolMetricRow(
+                                            "Savings Rate (${MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)})",
+                                            healthDashboard.savingsRatePercent?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "No income logged",
+                                            if ((healthDashboard.savingsRatePercent ?: 0.0) >= 20.0) mc.income else mc.warning
+                                        )
+                                        ToolMetricRow(
+                                            "Emergency Fund Runway",
+                                            "${String.format(Locale.US, "%.1f", healthDashboard.emergencyMonthsCovered)} months",
+                                            if (healthDashboard.emergencyMonthsCovered >= 6.0) mc.income else mc.warning
+                                        )
+                                        ToolMetricRow(
+                                            "Monthly EMI Burden",
+                                            buildString {
+                                                append(MoneyUtils.displayMoney(healthDashboard.monthlyEmiBurden, uiState.currency, uiState.hideBalances))
+                                                healthDashboard.emiToIncomePercent?.let { append(" (${String.format(Locale.US, "%.0f", it)}% of income)") }
+                                            }
+                                        )
+                                        ToolMetricRow(
+                                            "Credit Card Utilization",
+                                            healthDashboard.creditCardUtilizationPercent?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "No limits set"
+                                        )
+                                        ToolMetricRow(
+                                            "Active Insurance Policies",
+                                            "${healthDashboard.activeInsuranceCount} tracked"
+                                        )
+                                        ToolMetricRow(
+                                            "Data Quality Checks",
+                                            if (healthDashboard.dataQualityIssues == 0) "Clean" else "${healthDashboard.dataQualityIssues} to review",
+                                            if (healthDashboard.dataQualityIssues == 0) mc.income else mc.warning
+                                        )
+                                    }
+                                }
+                            }
+                            if (healthDashboard.observations.isNotEmpty()) {
+                                item(key = "health_observations") {
+                                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Key Observations", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            healthDashboard.observations.forEach { obs ->
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                                    Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp).padding(top = 2.dp))
+                                                    Text(obs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.FORECAST -> {
+                            item(key = "forecast_header") {
+                                FintechCard(
+                                    contentPadding = 16.dp,
+                                    cornerRadius = 20.dp,
+                                    borderColor = mc.warning.copy(alpha = 0.4f),
+                                    modifier = Modifier.testTag("cashflow_forecast_card")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Cash-Flow Forecast",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = mc.warning.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "ESTIMATED",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = mc.warning,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = cashFlowForecast.basisSummary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
+                                        ToolMetricRow("Starting Liquid Balance", MoneyUtils.displayMoney(cashFlowForecast.startingLiquidBalance, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Est. Avg Monthly Income", MoneyUtils.displayMoney(cashFlowForecast.averageMonthlyIncome, uiState.currency, uiState.hideBalances), mc.income)
+                                        ToolMetricRow("Est. Avg Variable Spend", MoneyUtils.displayMoney(cashFlowForecast.averageMonthlyVariableSpend, uiState.currency, uiState.hideBalances))
+                                    }
+                                }
+                            }
+                            items(cashFlowForecast.months, key = { "fc_${it.year}_${it.month}" }) { fc ->
+                                FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${fc.monthLabel} · Estimated", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            val netSign = if (fc.estimatedNetCashFlow >= 0) "+" else "−"
+                                            Text(
+                                                text = "Est. Net $netSign${MoneyUtils.displayMoney(abs(fc.estimatedNetCashFlow), uiState.currency, uiState.hideBalances)}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (fc.estimatedNetCashFlow >= 0) mc.income else mc.danger
+                                            )
+                                        }
+                                        ToolMetricRow("Est. Inflow", MoneyUtils.displayMoney(fc.estimatedIncome, uiState.currency, uiState.hideBalances), mc.income)
+                                        ToolMetricRow("Scheduled EMIs, Bills & Renewals", MoneyUtils.displayMoney(fc.scheduledCommitments, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Est. Variable Spend", MoneyUtils.displayMoney(fc.estimatedOtherSpend, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow(
+                                            "Projected Liquid Balance (Est.)",
+                                            "${if (fc.projectedClosingLiquidBalance < 0) "−" else ""}${MoneyUtils.displayMoney(abs(fc.projectedClosingLiquidBalance), uiState.currency, uiState.hideBalances)}",
+                                            if (fc.projectedClosingLiquidBalance >= 0) MaterialTheme.colorScheme.primary else mc.danger
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        FinancialToolTab.SUBSCRIPTIONS -> {
+                            item(key = "subs_summary") {
+                                FintechCard(
+                                    contentPadding = 18.dp,
+                                    cornerRadius = 20.dp,
+                                    modifier = Modifier.testTag("subscription_analyser_card")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Subscription & Recurring Analyser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        ToolMetricRow("Monthly Total Commitments", MoneyUtils.displayMoney(subscriptionAnalysis.totalMonthlyCommitment, uiState.currency, uiState.hideBalances), MaterialTheme.colorScheme.primary)
+                                        ToolMetricRow("Annualized Commitment", MoneyUtils.displayMoney(subscriptionAnalysis.totalAnnualizedCommitment, uiState.currency, uiState.hideBalances))
+                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
+                                        ToolMetricRow("Bills & Subscriptions", MoneyUtils.displayMoney(subscriptionAnalysis.recurringBillsMonthly, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Loan EMIs", MoneyUtils.displayMoney(subscriptionAnalysis.loanEmisMonthly, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Credit Card Statements", MoneyUtils.displayMoney(subscriptionAnalysis.cardDuesMonthly, uiState.currency, uiState.hideBalances))
+                                        ToolMetricRow("Insurance (Monthly Eq.)", MoneyUtils.displayMoney(subscriptionAnalysis.insuranceMonthlyEq, uiState.currency, uiState.hideBalances))
+                                        Text(
+                                            text = "${subscriptionAnalysis.paidCount} paid · ${subscriptionAnalysis.pendingCount} upcoming this month",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                            if (subscriptionAnalysis.items.isEmpty()) {
+                                item(key = "subs_empty") {
+                                    FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
+                                        Text("No active recurring bills, subscriptions, EMIs, or policies found.", color = mc.mutedText)
+                                    }
+                                }
+                            } else {
+                                items(subscriptionAnalysis.items, key = { it.id }) { item ->
+                                    FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    text = "${item.group} · Day ${item.dueDay} · ${MoneyUtils.displayMoney(item.annualCost, uiState.currency, uiState.hideBalances)}/yr",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = MoneyUtils.displayMoney(item.monthlyCost, uiState.currency, uiState.hideBalances),
+                                                    style = MoneyTextStyles.rowAmount
+                                                )
+                                                Text(
+                                                    text = if (item.isPaidThisMonth) "Paid" else "Due",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (item.isPaidThisMonth) mc.income else mc.warning
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         FinancialToolTab.DATA_QUALITY -> {
                             item(key = "dq_summary") {
                                 FintechCard(
@@ -415,24 +696,41 @@ fun FinancialToolsSheet(
                         }
 
                         FinancialToolTab.CALENDAR -> {
+                            val filteredCalEvents = if (calendarFilterType == null) calendarEvents else calendarEvents.filter { it.type == calendarFilterType }
                             item(key = "cal_header") {
                                 FintechSectionHeader(
                                     title = "Financial Calendar · ${MoneyUtils.monthLongLabel(uiState.viewYear, uiState.viewMonth)}",
-                                    subtitle = "${calendarEvents.size} scheduled EMIs, bills, card dues & renewals"
+                                    subtitle = "${filteredCalEvents.size} scheduled EMIs, bills, card dues & renewals"
                                 )
                             }
-                            if (calendarEvents.isEmpty()) {
+                            item(key = "cal_filters") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(null to "All", "Loan EMI" to "EMIs", "Credit Card" to "Cards", "Recurring Bill" to "Bills", "Insurance" to "Insurance").forEach { (typeKey, lbl) ->
+                                        FilterChip(
+                                            selected = calendarFilterType == typeKey,
+                                            onClick = { calendarFilterType = typeKey },
+                                            label = { Text(lbl) }
+                                        )
+                                    }
+                                }
+                            }
+                            if (filteredCalEvents.isEmpty()) {
                                 item(key = "cal_empty") {
                                     FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
                                         Text(
-                                            text = "No scheduled EMIs, recurring bills, card dues, or renewals for this month.",
+                                            text = "No scheduled EMIs, recurring bills, card dues, or renewals for this filter.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = mc.mutedText
                                         )
                                     }
                                 }
                             } else {
-                                items(calendarEvents, key = { it.id }) { ev ->
+                                items(filteredCalEvents, key = { it.id }) { ev ->
                                     FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -747,6 +1045,9 @@ fun FinancialToolsSheet(
                                         }
                                         if (nwBreakdown.receivables > 0.0) {
                                             ToolMetricRow("Lent IOUs (Receivables)", MoneyUtils.displayMoney(nwBreakdown.receivables, uiState.currency, uiState.hideBalances))
+                                        }
+                                        if (nwBreakdown.recordedAssets > 0.0) {
+                                            ToolMetricRow("Tracked Assets", MoneyUtils.displayMoney(nwBreakdown.recordedAssets, uiState.currency, uiState.hideBalances))
                                         }
                                         if (nwBreakdown.vaultUnlinkedAssets > 0.0) {
                                             ToolMetricRow("Vault Investments & Assets", MoneyUtils.displayMoney(nwBreakdown.vaultUnlinkedAssets, uiState.currency, uiState.hideBalances))

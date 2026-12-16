@@ -29,11 +29,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AssetEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
 import com.example.data.IouEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.InsuranceUtils
 import com.example.domain.MoneyUtils
 import com.example.domain.MoneyUtils.LoanBreakdown
@@ -56,6 +58,7 @@ import kotlin.math.roundToInt
 sealed class DebtSheetState {
     data object ChooseType : DebtSheetState()
     data class EditAccount(val account: com.example.data.AccountEntity?) : DebtSheetState()
+    data class EditAsset(val asset: AssetEntity?) : DebtSheetState()
     data class EditLoan(val loan: LoanEntity?) : DebtSheetState()
     data class LoanDetail(val loanId: Long) : DebtSheetState()
     data class EditCard(val card: CreditCardEntity?) : DebtSheetState()
@@ -105,6 +108,8 @@ fun DebtsScreen(
     onSaveInsurance: (InsuranceEntity) -> Unit = {},
     onDeleteInsurance: (Long) -> Unit = {},
     onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit = { _, _, _, _ -> },
+    onSaveAsset: (AssetEntity) -> Unit = {},
+    onDeleteAsset: (Long) -> Unit = {},
     onAdjustBalances: () -> Unit,
     focusedAccountGroup: String? = null,
     onClearAccountGroupFocus: () -> Unit = {},
@@ -420,6 +425,141 @@ fun DebtsScreen(
                             trailingTextColor = mc.income,
                             showChevron = false
                         )
+                    }
+                }
+            }
+        }
+
+        // Missing-assets prompt when active loans exist without any tracked physical/investment assets
+        if (FinancialAnalyticsEngine.shouldPromptMissingAssets(
+                assets = uiState.assets,
+                loans = uiState.loans,
+                vaultAssets = uiState.vaultAssets,
+                vaultInvestments = uiState.vaultInvestments
+            )
+        ) {
+            item(key = "accounts_missing_assets_prompt") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onOpenSheet(DebtSheetState.EditAsset(null)) }
+                        .testTag("accounts_missing_assets_prompt"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = mc.warning.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = "Add assets for accurate net worth",
+                            tint = mc.warning,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Add assets for accurate net worth",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "You track active loans — add your home, vehicle, gold, FD, PPF, or funds so net worth reflects true equity.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                        TextButton(
+                            onClick = { onOpenSheet(DebtSheetState.EditAsset(null)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("accounts_missing_assets_add_btn")
+                        ) {
+                            Text(
+                                text = "Add asset",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // SECTION 2B: TRACKED ASSETS (Property, Vehicle, Gold, FD, PPF, EPF, NPS, MF)
+        // ============================================================
+        item(key = "accounts_tracked_assets") {
+            val loansById = remember(uiState.loans) { uiState.loans.associateBy { it.id } }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FintechSectionHeader(
+                    title = "Tracked Assets",
+                    subtitle = if (uiState.assets.isEmpty()) {
+                        "Property, gold, FD, PPF, EPF, NPS & mutual funds"
+                    } else {
+                        "${uiState.assets.size} ${if (uiState.assets.size == 1) "asset" else "assets"} · ${MoneyUtils.displayMoney(nwBreakdown.recordedAssets, uiState.currency, uiState.hideBalances)}"
+                    },
+                    actionLabel = "+ Add",
+                    onAction = { onOpenSheet(DebtSheetState.EditAsset(null)) }
+                )
+
+                if (uiState.assets.isEmpty()) {
+                    FintechCard(contentPadding = 16.dp) {
+                        EmptyStateBox(
+                            icon = Icons.Rounded.Apartment,
+                            title = "No tracked assets yet",
+                            subtitle = "Add property, vehicles, gold, fixed deposits, PPF, EPF, NPS, or mutual funds."
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = { onOpenSheet(DebtSheetState.EditAsset(null)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("add_asset_btn")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add Asset", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                        uiState.assets.forEachIndexed { idx, asset ->
+                            if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
+                            val linkedLoan = asset.linkedLoanId?.let { loansById[it] }
+                            val sub = buildList {
+                                add(asset.category.ifBlank { "Other" })
+                                if (asset.lastUpdatedDate.isNotBlank()) {
+                                    add("Updated ${MoneyUtils.formatDisplayDate(asset.lastUpdatedDate)}")
+                                }
+                                if (linkedLoan != null) {
+                                    add("Linked: ${linkedLoan.name}")
+                                }
+                            }.joinToString(" · ")
+                            val icon = when (asset.category) {
+                                "Property" -> Icons.Rounded.HomeWork
+                                "Vehicle" -> Icons.Rounded.DirectionsCar
+                                "Gold" -> Icons.Rounded.Diamond
+                                "Fixed Deposit", "PPF", "EPF", "NPS" -> Icons.Rounded.Savings
+                                "Mutual Funds" -> Icons.Rounded.ShowChart
+                                else -> Icons.Rounded.Category
+                            }
+                            FintechSettingsRow(
+                                icon = icon,
+                                iconTint = mc.income,
+                                title = asset.name,
+                                subtitle = sub,
+                                trailingText = MoneyUtils.displayMoney(asset.currentValue, uiState.currency, uiState.hideBalances),
+                                trailingTextColor = mc.income,
+                                onClick = { onOpenSheet(DebtSheetState.EditAsset(asset)) },
+                                modifier = Modifier.testTag("asset_row_${asset.id}")
+                            )
+                        }
                     }
                 }
             }
@@ -855,6 +995,8 @@ fun DebtsScreen(
                 onSettleIou = { iou, acc -> onSettleIou(iou, acc); onDismissSheet() },
                 onSaveInsurance = { onSaveInsurance(it); onDismissSheet() },
                 onPayInsurancePremium = { ins, amt, dt, pm -> onPayInsurancePremium(ins, amt, dt, pm); onDismissSheet() },
+                onSaveAsset = { onSaveAsset(it); onDismissSheet() },
+                onDeleteAsset = { id -> onDeleteAsset(id); onDismissSheet() },
                 onDismiss = onDismissSheet
             )
         }

@@ -239,7 +239,7 @@ fun MoreSettingsSheetHost(
                     Text("Monthly limit · ${sheet.category.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     MoneyTextField(lim, { lim = it }, "Monthly limit (0 clears it)", keyboardType = KeyboardType.Decimal)
                     PrimaryActionButton("Save limit", onClick = {
-                        onSetCategoryBudget(sheet.category.name, lim.toDoubleOrNull() ?: 0.0)
+                        onSetCategoryBudget(sheet.category.name, MoneyUtils.parseDecimalInput(lim) ?: 0.0)
                         onNavigate(MoreSheetState.Categories)
                     })
                 }
@@ -336,7 +336,7 @@ fun MoreSettingsSheetHost(
                     PrimaryActionButton("Save account", onClick = {
                         if (name.isBlank()) err = "Enter a name."
                         else {
-                            onSaveAccount(sheet.account?.id, name.trim(), bal.toDoubleOrNull() ?: 0.0)
+                            onSaveAccount(sheet.account?.id, name.trim(), MoneyUtils.parseDecimalInput(bal) ?: 0.0)
                             onNavigate(MoreSheetState.AccountsAndTransfers)
                         }
                     })
@@ -597,19 +597,32 @@ fun MoreSettingsSheetHost(
 
                 is MoreSheetState.CreateBackup -> {
                     var pass by remember { mutableStateOf("") }
+                    var confirmPass by remember { mutableStateOf("") }
                     var err by remember { mutableStateOf("") }
                     Text("Backup passphrase", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Minimum 8 characters (12+ recommended). Confirm carefully so you never lock yourself out of this archive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
                     MoneyTextField(
                         value = pass,
                         onValueChange = { pass = it; err = "" },
-                        label = "Passphrase (minimum 6 characters)",
+                        label = "Passphrase (minimum 8 characters)",
+                        isPassword = true
+                    )
+                    MoneyTextField(
+                        value = confirmPass,
+                        onValueChange = { confirmPass = it; err = "" },
+                        label = "Confirm passphrase",
                         isPassword = true
                     )
                     if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
                     PrimaryActionButton("Create backup", onClick = {
-                        if (pass.length < 6) err = "Use at least 6 characters."
-                        else {
-                            onCreateBackup(pass) { encrypted ->
+                        when {
+                            pass.length < 8 -> err = "Use at least 8 characters."
+                            pass != confirmPass -> err = "Passphrases do not match."
+                            else -> onCreateBackup(pass) { encrypted ->
                                 onNavigate(null)
                                 onShowExportText(
                                     "Encrypted backup. Keep the file somewhere safe.",

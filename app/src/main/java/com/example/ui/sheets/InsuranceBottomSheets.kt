@@ -335,8 +335,8 @@ fun AddEditInsuranceSheetContent(
         text = if (existing == null) "Save Insurance" else "Update Insurance",
         onClick = {
             val cleanName = name.trim()
-            val covVal = coverage.trim().toDoubleOrNull() ?: 0.0
-            val premVal = premium.trim().toDoubleOrNull()
+            val covVal = MoneyUtils.parseDecimalInput(coverage) ?: 0.0
+            val premVal = MoneyUtils.parseDecimalInput(premium)
             when {
                 cleanName.isBlank() -> err = "Enter a policy name."
                 premVal == null || premVal < 0.0 -> err = "Enter a valid premium amount."
@@ -489,7 +489,7 @@ fun PayInsurancePremiumSheetContent(
     PrimaryActionButton(
         text = "Record Premium Payment",
         onClick = {
-            val amt = amountText.trim().toDoubleOrNull()
+            val amt = MoneyUtils.parseDecimalInput(amountText)
             if (amt == null || amt <= 0.0) {
                 err = "Enter a valid premium amount."
             } else {

@@ -262,4 +262,26 @@ interface ExpenseDao {
 
     @Query("DELETE FROM net_worth_snapshots")
     suspend fun clearNetWorthSnapshots()
+
+    // Assets (Property, Vehicle, Gold, FD, PPF, EPF, NPS, Mutual Funds, Other)
+    @Query("SELECT * FROM assets ORDER BY id ASC")
+    fun observeAssets(): Flow<List<AssetEntity>>
+
+    @Query("SELECT * FROM assets ORDER BY id ASC")
+    suspend fun getAllAssets(): List<AssetEntity>
+
+    @Query("SELECT * FROM assets WHERE id = :id")
+    suspend fun getAssetById(id: Long): AssetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAsset(asset: AssetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAssets(assets: List<AssetEntity>)
+
+    @Query("DELETE FROM assets WHERE id = :id")
+    suspend fun deleteAsset(id: Long)
+
+    @Query("DELETE FROM assets")
+    suspend fun clearAssets()
 }

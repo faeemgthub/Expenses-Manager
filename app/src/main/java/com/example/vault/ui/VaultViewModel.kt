@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccountEntity
 import com.example.data.AppPreferences
+import com.example.data.AssetEntity
 import com.example.data.CreditCardEntity
 import com.example.data.ExpenseDatabase
 import com.example.data.InsuranceEntity
@@ -143,7 +144,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val insurances: List<InsuranceEntity>,
         val prefs: AppPreferences,
         val goals: List<SavingsGoalEntity> = emptyList(),
-        val ious: List<IouEntity> = emptyList()
+        val ious: List<IouEntity> = emptyList(),
+        val assets: List<AssetEntity> = emptyList()
     )
 
     private data class UiControlBundle(
@@ -183,6 +185,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     ) { acc, loans, cards, ins, prefs -> ExpenseDataBundle(acc, loans, cards, ins, prefs) }
         .combine(expenseDao.observeGoals()) { bundle, goals -> bundle.copy(goals = goals) }
         .combine(expenseDao.observeIous()) { bundle, ious -> bundle.copy(ious = ious) }
+        .combine(expenseDao.observeAssets()) { bundle, ast -> bundle.copy(assets = ast) }
 
     private val controlFlow = combine(
         _isUnlocked,
@@ -268,7 +271,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             vaultBanks = core.banks,
             vaultInvestments = core.investments,
             vaultAssets = core.assets,
-            vaultLiabilities = sec.liabilities
+            vaultLiabilities = sec.liabilities,
+            assets = exp.assets
         )
 
         VaultUiState(

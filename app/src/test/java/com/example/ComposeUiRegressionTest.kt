@@ -26,6 +26,8 @@ import com.example.domain.SecurityUtils
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.DatePickerField
 import com.example.ui.screens.DebtsScreen
+import com.example.ui.screens.FinancialToolTab
+import com.example.ui.screens.FinancialToolsSheet
 import com.example.ui.screens.InsightsScreen
 import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.SpendScreen
@@ -383,4 +385,45 @@ class ComposeUiRegressionTest {
         composeRule.onNodeWithText("Confirm").assertIsDisplayed()
         composeRule.onNodeWithText("Cancel").assertIsDisplayed().performClick()
     }
+
+    @Test
+    fun financialToolsHubRendersHealthForecastEstimatedBadgeSubscriptionsAndCalendar() {
+        val state = sampleUiState()
+        composeRule.setContent {
+            ExpenseManagerTheme(paletteKey = "espresso", themeMode = "dark") {
+                FinancialToolsSheet(
+                    uiState = state,
+                    initialTab = FinancialToolTab.HEALTH,
+                    onReclassifyTransaction = { _, _ -> },
+                    onEditTransaction = {},
+                    onAdjustBalances = {},
+                    onRecordNetWorthSnapshot = {},
+                    onOpenYearlyPdf = {},
+                    onClose = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("financial_health_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Financial Health Dashboard").assertIsDisplayed()
+
+        // Switch to Forecast tab and confirm explicit ESTIMATE labeling
+        composeRule.onNodeWithTag("tool_tab_forecast").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cashflow_forecast_card").assertIsDisplayed()
+        composeRule.onNodeWithText("ESTIMATED").assertIsDisplayed()
+
+        // Switch to Subscriptions & Recurring Analyser tab
+        composeRule.onNodeWithTag("tool_tab_subscriptions").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("subscription_analyser_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Subscription & Recurring Analyser").assertIsDisplayed()
+
+        // Switch to Calendar tab and confirm EMI / Cards / Insurance filters exist
+        composeRule.onNodeWithTag("tool_tab_calendar").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("EMIs").assertIsDisplayed()
+        composeRule.onNodeWithText("Insurance").assertIsDisplayed()
+    }
 }
+

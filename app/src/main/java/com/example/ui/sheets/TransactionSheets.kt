@@ -751,7 +751,7 @@ private fun ExpenseIncomeForm(
                         FinancialAnalyticsEngine.classifyTransaction(editing) == TransactionKind.LOAN_EMI_REPAYMENT)
                 )
             val manualIntRaw = statementInterestInput.trim()
-            val manualIntParsed = if (isLoanEmiSave && manualIntRaw.isNotEmpty()) manualIntRaw.toDoubleOrNull() else null
+            val manualIntParsed = if (isLoanEmiSave && manualIntRaw.isNotEmpty()) MoneyUtils.parseDecimalInput(manualIntRaw) else null
             val netEmiForSplit = max(0.0, MoneyUtils.subMoney(evaluated, existingCharges))
             if (isLoanEmiSave && manualIntRaw.isNotEmpty() &&
                 (manualIntParsed == null || manualIntParsed < 0.0 || manualIntParsed > netEmiForSplit)
@@ -1060,7 +1060,7 @@ fun MonthlyBudgetSheetContent(
         PrimaryActionButton(
             text = "Save",
             onClick = {
-                val b = budgetText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                val b = MoneyUtils.parseDecimalInput(budgetText)?.coerceAtLeast(0.0) ?: 0.0
                 onSave(b, selectedCurrency)
                 onDismiss()
             },
