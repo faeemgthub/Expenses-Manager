@@ -173,7 +173,7 @@ fun PinLockOverlay(
                         .heightIn(min = 48.dp)
                         .testTag("pin_biometric_button")
                 ) {
-                    Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Use Biometrics", fontWeight = FontWeight.Bold)
                 }
@@ -185,7 +185,7 @@ fun PinLockOverlay(
                     .heightIn(min = 48.dp)
                     .testTag("pin_forgot_button")
             ) {
-                Icon(Icons.Rounded.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.LockReset, contentDescription = "Forgot PIN", modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Forgot PIN? Reset safely")
             }

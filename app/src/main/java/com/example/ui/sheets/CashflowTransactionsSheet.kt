@@ -500,7 +500,7 @@ fun CashflowTransactionsSheetContent(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = null,
+                contentDescription = if (isIncoming) "Add Income" else "Add Expense",
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))

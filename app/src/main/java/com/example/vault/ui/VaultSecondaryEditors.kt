@@ -306,7 +306,7 @@ fun VaultDocumentEditorSheet(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.AttachFile, contentDescription = "Attach document file", modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     when {

@@ -96,7 +96,7 @@ class ExpenseRepository(
             adjustAccountOrCard(tx.paymentMode, delta)
         }
         // Keep linked credit card outstanding in sync when editing, deleting, or restoring a card bill payment
-        if (MoneyUtils.isCardBillPayment(tx)) {
+        if (MoneyUtils.isCardBillPayment(tx) && !BalanceLedgerCalculator.hasCardNoBalanceTag(tx.tags)) {
             val cardId = MoneyUtils.extractCardIdFromTags(tx.tags)
             if (cardId != null) {
                 val card = dao.getCardById(cardId)
@@ -108,7 +108,7 @@ class ExpenseRepository(
         }
         // Keep linked loan principal in sync when deleting, editing, or restoring a loan EMI / prepayment transaction
         val loanId = FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags)
-        if (loanId != null && !tx.isIncome) {
+        if (loanId != null && !tx.isIncome && !BalanceLedgerCalculator.hasLoanNoBalanceTag(tx.tags)) {
             val loan = dao.getLoanById(loanId)
             if (loan != null) {
                 val principalEffect = BalanceLedgerCalculator.resolveLoanPrincipalEffect(tx)
@@ -167,6 +167,156 @@ class ExpenseRepository(
         )
     }
 
+    /**
+     * Links an existing transaction to a matching loan (`loan:<id>` + `emi` tags + `LOAN_EMI_REPAYMENT` kind).
+     * When [adjustLoanBalance] is true, computes the principal/interest split (unless already present)
+     * and reduces `loan.outstanding` by the principal portion; when false, marks `loan_no_bal` so
+     * future edits/deletes preserve the loan balance identically.
+     */
+    suspend fun linkTransactionToLoan(
+        tx: TransactionEntity,
+        loan: LoanEntity,
+        adjustLoanBalance: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        runAtomic {
+            val freshTx = dao.getAllTransactions().firstOrNull { it.id == tx.id } ?: tx
+            // Reverse prior loan/card link effect if any
+            if (!BalanceLedgerCalculator.hasNoBalanceTag(freshTx.tags) && !BalanceLedgerCalculator.hasLoanNoBalanceTag(freshTx.tags)) {
+                val prevLoanId = FinancialAnalyticsEngine.extractLoanIdFromTags(freshTx.tags)
+                if (prevLoanId != null) {
+                    val prevLoan = dao.getLoanById(prevLoanId)
+                    if (prevLoan != null) {
+                        val prevPrincipal = BalanceLedgerCalculator.resolveLoanPrincipalEffect(freshTx)
+                        dao.upsertLoan(
+                            prevLoan.copy(
+                                outstanding = BalanceLedgerCalculator.applyLoanPrincipalEffect(prevLoan.outstanding, prevPrincipal, -1)
+                            )
+                        )
+                    }
+                }
+            }
+
+            val freshLoan = dao.getLoanById(loan.id) ?: loan
+            val isPrepayment = Regex("\\bprepayment\\b", RegexOption.IGNORE_CASE).containsMatchIn("${freshTx.note} ${freshTx.tags}")
+            val hasExplicitSplit = freshTx.principalPart > 0.0 || freshTx.interestPart > 0.0
+            val netAmt = kotlin.math.max(0.01, MoneyUtils.subMoney(freshTx.amount, freshTx.chargesPart))
+            val computedSplit = when {
+                hasExplicitSplit -> null
+                isPrepayment -> BalanceLedgerCalculator.computeLoanEmiSplit(
+                    balanceBefore = freshLoan.outstanding,
+                    annualRate = freshLoan.interestRate,
+                    emiAmount = netAmt,
+                    manualInterestOverride = 0.0
+                )
+                else -> BalanceLedgerCalculator.computeLoanEmiSplit(
+                    balanceBefore = freshLoan.outstanding,
+                    annualRate = freshLoan.interestRate,
+                    emiAmount = netAmt,
+                    manualInterestOverride = null
+                )
+            }
+            val finalPrincipal = if (hasExplicitSplit) freshTx.principalPart else computedSplit!!.principalPart
+            val finalInterest = if (hasExplicitSplit) freshTx.interestPart else computedSplit!!.interestPart
+
+            val cleanedTags = freshTx.tags.split(",")
+                .map { it.trim() }
+                .filter { tok ->
+                    tok.isNotEmpty() &&
+                        !tok.equals("emi", ignoreCase = true) &&
+                        !tok.equals("loan_no_bal", ignoreCase = true) &&
+                        !tok.startsWith("loan:", ignoreCase = true) &&
+                        !tok.startsWith("bal_before:", ignoreCase = true) &&
+                        !tok.startsWith("bal_after:", ignoreCase = true) &&
+                        !tok.startsWith("rate:", ignoreCase = true) &&
+                        !tok.startsWith("interest_src:", ignoreCase = true)
+                }
+                .toMutableList()
+            cleanedTags.add("emi")
+            cleanedTags.add("loan:${freshLoan.id}")
+
+            if (adjustLoanBalance && !BalanceLedgerCalculator.hasNoBalanceTag(freshTx.tags)) {
+                val balBefore = MoneyUtils.round2(freshLoan.outstanding)
+                val newOut = BalanceLedgerCalculator.applyLoanPrincipalEffect(balBefore, finalPrincipal, +1)
+                dao.upsertLoan(freshLoan.copy(outstanding = newOut))
+                cleanedTags.add("bal_before:$balBefore")
+                cleanedTags.add("bal_after:$newOut")
+                cleanedTags.add("rate:${freshLoan.interestRate}")
+                cleanedTags.add(if (isPrepayment) "interest_src:statement" else "interest_src:formula")
+            } else {
+                cleanedTags.add("loan_no_bal")
+            }
+
+            dao.upsertTransaction(
+                freshTx.copy(
+                    txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+                    tags = cleanedTags.distinct().joinToString(","),
+                    principalPart = finalPrincipal,
+                    interestPart = finalInterest,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    /**
+     * Links an existing transaction to a matching credit card (`card-payment` + `card:<id>` + `CREDIT_CARD_PAYMENT`).
+     * When [adjustCardBalance] is true, reduces `card.outstanding` by the transaction amount; when false,
+     * marks `card_no_bal` so future edits/deletes keep the card balance intact.
+     */
+    suspend fun linkTransactionToCard(
+        tx: TransactionEntity,
+        card: CreditCardEntity,
+        adjustCardBalance: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        runAtomic {
+            val freshTx = dao.getAllTransactions().firstOrNull { it.id == tx.id } ?: tx
+            if (MoneyUtils.isCardBillPayment(freshTx) &&
+                !BalanceLedgerCalculator.hasNoBalanceTag(freshTx.tags) &&
+                !BalanceLedgerCalculator.hasCardNoBalanceTag(freshTx.tags)
+            ) {
+                val prevCardId = MoneyUtils.extractCardIdFromTags(freshTx.tags)
+                if (prevCardId != null) {
+                    val prevCard = dao.getCardById(prevCardId)
+                    if (prevCard != null) {
+                        dao.upsertCard(
+                            prevCard.copy(
+                                outstanding = BalanceLedgerCalculator.applyCardBillPayment(prevCard.outstanding, freshTx.amount, -1)
+                            )
+                        )
+                    }
+                }
+            }
+
+            val freshCard = dao.getCardById(card.id) ?: card
+            val cleanedTags = freshTx.tags.split(",")
+                .map { it.trim() }
+                .filter { tok ->
+                    tok.isNotEmpty() &&
+                        !tok.equals("card-payment", ignoreCase = true) &&
+                        !tok.equals("card_no_bal", ignoreCase = true) &&
+                        !tok.startsWith("card:", ignoreCase = true)
+                }
+                .toMutableList()
+            cleanedTags.add("card-payment")
+            cleanedTags.add("card:${freshCard.id}")
+
+            if (adjustCardBalance && !BalanceLedgerCalculator.hasNoBalanceTag(freshTx.tags)) {
+                val newOut = BalanceLedgerCalculator.applyCardBillPayment(freshCard.outstanding, freshTx.amount, +1)
+                dao.upsertCard(freshCard.copy(outstanding = newOut))
+            } else {
+                cleanedTags.add("card_no_bal")
+            }
+
+            dao.upsertTransaction(
+                freshTx.copy(
+                    txKind = TransactionKind.CREDIT_CARD_PAYMENT.name,
+                    tags = cleanedTags.distinct().joinToString(","),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
     suspend fun deleteTransaction(tx: TransactionEntity) = withContext(Dispatchers.IO) {
         runAtomic {
             applyTxBalanceEffect(tx, -1)
@@ -196,6 +346,10 @@ class ExpenseRepository(
 
     suspend fun setBiometricEnabled(enabled: Boolean) {
         prefs.setBiometricEnabled(enabled)
+    }
+
+    suspend fun setFlagSecureEnabled(enabled: Boolean) {
+        prefs.setFlagSecureEnabled(enabled)
     }
 
     suspend fun addImportedTransactions(list: List<TransactionEntity>): Int = withContext(Dispatchers.IO) {

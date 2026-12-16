@@ -28,6 +28,7 @@ data class AppPreferences(
     val pinFailedAttempts: Int = 0,
     val pinLockoutUntilMs: Long = 0L,
     val biometricEnabled: Boolean = false,
+    val flagSecureEnabled: Boolean? = null,
     val lastBackupAt: Long = 0L,
     val hideBalances: Boolean = false,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
@@ -53,7 +54,13 @@ data class AppPreferences(
     val nomineeReviewMonths: Int = 12,
     val propertyReviewMonths: Int = 24,
     val contactReviewMonths: Int = 6
-)
+) {
+    /**
+     * Screen-capture protection (`FLAG_SECURE`): active by default whenever a PIN lock is configured,
+     * unless the user explicitly overrides the setting.
+     */
+    fun isFlagSecureActive(): Boolean = flagSecureEnabled ?: !pinHash.isNullOrBlank()
+}
 
 class PreferencesRepository(private val context: Context) {
     private object Keys {
@@ -67,6 +74,7 @@ class PreferencesRepository(private val context: Context) {
         val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
         val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val FLAG_SECURE_ENABLED = booleanPreferencesKey("flag_secure_enabled")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
@@ -110,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
             pinFailedAttempts = (prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
             pinLockoutUntilMs = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            flagSecureEnabled = prefs[Keys.FLAG_SECURE_ENABLED],
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             githubRepo = savedRepo.ifBlank { BuildConfig.GITHUB_REPO },
@@ -316,6 +325,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setBiometricEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+    }
+
+    suspend fun setFlagSecureEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.FLAG_SECURE_ENABLED] = enabled }
     }
 
     suspend fun markBackupNow() {

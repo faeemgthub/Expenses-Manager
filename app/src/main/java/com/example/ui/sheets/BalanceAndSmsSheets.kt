@@ -356,7 +356,7 @@ fun AdjustBalancesSheetContent(
                 },
                 modifier = Modifier.testTag("adjust_balances_add_account_btn")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "Add new wallet", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Add new wallet", fontWeight = FontWeight.SemiBold)
             }

@@ -92,6 +92,9 @@ fun SpendScreen(
     onScanReceipt: () -> Unit = {},
     onOpenFinancialTools: () -> Unit = {},
     onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit = { _, _ -> },
+    onConfirmAutoClassification: (TransactionEntity, TransactionKind) -> Unit = onReclassifyTransaction,
+    onLinkTransactionToLoan: (TransactionEntity, LoanEntity, Boolean) -> Unit = { _, _, _ -> },
+    onLinkTransactionToCard: (TransactionEntity, CreditCardEntity, Boolean) -> Unit = { _, _, _ -> },
     openCommitmentsTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -99,6 +102,9 @@ fun SpendScreen(
     var cashflowSheetDirection by remember { mutableStateOf<CashflowSheetKind?>(null) }
     var showAlertsSheet by remember { mutableStateOf(false) }
     var showAllCommitmentsSheet by remember { mutableStateOf(false) }
+    var pendingChangeTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingLinkLoanTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingLinkCardTx by remember { mutableStateOf<TransactionEntity?>(null) }
 
     LaunchedEffect(openCommitmentsTrigger) {
         if (openCommitmentsTrigger > 0) {
@@ -354,7 +360,7 @@ fun SpendScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
+                                contentDescription = "App update available",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -400,7 +406,7 @@ fun SpendScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.HealthAndSafety,
-                            contentDescription = null,
+                            contentDescription = "Review data quality",
                             tint = mc.warning,
                             modifier = Modifier.size(18.dp)
                         )
@@ -947,7 +953,7 @@ fun SpendScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.EventRepeat,
-                                        contentDescription = null,
+                                        contentDescription = "Add recurring payment",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -1071,9 +1077,17 @@ fun SpendScreen(
                                 tx = tx,
                                 uiState = uiState,
                                 onClick = { onEditTransaction(tx) },
-                                onQuickCorrectAutoClassified = {
-                                    onReclassifyTransaction(tx, TransactionKind.CONSUMPTION_EXPENSE)
-                                }
+                                onConfirmAutoClassification = { info ->
+                                    onConfirmAutoClassification(tx, info.kind)
+                                    if (info.needsLoanLink && uiState.loans.isNotEmpty()) {
+                                        pendingLinkLoanTx = tx
+                                    } else if (info.needsCardLink && uiState.cards.isNotEmpty()) {
+                                        pendingLinkCardTx = tx
+                                    }
+                                },
+                                onChangeClassification = { pendingChangeTx = tx },
+                                onLinkLoan = { pendingLinkLoanTx = tx },
+                                onLinkCard = { pendingLinkCardTx = tx }
                             )
                         }
                     }
@@ -1105,6 +1119,58 @@ fun SpendScreen(
                 onClose = { cashflowSheetDirection = null }
             )
         }
+    }
+
+    pendingChangeTx?.let { targetTx ->
+        val currentKind = FinancialAnalyticsEngine.classifyTransaction(targetTx)
+        ChangeTransactionClassificationDialog(
+            tx = targetTx,
+            currentKind = currentKind,
+            onSelectKind = { newKind ->
+                pendingChangeTx = null
+                onReclassifyTransaction(targetTx, newKind)
+                if (newKind == TransactionKind.LOAN_EMI_REPAYMENT &&
+                    uiState.loans.isNotEmpty() &&
+                    FinancialAnalyticsEngine.extractLoanIdFromTags(targetTx.tags) == null
+                ) {
+                    pendingLinkLoanTx = targetTx
+                } else if (newKind == TransactionKind.CREDIT_CARD_PAYMENT &&
+                    uiState.cards.isNotEmpty() &&
+                    MoneyUtils.extractCardIdFromTags(targetTx.tags) == null
+                ) {
+                    pendingLinkCardTx = targetTx
+                }
+            },
+            onDismiss = { pendingChangeTx = null }
+        )
+    }
+
+    pendingLinkLoanTx?.let { targetTx ->
+        LinkMatchingLoanDialog(
+            tx = targetTx,
+            loans = uiState.loans,
+            suggestedLoan = FinancialAnalyticsEngine.findBestMatchingLoan(targetTx, uiState.loans),
+            currency = uiState.currency,
+            onLink = { loan, adjustBalance ->
+                pendingLinkLoanTx = null
+                onLinkTransactionToLoan(targetTx, loan, adjustBalance)
+            },
+            onDismiss = { pendingLinkLoanTx = null }
+        )
+    }
+
+    pendingLinkCardTx?.let { targetTx ->
+        LinkMatchingCardDialog(
+            tx = targetTx,
+            cards = uiState.cards,
+            suggestedCard = FinancialAnalyticsEngine.findBestMatchingCard(targetTx, uiState.cards),
+            currency = uiState.currency,
+            onLink = { card, adjustBalance ->
+                pendingLinkCardTx = null
+                onLinkTransactionToCard(targetTx, card, adjustBalance)
+            },
+            onDismiss = { pendingLinkCardTx = null }
+        )
     }
 
     // Notifications & Alerts Bottom Sheet
@@ -1317,7 +1383,7 @@ private fun CompactFlowHalf(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = label,
                 tint = accentColor,
                 modifier = Modifier.size(17.dp)
             )
@@ -1476,7 +1542,7 @@ private fun CommitmentHorizontalCard(
                         RecurringItemSource.CREDIT_CARD -> Icons.Rounded.CreditCard
                         RecurringItemSource.INSURANCE -> Icons.Rounded.VerifiedUser
                     },
-                    contentDescription = null,
+                    contentDescription = item.source.name.replace('_', ' '),
                     tint = mc.mutedText,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1515,7 +1581,7 @@ private fun CommitmentHorizontalCard(
             ) {
                 Icon(
                     imageVector = if (item.isPostedForMonth) Icons.Rounded.CheckCircle else Icons.Rounded.TaskAlt,
-                    contentDescription = null,
+                    contentDescription = if (item.isPostedForMonth) "Paid ${item.name}" else "Mark ${item.name} as paid",
                     tint = if (item.isPostedForMonth) mc.income else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(14.dp)
                 )
@@ -1537,7 +1603,10 @@ private fun HomeTransactionRow(
     tx: TransactionEntity,
     uiState: ExpenseUiState,
     onClick: () -> Unit,
-    onQuickCorrectAutoClassified: () -> Unit = {}
+    onConfirmAutoClassification: (FinancialAnalyticsEngine.TransactionClassificationInfo) -> Unit = {},
+    onChangeClassification: () -> Unit = {},
+    onLinkLoan: () -> Unit = {},
+    onLinkCard: () -> Unit = {}
 ) {
     val mc = LocalMoneyColors.current
     val cat = uiState.categoryInfo(tx.category)
@@ -1545,9 +1614,6 @@ private fun HomeTransactionRow(
     val pmName = uiState.paymentModeName(tx.paymentMode)
     val txKind = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
         FinancialAnalyticsEngine.classifyTransaction(tx)
-    }
-    val isAutoClassified = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
-        FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
     }
     // Phase 4: clean "Category · Account" subtitle on Home (no truncated dates)
     val subtitle = buildString {
@@ -1599,42 +1665,15 @@ private fun HomeTransactionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (isAutoClassified) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = mc.warning.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
-                    ) {
-                        Text(
-                            text = "Auto-classified",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = mc.warning,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                    Surface(
-                        onClick = onQuickCorrectAutoClassified,
-                        shape = RoundedCornerShape(8.dp),
-                        color = mc.surfacePill,
-                        border = BorderStroke(1.dp, mc.dividerLine),
-                        modifier = Modifier.testTag("home_tx_auto_fix_${tx.id}")
-                    ) {
-                        Text(
-                            text = "Mark as Expense",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
+            AutoClassificationActionRow(
+                tx = tx,
+                uiState = uiState,
+                onConfirm = onConfirmAutoClassification,
+                onChangeClick = onChangeClassification,
+                onLinkLoanClick = onLinkLoan,
+                onLinkCardClick = onLinkCard,
+                testTagPrefix = "home_tx"
+            )
         }
 
         Column(horizontalAlignment = Alignment.End) {

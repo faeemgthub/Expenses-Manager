@@ -221,10 +221,10 @@ object FinancialAnalyticsEngine {
 
     private fun wordBoundaryRegex(phrase: String): Regex {
         val trimmed = phrase.trim()
-        val escaped = Regex.escape(trimmed)
+        val body = trimmed.split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) }
         val startBound = if (trimmed.isNotEmpty() && trimmed.first().isLetterOrDigit()) "\\b" else ""
         val endBound = if (trimmed.isNotEmpty() && trimmed.last().isLetterOrDigit()) "\\b" else ""
-        return Regex("$startBound$escaped$endBound", RegexOption.IGNORE_CASE)
+        return Regex("$startBound$body$endBound", RegexOption.IGNORE_CASE)
     }
 
     private val INVESTMENT_KEYWORDS = listOf(
@@ -235,14 +235,27 @@ object FinancialAnalyticsEngine {
     )
 
     private val INSURANCE_KEYWORDS = listOf(
-        "insurance", "lic", "term plan", "term life", "health policy", "mediclaim",
-        "premium", "star health", "hdfc ergo", "icici lombard", "max bupa", "niva bupa",
-        "care health", "policybazaar", "max life", "axis max life", "life insurance",
-        "health insurance", "motor insurance", "car insurance", "bike insurance"
+        "insurance", "policy", "lic", "term plan", "term life", "health policy", "mediclaim",
+        "star health", "hdfc ergo", "icici lombard", "max bupa", "niva bupa",
+        "care health", "policybazaar", "max life", "axis max life", "sbi life", "hdfc life",
+        "icici prudential", "tata aia", "bajaj allianz", "kotak life", "aditya birla",
+        "birla sun life", "acko", "digit insurance", "oriental insurance",
+        "new india assurance", "united india", "national insurance",
+        "life insurance", "health insurance", "motor insurance", "car insurance", "bike insurance"
+    )
+
+    private val LOAN_EMI_PHRASES = listOf(
+        "loan emi", "emi", "loan prepayment", "loan installment"
+    )
+
+    private val CARD_BILL_PHRASES = listOf(
+        "credit card bill", "credit card payment", "card bill", "card payment"
     )
 
     private val INVESTMENT_REGEXES: List<Regex> = INVESTMENT_KEYWORDS.map(::wordBoundaryRegex)
     private val INSURANCE_REGEXES: List<Regex> = INSURANCE_KEYWORDS.map(::wordBoundaryRegex)
+    private val LOAN_EMI_REGEXES: List<Regex> = LOAN_EMI_PHRASES.map(::wordBoundaryRegex)
+    private val CARD_BILL_REGEXES: List<Regex> = CARD_BILL_PHRASES.map(::wordBoundaryRegex)
 
     private fun parseTagTokens(tags: String): List<String> =
         tags.split(",").map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
@@ -255,7 +268,7 @@ object FinancialAnalyticsEngine {
     }
 
     fun classifyTransaction(tx: TransactionEntity): TransactionKind {
-        // 1. Honor explicit user reclassification override first
+        // 1. Honor explicit user-confirmed reclassification override first
         val explicit = tx.txKind.trim()
         if (explicit.isNotEmpty()) {
             TransactionKind.entries.firstOrNull { it.name.equals(explicit, ignoreCase = true) }?.let {
@@ -288,20 +301,27 @@ object FinancialAnalyticsEngine {
         }
 
         // 5. Insurance checked BEFORE loan EMI (explicit tags, category, and whole-word regexes)
+        val hasLinkedLoanId = extractLoanIdFromTags(tx.tags) != null
+        val hasLinkedCardId = MoneyUtils.extractCardIdFromTags(tx.tags) != null
         if (tagTokens.any { it == "insurance" || it.startsWith("ins:") } || catLower == "insurance") {
             return TransactionKind.INSURANCE_PREMIUM
         }
-        val isLinkedOrTaggedLoan = hasExplicitLoanOrEmiTag(tagTokens, tx.tags)
-        if (!isLinkedOrTaggedLoan && INSURANCE_REGEXES.any { it.containsMatchIn(combined) }) {
+        val isExplicitLoanTagged = hasExplicitLoanOrEmiTag(tagTokens, tx.tags)
+        if (!hasLinkedLoanId && !hasLinkedCardId && INSURANCE_REGEXES.any { it.containsMatchIn(combined) }) {
             return TransactionKind.INSURANCE_PREMIUM
         }
 
-        // 6. Loan EMI ONLY when linked to a loan ID or explicitly tagged emi/loan/prepayment
-        if (isLinkedOrTaggedLoan) {
+        // 6. Loan EMI: linked loan ID, explicit emi/loan/prepayment tag, or whole-word EMI phrase
+        if (isExplicitLoanTagged || (!hasLinkedCardId && LOAN_EMI_REGEXES.any { it.containsMatchIn(combined) })) {
             return TransactionKind.LOAN_EMI_REPAYMENT
         }
 
-        // 7. Savings & Investments (explicit tags, category, or whole-word regex match)
+        // 7. Credit card bill payment phrases (whole words, case-insensitive)
+        if (CARD_BILL_REGEXES.any { it.containsMatchIn(combined) }) {
+            return TransactionKind.CREDIT_CARD_PAYMENT
+        }
+
+        // 8. Savings & Investments (explicit tags, category, or whole-word regex match)
         if (tagTokens.any { it == "investment" || it == "goal" || it.startsWith("goal:") } ||
             catLower == "investment" || catLower == "investments" || catLower == "savings" ||
             catLower == "savings & investments" || catLower == "savings and investments"
@@ -316,16 +336,126 @@ object FinancialAnalyticsEngine {
     }
 
     /**
-     * Returns true when a transaction has NO explicit `txKind` saved on disk and was inferred
-     * into a non-default financial classification (e.g., Insurance, Savings & Investments,
-     * Loan EMI, Card Bill, Transfer, Refund, or Reimbursement) via keywords or tags.
-     * Used to display an "Auto-classified" indicator with one-tap correction in the UI without
-     * rewriting stored records.
+     * Returns true when a transaction has NO confirmed `txKind` and NO authoritative system link
+     * (`loan:<id>`, `card:<id>`, `transfer`) and was auto-suggested into a non-default category
+     * (Loan EMI, Card Bill, Insurance, Savings & Investments, etc.) so the UI can show
+     * "Auto-classified: <type>" with one-tap Confirm / Change / Link without rewriting old rows.
      */
     fun isAutoClassifiedSpecial(tx: TransactionEntity): Boolean {
         if (tx.isIncome) return false
         if (tx.txKind.trim().isNotEmpty()) return false
+        val tagTokens = parseTagTokens(tx.tags)
+        val catLower = tx.category.lowercase(Locale.US)
+        val hasAuthoritativeLink = extractLoanIdFromTags(tx.tags) != null ||
+            MoneyUtils.extractCardIdFromTags(tx.tags) != null ||
+            tagTokens.any { it == "transfer" || it.startsWith("ins:") } ||
+            catLower == "transfer"
+        if (hasAuthoritativeLink) return false
         return classifyTransaction(tx) != TransactionKind.CONSUMPTION_EXPENSE
+    }
+
+    data class TransactionClassificationInfo(
+        val kind: TransactionKind,
+        val isAutoSuggested: Boolean,
+        val isConfirmed: Boolean,
+        val linkedLoanId: Long?,
+        val linkedCardId: Long?,
+        val needsLoanLink: Boolean,
+        val needsCardLink: Boolean,
+        val suggestedLoan: LoanEntity? = null,
+        val suggestedCard: CreditCardEntity? = null
+    )
+
+    private val LINK_STOPWORDS = setOf(
+        "loan", "emi", "bill", "card", "payment", "pay", "prepayment", "installment",
+        "credit", "bank", "account", "the", "for", "to", "from", "and", "of", "monthly"
+    )
+
+    private fun extractDistinctiveTokens(text: String): Set<String> =
+        text.lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 && it !in LINK_STOPWORDS }
+            .toSet()
+
+    fun findBestMatchingLoan(tx: TransactionEntity, loans: List<LoanEntity>): LoanEntity? {
+        if (loans.isEmpty()) return null
+        val linkedId = extractLoanIdFromTags(tx.tags)
+        if (linkedId != null) {
+            loans.firstOrNull { it.id == linkedId }?.let { return it }
+        }
+        val txTokens = extractDistinctiveTokens("${tx.note} ${tx.category} ${tx.tags}")
+        val noteLower = tx.note.lowercase(Locale.US)
+        var best: LoanEntity? = null
+        var bestScore = 0
+        loans.forEach { loan ->
+            var score = 0
+            if (loan.name.isNotBlank() && noteLower.contains(loan.name.lowercase(Locale.US))) {
+                score += 10
+            }
+            val loanTokens = extractDistinctiveTokens(loan.name)
+            score += txTokens.intersect(loanTokens).size * 3
+            if (abs(loan.emi - tx.amount) < 1.0) {
+                score += 2
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = loan
+            }
+        }
+        return best ?: if (loans.size == 1) loans.first() else null
+    }
+
+    fun findBestMatchingCard(tx: TransactionEntity, cards: List<CreditCardEntity>): CreditCardEntity? {
+        if (cards.isEmpty()) return null
+        val linkedId = MoneyUtils.extractCardIdFromTags(tx.tags)
+        if (linkedId != null) {
+            cards.firstOrNull { it.id == linkedId }?.let { return it }
+        }
+        val txTokens = extractDistinctiveTokens("${tx.note} ${tx.category} ${tx.tags}")
+        val noteLower = tx.note.lowercase(Locale.US)
+        var best: CreditCardEntity? = null
+        var bestScore = 0
+        cards.forEach { card ->
+            var score = 0
+            if (card.name.isNotBlank() && noteLower.contains(card.name.lowercase(Locale.US))) {
+                score += 10
+            }
+            if (card.last4.isNotBlank() && noteLower.contains(card.last4.lowercase(Locale.US))) {
+                score += 8
+            }
+            val cardTokens = extractDistinctiveTokens(card.name)
+            score += txTokens.intersect(cardTokens).size * 3
+            if (score > bestScore) {
+                bestScore = score
+                best = card
+            }
+        }
+        return best ?: if (cards.size == 1) cards.first() else null
+    }
+
+    fun inspectClassification(
+        tx: TransactionEntity,
+        loans: List<LoanEntity> = emptyList(),
+        cards: List<CreditCardEntity> = emptyList()
+    ): TransactionClassificationInfo {
+        val kind = classifyTransaction(tx)
+        val linkedLoanId = extractLoanIdFromTags(tx.tags)
+        val linkedCardId = MoneyUtils.extractCardIdFromTags(tx.tags)
+        val isAuto = isAutoClassifiedSpecial(tx)
+        val needsLoanLink = !tx.isIncome && kind == TransactionKind.LOAN_EMI_REPAYMENT && linkedLoanId == null
+        val needsCardLink = !tx.isIncome && kind == TransactionKind.CREDIT_CARD_PAYMENT && linkedCardId == null
+        return TransactionClassificationInfo(
+            kind = kind,
+            isAutoSuggested = isAuto,
+            isConfirmed = tx.txKind.trim().isNotEmpty(),
+            linkedLoanId = linkedLoanId,
+            linkedCardId = linkedCardId,
+            needsLoanLink = needsLoanLink,
+            needsCardLink = needsCardLink,
+            suggestedLoan = if (kind == TransactionKind.LOAN_EMI_REPAYMENT) findBestMatchingLoan(tx, loans) else null,
+            suggestedCard = if (kind == TransactionKind.CREDIT_CARD_PAYMENT) findBestMatchingCard(tx, cards) else null
+        )
     }
 
     fun looksLikeMisclassifiedInvestment(tx: TransactionEntity): Boolean {

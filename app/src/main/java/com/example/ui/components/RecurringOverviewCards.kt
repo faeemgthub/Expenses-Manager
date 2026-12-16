@@ -674,7 +674,7 @@ fun RecurringTransactionsCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
+                        contentDescription = "Add recurring bills",
                         tint = mc.mutedText,
                         modifier = Modifier.size(22.dp)
                     )
@@ -875,7 +875,7 @@ fun RecurringTransactionsCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
+                        contentDescription = if (expanded) "Show less commitments" else "Show all commitments",
                         modifier = Modifier.size(18.dp)
                     )
                 }

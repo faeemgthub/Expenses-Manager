@@ -1087,6 +1087,16 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setFlagSecureEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setFlagSecureEnabled(enabled)
+            showToast(
+                if (enabled) "Screen capture protection enabled"
+                else "Screen capture protection disabled"
+            )
+        }
+    }
+
     fun updatePin(newPin: String) {
         viewModelScope.launch {
             if (newPin.isBlank()) {
@@ -1254,6 +1264,27 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.reclassifyTransaction(tx, newKind, newCategory)
             showToast("Updated as ${newKind.label}")
+        }
+    }
+
+    fun confirmAutoClassification(tx: TransactionEntity, detectedKind: TransactionKind) {
+        viewModelScope.launch {
+            repo.reclassifyTransaction(tx, detectedKind, null)
+            showToast("Confirmed as ${detectedKind.label}")
+        }
+    }
+
+    fun linkTransactionToLoan(tx: TransactionEntity, loan: LoanEntity, adjustLoanBalance: Boolean) {
+        viewModelScope.launch {
+            repo.linkTransactionToLoan(tx, loan, adjustLoanBalance)
+            showToast("Linked to ${loan.name}")
+        }
+    }
+
+    fun linkTransactionToCard(tx: TransactionEntity, card: CreditCardEntity, adjustCardBalance: Boolean) {
+        viewModelScope.launch {
+            repo.linkTransactionToCard(tx, card, adjustCardBalance)
+            showToast("Linked to ${card.name}")
         }
     }
 

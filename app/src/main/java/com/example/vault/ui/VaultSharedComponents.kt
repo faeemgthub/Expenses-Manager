@@ -87,7 +87,7 @@ fun VaultMemberFilterStrip(
             selected = selectedMemberId == null,
             onClick = { onSelectMember(null) },
             label = { Text("All Family (${members.size})", maxLines = 1) },
-            leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = "All family members", modifier = Modifier.size(16.dp)) },
             colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                 selectedLabelColor = MaterialTheme.colorScheme.primary,
@@ -261,7 +261,7 @@ fun VaultEmptyState(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Add, contentDescription = actionLabel, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(actionLabel, fontWeight = FontWeight.Bold)
             }
@@ -305,7 +305,7 @@ fun VaultExpandableRecordCard(
                     .background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
@@ -661,12 +661,12 @@ fun VaultSavedNomineePicker(
                         selected = isSelected,
                         onClick = { onSelectProfile(profile) },
                         leadingIcon = if (isSelected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            { Icon(Icons.Rounded.Check, contentDescription = "Selected ${profile.fullName}", modifier = Modifier.size(15.dp)) }
                         } else {
                             {
                                 Icon(
                                     imageVector = if (profile.fromPastNominee) Icons.Rounded.History else Icons.Rounded.Person,
-                                    contentDescription = null,
+                                    contentDescription = "Select ${profile.fullName}",
                                     modifier = Modifier.size(15.dp)
                                 )
                             }

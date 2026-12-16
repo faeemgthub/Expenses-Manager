@@ -469,7 +469,7 @@ fun DebtBottomSheetHost(
                             .heightIn(min = 48.dp)
                             .testTag("edit_loan_delete_btn")
                     ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete loan", modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Delete Loan", fontWeight = FontWeight.SemiBold)
                     }

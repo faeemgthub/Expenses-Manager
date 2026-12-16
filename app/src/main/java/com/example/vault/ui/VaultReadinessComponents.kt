@@ -699,7 +699,7 @@ fun ReadinessTrendHistoryCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().testTag("readiness_save_snapshot")
             ) {
-                Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.History, contentDescription = "Save assessment snapshot", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Save Immutable Assessment Snapshot (${snapshots.size} saved)", fontWeight = FontWeight.SemiBold)
             }

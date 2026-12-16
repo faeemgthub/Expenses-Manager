@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.AccountEntity
+import com.example.data.AppPreferences
+import com.example.data.CreditCardEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
 import com.example.domain.BalanceLedgerCalculator
@@ -44,7 +46,7 @@ class ClassificationReversibilityAndEmiInterestTest {
 
         assertEquals("Netflix must not match 'etf'", TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(netflix))
         assertEquals("Gift card must not match 'rd '", TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(giftCard))
-        assertEquals("SBI card bill must not match 'rd ' as investment", TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(sbiCardBillUntagged))
+        assertEquals("SBI card bill must classify as Card Bill payment, not investment", TransactionKind.CREDIT_CARD_PAYMENT, FinancialAnalyticsEngine.classifyTransaction(sbiCardBillUntagged))
         assertEquals("Chemist must not match 'emi'", TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(chemist))
         assertEquals("Emirates must not match 'emi'", TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(emirates))
         assertEquals("Axis Max Life Premium must classify as Insurance, not Loan EMI", TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(axisMaxLifePremium))
@@ -73,38 +75,113 @@ class ClassificationReversibilityAndEmiInterestTest {
     }
 
     @Test
-    fun loanEmiRequiresLinkedLoanIdOrExplicitEmiOrLoanTag() {
-        val untaggedNote = TransactionEntity(1L, 25000.0, "Bills", false, "Home Loan EMI", "", "2026-12-10", "a:1")
-        val linkedLoanId = TransactionEntity(2L, 25000.0, "Bills", false, "Monthly installment", "loan:42", "2026-12-10", "a:1")
-        val explicitEmiTag = TransactionEntity(3L, 25000.0, "Bills", false, "HDFC auto debit", "emi", "2026-12-10", "a:1")
-        val explicitLoanTag = TransactionEntity(4L, 25000.0, "Bills", false, "Car installment", "loan", "2026-12-10", "a:1")
-        val explicitTxKind = TransactionEntity(5L, 25000.0, "Bills", false, "Car installment", "", "2026-12-10", "a:1", txKind = TransactionKind.LOAN_EMI_REPAYMENT.name)
+    fun phraseRulesClassifyUntaggedLoanEmisAndCardBillsAndRejectPremiumAlone() {
+        val homeLoanEmi = TransactionEntity(1L, 29_285.0, "Bills", false, "Home loan EMI", "", "2026-12-10", "a:1")
+        val personalLoanEmi = TransactionEntity(2L, 12_500.0, "Bills", false, "Personal loan EMI", "", "2026-12-10", "a:1")
+        val carLoanPrepayment = TransactionEntity(3L, 50_000.0, "Bills", false, "Car loan prepayment", "", "2026-12-11", "a:1")
+        val creditCardPayment = TransactionEntity(4L, 18_400.0, "Bills", false, "Credit card payment", "", "2026-12-12", "a:1")
+        val sbiCardBill = TransactionEntity(5L, 9_800.0, "Bills", false, "SBI Card bill", "", "2026-12-13", "a:1")
+        val spotifyPremium = TransactionEntity(6L, 119.0, "Entertainment", false, "Spotify Premium", "", "2026-12-14", "c:1")
+        val netflix = TransactionEntity(7L, 649.0, "Entertainment", false, "Netflix", "", "2026-12-15", "c:1")
+        val giftCard = TransactionEntity(8L, 1_500.0, "Shopping", false, "Gift card", "", "2026-12-16", "a:1")
+        val chemist = TransactionEntity(9L, 340.0, "Health", false, "Chemist", "", "2026-12-17", "a:1")
 
-        assertEquals(
-            "Untagged note mentioning 'Home Loan EMI' must NOT auto-classify as Loan EMI",
-            TransactionKind.CONSUMPTION_EXPENSE,
-            FinancialAnalyticsEngine.classifyTransaction(untaggedNote)
-        )
-        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(linkedLoanId))
-        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(explicitEmiTag))
-        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(explicitLoanTag))
-        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(explicitTxKind))
+        // Requested phrase classification assertions
+        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(homeLoanEmi))
+        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(personalLoanEmi))
+        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, FinancialAnalyticsEngine.classifyTransaction(carLoanPrepayment))
+        assertEquals(TransactionKind.CREDIT_CARD_PAYMENT, FinancialAnalyticsEngine.classifyTransaction(creditCardPayment))
+        assertEquals(TransactionKind.CREDIT_CARD_PAYMENT, FinancialAnalyticsEngine.classifyTransaction(sbiCardBill))
+
+        // "Premium" alone, streaming, gift card, and chemist stay regular expenses
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(spotifyPremium))
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(netflix))
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(giftCard))
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(chemist))
+
+        // True insurance terms (insurance, policy, lic, term plan, insurer name) classify as insurance
+        val insuranceNote = TransactionEntity(10L, 12_000.0, "Bills", false, "Health insurance renewal", "", "2026-12-18", "a:1")
+        val policyNote = TransactionEntity(11L, 8_000.0, "Bills", false, "Policy renewal", "", "2026-12-18", "a:1")
+        val licNote = TransactionEntity(12L, 15_000.0, "Bills", false, "LIC annual premium", "", "2026-12-18", "a:1")
+        val termPlanNote = TransactionEntity(13L, 14_000.0, "Bills", false, "Term plan", "", "2026-12-18", "a:1")
+        val insurerNameNote = TransactionEntity(14L, 18_500.0, "Bills", false, "HDFC Life", "", "2026-12-18", "a:1")
+        val youtubePremium = TransactionEntity(15L, 149.0, "Entertainment", false, "YouTube Premium", "", "2026-12-18", "c:1")
+        assertEquals(TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(insuranceNote))
+        assertEquals(TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(policyNote))
+        assertEquals(TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(licNote))
+        assertEquals(TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(termPlanNote))
+        assertEquals(TransactionKind.INSURANCE_PREMIUM, FinancialAnalyticsEngine.classifyTransaction(insurerNameNote))
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(youtubePremium))
     }
 
     @Test
-    fun autoClassifiedFlagIdentifiesInferredEntriesAndClearsAfterOneTapCorrection() {
-        val inferredInsurance = TransactionEntity(1L, 18500.0, "Bills", false, "Axis Max Life Premium", "", "2026-12-06", "a:1")
-        val inferredPpf = TransactionEntity(2L, 500.0, "Bills", false, "PPF", "", "2026-12-06", "a:1")
-        val normalNetflix = TransactionEntity(3L, 649.0, "Entertainment", false, "Netflix", "", "2026-12-06", "c:1")
+    fun autoSuggestedLoanAndCardEntriesPromptForConfirmChangeAndMatchingLink() {
+        val homeLoan = LoanEntity(10L, "Home Loan", 4_000_000.0, 3_400_000.0, 29_285.0, 8.4, 10)
+        val carLoan = LoanEntity(11L, "Car Loan", 800_000.0, 500_000.0, 16_200.0, 9.1, 15)
+        val sbiCard = CreditCardEntity(id = 20L, name = "SBI Card", last4 = "4321", creditLimit = 100_000.0, outstanding = 12_500.0, dueDay = 5)
+        val hdfcCard = CreditCardEntity(id = 21L, name = "HDFC Millennia", last4 = "9876", creditLimit = 150_000.0, outstanding = 4_200.0, dueDay = 10)
 
-        assertTrue(FinancialAnalyticsEngine.isAutoClassifiedSpecial(inferredInsurance))
-        assertTrue(FinancialAnalyticsEngine.isAutoClassifiedSpecial(inferredPpf))
-        assertFalse(FinancialAnalyticsEngine.isAutoClassifiedSpecial(normalNetflix))
+        val untaggedHomeEmi = TransactionEntity(1L, 29_285.0, "Bills", false, "Home loan EMI", "", "2026-12-10", "a:1")
+        val untaggedCardBill = TransactionEntity(2L, 12_500.0, "Bills", false, "SBI Card bill", "", "2026-12-12", "a:1")
 
-        // After one-tap correction sets explicit txKind, badge clears and new classification is honored
-        val correctedToExpense = inferredInsurance.copy(txKind = TransactionKind.CONSUMPTION_EXPENSE.name)
-        assertFalse(FinancialAnalyticsEngine.isAutoClassifiedSpecial(correctedToExpense))
-        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(correctedToExpense))
+        val emiInfo = FinancialAnalyticsEngine.inspectClassification(
+            tx = untaggedHomeEmi,
+            loans = listOf(carLoan, homeLoan),
+            cards = listOf(sbiCard, hdfcCard)
+        )
+        assertEquals(TransactionKind.LOAN_EMI_REPAYMENT, emiInfo.kind)
+        assertTrue(emiInfo.isAutoSuggested)
+        assertFalse(emiInfo.isConfirmed)
+        assertTrue(emiInfo.needsLoanLink)
+        assertEquals(homeLoan.id, emiInfo.suggestedLoan?.id)
+
+        val cardInfo = FinancialAnalyticsEngine.inspectClassification(
+            tx = untaggedCardBill,
+            loans = listOf(carLoan, homeLoan),
+            cards = listOf(hdfcCard, sbiCard)
+        )
+        assertEquals(TransactionKind.CREDIT_CARD_PAYMENT, cardInfo.kind)
+        assertTrue(cardInfo.isAutoSuggested)
+        assertTrue(cardInfo.needsCardLink)
+        assertEquals(sbiCard.id, cardInfo.suggestedCard?.id)
+
+        // Confirming clears auto-suggested badge; linking with loan_no_bal / card_no_bal clears link prompt
+        val confirmedAndLinkedLoan = untaggedHomeEmi.copy(
+            txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+            tags = "emi,loan:10,loan_no_bal"
+        )
+        val linkedInfo = FinancialAnalyticsEngine.inspectClassification(confirmedAndLinkedLoan, listOf(homeLoan), emptyList())
+        assertFalse(linkedInfo.isAutoSuggested)
+        assertTrue(linkedInfo.isConfirmed)
+        assertFalse(linkedInfo.needsLoanLink)
+
+        // Metadata-only link (loan_no_bal / card_no_bal) must not double-deduct loan/card outstanding on reversal or edit
+        val accounts = mutableMapOf(1L to 100_000.0)
+        val cardBalances = mutableMapOf(20L to 12_500.0)
+        val loanBalances = mutableMapOf(10L to 3_400_000.0)
+        val metadataLinkedCardBill = untaggedCardBill.copy(
+            txKind = TransactionKind.CREDIT_CARD_PAYMENT.name,
+            tags = "card-payment,card:20,card_no_bal"
+        )
+        BalanceLedgerCalculator.applyTransactionEffect(metadataLinkedCardBill, -1, accounts, cardBalances, loanBalances)
+        assertEquals(112_500.0, accounts.getValue(1L), 0.001)
+        assertEquals("Metadata-only link must preserve existing card balance", 12_500.0, cardBalances.getValue(20L), 0.001)
+        BalanceLedgerCalculator.applyTransactionEffect(metadataLinkedCardBill, +1, accounts, cardBalances, loanBalances)
+        assertEquals(100_000.0, accounts.getValue(1L), 0.001)
+        assertEquals(12_500.0, cardBalances.getValue(20L), 0.001)
+
+        // One-tap confirmation clears auto-suggested flag
+        val confirmedAsExpense = untaggedHomeEmi.copy(txKind = TransactionKind.CONSUMPTION_EXPENSE.name)
+        assertFalse(FinancialAnalyticsEngine.isAutoClassifiedSpecial(confirmedAsExpense))
+        assertEquals(TransactionKind.CONSUMPTION_EXPENSE, FinancialAnalyticsEngine.classifyTransaction(confirmedAsExpense))
+    }
+
+    @Test
+    fun flagSecureDefaultsOnWhenPinIsSetAndRespectsExplicitToggle() {
+        assertFalse("FLAG_SECURE should default OFF when no PIN is configured", AppPreferences(pinHash = null, flagSecureEnabled = null).isFlagSecureActive())
+        assertTrue("FLAG_SECURE should default ON when a PIN is set", AppPreferences(pinHash = "pbkdf2_v1:abc", flagSecureEnabled = null).isFlagSecureActive())
+        assertFalse("Explicit user opt-out overrides PIN default", AppPreferences(pinHash = "pbkdf2_v1:abc", flagSecureEnabled = false).isFlagSecureActive())
+        assertTrue("Explicit user opt-in works even without PIN", AppPreferences(pinHash = null, flagSecureEnabled = true).isFlagSecureActive())
     }
 
     // =========================================================================

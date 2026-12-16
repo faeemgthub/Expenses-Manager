@@ -693,7 +693,7 @@ fun FinancialToolsSheet(
                                         shape = CircleShape,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = "Export yearly PDF report", modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Export $selectedYear Yearly PDF Report")
                                     }

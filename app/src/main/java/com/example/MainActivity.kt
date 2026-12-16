@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -125,6 +126,15 @@ class MainActivity : ComponentActivity() {
                         navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                         else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                     )
+                }
+
+                val flagSecureActive = uiState.prefs.isFlagSecureActive()
+                LaunchedEffect(flagSecureActive) {
+                    if (flagSecureActive) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
                 }
 
                 ExpenseManagerApp(
@@ -886,6 +896,9 @@ private fun ExpenseManagerApp(
                                         onScanReceipt = { launchReceiptScanner() },
                                         onOpenFinancialTools = { showFinancialTools = true },
                                         onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
+                                        onConfirmAutoClassification = viewModel::confirmAutoClassification,
+                                        onLinkTransactionToLoan = viewModel::linkTransactionToLoan,
+                                        onLinkTransactionToCard = viewModel::linkTransactionToCard,
                                         openCommitmentsTrigger = openCommitmentsTrigger
                                     )
                                     MainTab.TRANSACTIONS -> TransactionsScreen(
@@ -906,6 +919,9 @@ private fun ExpenseManagerApp(
                                         onDuplicateTransactionsBatch = viewModel::duplicateTransactionsBatch,
                                         onDeleteTransfer = viewModel::deleteTransfer,
                                         onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
+                                        onConfirmAutoClassification = viewModel::confirmAutoClassification,
+                                        onLinkTransactionToLoan = viewModel::linkTransactionToLoan,
+                                        onLinkTransactionToCard = viewModel::linkTransactionToCard,
                                         todayFilterTrigger = todayFilterTrigger
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
@@ -1012,6 +1028,7 @@ private fun ExpenseManagerApp(
                                         onOpenPdfReport = { y, m -> pdfReportTarget = y to m },
                                         onUpdatePin = viewModel::updatePin,
                                         onSetBiometricEnabled = viewModel::setBiometricEnabled,
+                                        onSetFlagSecureEnabled = viewModel::setFlagSecureEnabled,
                                         onCreateBackup = viewModel::createBackup,
                                         onShowExportText = { title, text, fn, mime ->
                                             exportPayload = ExportPayload(title, text, fn, mime)

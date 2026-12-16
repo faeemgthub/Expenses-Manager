@@ -502,7 +502,7 @@ fun VaultPdfExportSheet(
                             .height(50.dp)
                             .testTag("pdf_save_device_button")
                     ) {
-                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = "Save encrypted PDF", modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Save PDF", fontWeight = FontWeight.Bold)
                     }
@@ -522,7 +522,7 @@ fun VaultPdfExportSheet(
                             .height(50.dp)
                             .testTag("pdf_share_button")
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Share, contentDescription = "Share encrypted PDF", modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Share PDF", fontWeight = FontWeight.Bold)
                     }
@@ -888,7 +888,7 @@ internal fun EncryptedPdfSuccessDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onShareAgain != null) {
                     OutlinedButton(onClick = onShareAgain) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Share, contentDescription = "Share encrypted PDF", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Share")
                     }

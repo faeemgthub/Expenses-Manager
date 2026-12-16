@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.CreditCardEntity
+import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
 import com.example.domain.FinancialAnalyticsEngine
@@ -113,6 +115,9 @@ fun TransactionsScreen(
     onDeleteTransfer: (TransferEntity) -> Unit,
     onEditTransfer: (TransferEntity) -> Unit = {},
     onReclassifyTransaction: (TransactionEntity, TransactionKind) -> Unit = { _, _ -> },
+    onConfirmAutoClassification: (TransactionEntity, TransactionKind) -> Unit = onReclassifyTransaction,
+    onLinkTransactionToLoan: (TransactionEntity, LoanEntity, Boolean) -> Unit = { _, _, _ -> },
+    onLinkTransactionToCard: (TransactionEntity, CreditCardEntity, Boolean) -> Unit = { _, _, _ -> },
     todayFilterTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +134,9 @@ fun TransactionsScreen(
     var minAmtFilter by remember { mutableStateOf("") }
     var maxAmtFilter by remember { mutableStateOf("") }
     var detailTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingChangeTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingLinkLoanTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingLinkCardTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var selectedAccountKey by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
@@ -300,7 +308,7 @@ fun TransactionsScreen(
                     ) {
                         IconButton(
                             onClick = { selectedIds = emptySet() },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Rounded.Close, contentDescription = "Exit selection")
                         }
@@ -1029,10 +1037,18 @@ fun TransactionsScreen(
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 onDeleteTransaction(tx)
                                             },
-                                            onQuickCorrectAutoClassified = {
+                                            onConfirmAutoClassification = { info ->
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onReclassifyTransaction(tx, TransactionKind.CONSUMPTION_EXPENSE)
-                                            }
+                                                onConfirmAutoClassification(tx, info.kind)
+                                                if (info.needsLoanLink && uiState.loans.isNotEmpty()) {
+                                                    pendingLinkLoanTx = tx
+                                                } else if (info.needsCardLink && uiState.cards.isNotEmpty()) {
+                                                    pendingLinkCardTx = tx
+                                                }
+                                            },
+                                            onChangeClassification = { pendingChangeTx = tx },
+                                            onLinkLoan = { pendingLinkLoanTx = tx },
+                                            onLinkCard = { pendingLinkCardTx = tx }
                                         )
                                     }
                                 }
@@ -1058,7 +1074,29 @@ fun TransactionsScreen(
                 uiState = uiState,
                 onReclassify = { newKind ->
                     onReclassifyTransaction(inspected, newKind)
+                    if (newKind == TransactionKind.LOAN_EMI_REPAYMENT &&
+                        uiState.loans.isNotEmpty() &&
+                        FinancialAnalyticsEngine.extractLoanIdFromTags(inspected.tags) == null
+                    ) {
+                        pendingLinkLoanTx = inspected
+                    } else if (newKind == TransactionKind.CREDIT_CARD_PAYMENT &&
+                        uiState.cards.isNotEmpty() &&
+                        MoneyUtils.extractCardIdFromTags(inspected.tags) == null
+                    ) {
+                        pendingLinkCardTx = inspected
+                    }
                 },
+                onConfirmAutoClassification = { info ->
+                    onConfirmAutoClassification(inspected, info.kind)
+                    if (info.needsLoanLink && uiState.loans.isNotEmpty()) {
+                        pendingLinkLoanTx = inspected
+                    } else if (info.needsCardLink && uiState.cards.isNotEmpty()) {
+                        pendingLinkCardTx = inspected
+                    }
+                },
+                onChangeClassification = { pendingChangeTx = inspected },
+                onLinkLoan = { pendingLinkLoanTx = inspected },
+                onLinkCard = { pendingLinkCardTx = inspected },
                 onEdit = {
                     detailTx = null
                     onEditTransaction(inspected)
@@ -1074,6 +1112,58 @@ fun TransactionsScreen(
                 onClose = { detailTx = null }
             )
         }
+    }
+
+    pendingChangeTx?.let { targetTx ->
+        val currentKind = FinancialAnalyticsEngine.classifyTransaction(targetTx)
+        ChangeTransactionClassificationDialog(
+            tx = targetTx,
+            currentKind = currentKind,
+            onSelectKind = { newKind ->
+                pendingChangeTx = null
+                onReclassifyTransaction(targetTx, newKind)
+                if (newKind == TransactionKind.LOAN_EMI_REPAYMENT &&
+                    uiState.loans.isNotEmpty() &&
+                    FinancialAnalyticsEngine.extractLoanIdFromTags(targetTx.tags) == null
+                ) {
+                    pendingLinkLoanTx = targetTx
+                } else if (newKind == TransactionKind.CREDIT_CARD_PAYMENT &&
+                    uiState.cards.isNotEmpty() &&
+                    MoneyUtils.extractCardIdFromTags(targetTx.tags) == null
+                ) {
+                    pendingLinkCardTx = targetTx
+                }
+            },
+            onDismiss = { pendingChangeTx = null }
+        )
+    }
+
+    pendingLinkLoanTx?.let { targetTx ->
+        LinkMatchingLoanDialog(
+            tx = targetTx,
+            loans = uiState.loans,
+            suggestedLoan = FinancialAnalyticsEngine.findBestMatchingLoan(targetTx, uiState.loans),
+            currency = uiState.currency,
+            onLink = { loan, adjustBalance ->
+                pendingLinkLoanTx = null
+                onLinkTransactionToLoan(targetTx, loan, adjustBalance)
+            },
+            onDismiss = { pendingLinkLoanTx = null }
+        )
+    }
+
+    pendingLinkCardTx?.let { targetTx ->
+        LinkMatchingCardDialog(
+            tx = targetTx,
+            cards = uiState.cards,
+            suggestedCard = FinancialAnalyticsEngine.findBestMatchingCard(targetTx, uiState.cards),
+            currency = uiState.currency,
+            onLink = { card, adjustBalance ->
+                pendingLinkCardTx = null
+                onLinkTransactionToCard(targetTx, card, adjustBalance)
+            },
+            onDismiss = { pendingLinkCardTx = null }
+        )
     }
 }
 
@@ -1153,7 +1243,10 @@ private fun SwipeableTimelineRow(
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
-    onQuickCorrectAutoClassified: () -> Unit = {}
+    onConfirmAutoClassification: (FinancialAnalyticsEngine.TransactionClassificationInfo) -> Unit = {},
+    onChangeClassification: () -> Unit = {},
+    onLinkLoan: () -> Unit = {},
+    onLinkCard: () -> Unit = {}
 ) {
     val mc = LocalMoneyColors.current
     val dismissState = rememberSwipeToDismissBoxState(
@@ -1273,20 +1366,18 @@ private fun SwipeableTimelineRow(
                 )
             }
 
-        val isAutoClassified = remember(tx.id, tx.txKind, tx.tags, tx.note, tx.category, tx.isIncome) {
-            FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = tx.note.ifBlank { tx.category },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -1294,41 +1385,16 @@ private fun SwipeableTimelineRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (isAutoClassified && !isMultiSelect) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = mc.warning.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, mc.warning.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = "Auto-classified",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = mc.warning,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = onQuickCorrectAutoClassified,
-                            shape = RoundedCornerShape(8.dp),
-                            color = mc.surfacePill,
-                            border = BorderStroke(1.dp, mc.dividerLine),
-                            modifier = Modifier.testTag("tx_auto_fix_${tx.id}")
-                        ) {
-                            Text(
-                                text = "Mark as Expense",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                if (!isMultiSelect) {
+                    AutoClassificationActionRow(
+                        tx = tx,
+                        uiState = uiState,
+                        onConfirm = onConfirmAutoClassification,
+                        onChangeClick = onChangeClassification,
+                        onLinkLoanClick = onLinkLoan,
+                        onLinkCardClick = onLinkCard,
+                        testTagPrefix = "tx"
+                    )
                 }
             }
 
@@ -1371,7 +1437,7 @@ private fun TransferTimelineRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.SwapHoriz,
-                contentDescription = null,
+                contentDescription = "Transfer $fromName to $toName",
                 tint = mc.transfer,
                 modifier = Modifier.size(20.dp)
             )
@@ -1425,13 +1491,18 @@ private fun TransactionDetailAuditSheet(
     tx: TransactionEntity,
     uiState: ExpenseUiState,
     onReclassify: (TransactionKind) -> Unit,
+    onConfirmAutoClassification: (FinancialAnalyticsEngine.TransactionClassificationInfo) -> Unit,
+    onChangeClassification: () -> Unit,
+    onLinkLoan: () -> Unit,
+    onLinkCard: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
+    val classInfo = FinancialAnalyticsEngine.inspectClassification(tx, uiState.loans, uiState.cards)
+    val kind = classInfo.kind
     val tsFmt = remember { SimpleDateFormat("dd-MM-yyyy, h:mm a", Locale.US) }
 
     Column(
@@ -1478,10 +1549,10 @@ private fun TransactionDetailAuditSheet(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val isAuto = FinancialAnalyticsEngine.isAutoClassifiedSpecial(tx)
+                val isAuto = classInfo.isAutoSuggested
                 DetailRow(
                     "Classification",
-                    if (isAuto) "${kind.label} (Auto-classified)" else kind.label
+                    if (isAuto) "Auto-classified: ${kind.label}" else kind.label
                 )
                 DetailRow("Account / Card", uiState.paymentModeName(tx.paymentMode).ifBlank { "Unspecified" })
                 if (tx.tags.isNotBlank()) DetailRow("Tags", tx.tags)
@@ -1511,8 +1582,19 @@ private fun TransactionDetailAuditSheet(
             }
         }
 
-        // Safe Reclassification (for non-income outflows)
+        // Safe Reclassification & One-Tap Confirm / Link (for non-income outflows)
         if (!tx.isIncome) {
+            if (classInfo.isAutoSuggested || (classInfo.needsLoanLink && uiState.loans.isNotEmpty()) || (classInfo.needsCardLink && uiState.cards.isNotEmpty())) {
+                AutoClassificationActionRow(
+                    tx = tx,
+                    uiState = uiState,
+                    onConfirm = onConfirmAutoClassification,
+                    onChangeClick = onChangeClassification,
+                    onLinkLoanClick = onLinkLoan,
+                    onLinkCardClick = onLinkCard,
+                    testTagPrefix = "audit_tx"
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Reclassify financial type (keeps balance unchanged)",
@@ -1552,7 +1634,7 @@ private fun TransactionDetailAuditSheet(
                 onClick = onEdit,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Edit, contentDescription = "Edit transaction", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Edit")
             }
@@ -1560,7 +1642,7 @@ private fun TransactionDetailAuditSheet(
                 onClick = onDuplicate,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate transaction", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Duplicate")
             }

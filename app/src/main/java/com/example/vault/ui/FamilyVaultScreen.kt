@@ -333,7 +333,7 @@ fun FamilyVaultScreen(
                                 onClick = { pickRestoreLauncher.launch(arrayOf("*/*")) },
                                 modifier = Modifier.testTag("vault_recovery_restore_button")
                             ) {
-                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Restore, contentDescription = "Restore encrypted vault backup", modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Restore Encrypted Vault Backup")
                             }
@@ -1390,7 +1390,7 @@ private fun VaultExecutiveDashboard(
                 ) {
                     Icon(
                         Icons.Rounded.PictureAsPdf,
-                        contentDescription = null,
+                        contentDescription = "Generate family financial PDF report",
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(9.dp).size(22.dp)
                     )
@@ -1585,7 +1585,7 @@ private fun DashboardAlertRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(18.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title,
@@ -1603,7 +1603,7 @@ private fun DashboardAlertRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.ChevronRight, contentDescription = "Open $title", tint = mc.mutedText, modifier = Modifier.size(18.dp))
         }
     }
 }

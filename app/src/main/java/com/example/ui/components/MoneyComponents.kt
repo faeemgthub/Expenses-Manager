@@ -692,7 +692,7 @@ fun AccountSelectorButtons(
                     ) {
                         Icon(
                             imageVector = icon,
-                            contentDescription = null,
+                            contentDescription = opt.label,
                             tint = contentColor,
                             modifier = Modifier.size(18.dp)
                         )

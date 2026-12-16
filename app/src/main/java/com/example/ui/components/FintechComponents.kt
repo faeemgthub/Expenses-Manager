@@ -332,7 +332,7 @@ fun FintechSettingsRow(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = if (onClick != null) title else null,
                 tint = iconTint,
                 modifier = Modifier.size(20.dp)
             )
@@ -407,7 +407,7 @@ fun FintechSettingsRow(
             if (showChevron && onClick != null) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
+                    contentDescription = "Open $title",
                     tint = mc.mutedText.copy(alpha = 0.7f),
                     modifier = Modifier.size(20.dp)
                 )

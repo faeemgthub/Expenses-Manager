@@ -127,7 +127,7 @@ fun PdfReportScreen(
                         ),
                         modifier = Modifier.weight(1f).testTag("pdf_save_button")
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Download, contentDescription = "Save PDF", modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Save PDF", fontWeight = FontWeight.Bold)
                     }

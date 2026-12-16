@@ -64,6 +64,7 @@ fun MoreScreen(
     onOpenPdfReport: (Int, Int) -> Unit,
     onUpdatePin: (String) -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit = {},
+    onSetFlagSecureEnabled: (Boolean) -> Unit = {},
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
     onRestoreBackup: (String, String, () -> Unit) -> Unit,
@@ -187,14 +188,14 @@ fun MoreScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = mc.warning, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.CloudSync, contentDescription = "Backup reminder", tint = mc.warning, modifier = Modifier.size(20.dp))
                         Text(
                             text = backupBannerText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Open Google Drive sync", tint = mc.mutedText, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -245,7 +246,7 @@ fun MoreScreen(
                     }
                     Icon(
                         Icons.Rounded.ChevronRight,
-                        contentDescription = null,
+                        contentDescription = "Open Family Legacy Vault",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -392,6 +393,26 @@ fun MoreScreen(
                     badgeColor = if (hasPin) mc.income else mc.mutedText,
                     onClick = { sheet = MoreSheetState.SetPin },
                     modifier = Modifier.testTag("more_row_pin")
+                )
+                FintechHairlineDivider()
+                val flagSecureActive = uiState.prefs.isFlagSecureActive()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.EnhancedEncryption,
+                    title = "Screen Capture Protection",
+                    subtitle = when {
+                        flagSecureActive && hasPin -> "FLAG_SECURE active (on by default with PIN)"
+                        flagSecureActive -> "FLAG_SECURE blocks screenshots & screen recordings"
+                        else -> "Prevent screenshots, screen recordings & app-switcher previews"
+                    },
+                    iconTint = if (flagSecureActive) mc.income else mc.mutedText,
+                    showChevron = false,
+                    trailingContent = {
+                        Switch(
+                            checked = flagSecureActive,
+                            onCheckedChange = onSetFlagSecureEnabled,
+                            modifier = Modifier.testTag("toggle_flag_secure")
+                        )
+                    }
                 )
                 FintechHairlineDivider()
                 FintechSettingsRow(

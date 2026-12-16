@@ -325,7 +325,7 @@ fun InsightsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.IosShare,
-                            contentDescription = null,
+                            contentDescription = "Export reports",
                             tint = mc.mutedText,
                             modifier = Modifier.size(18.dp)
                         )
@@ -570,7 +570,7 @@ fun InsightsScreen(
                     shape = CircleShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).testTag("reports_open_tools_btn")
                 ) {
-                    Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Analytics, contentDescription = "Open planning and audit tools", modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Planning Tools, Merchants, Calendar & Data Quality", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -1570,7 +1570,7 @@ private fun ReportToolChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,

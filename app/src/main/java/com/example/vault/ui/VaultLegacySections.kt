@@ -548,7 +548,7 @@ fun VaultNomineesSection(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.heightIn(min = 40.dp)
                                 ) {
-                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.PersonAdd, contentDescription = "Add nominee", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("+ Add Nominee", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
@@ -568,7 +568,7 @@ fun VaultNomineesSection(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.heightIn(min = 40.dp)
                                     ) {
-                                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.PersonAdd, contentDescription = "Add nominee", modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("+ Add Nominee", style = MaterialTheme.typography.labelMedium)
                                     }
@@ -579,7 +579,7 @@ fun VaultNomineesSection(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.heightIn(min = 40.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ManageAccounts, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.ManageAccounts, contentDescription = "Manage nominees", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("View / Manage", style = MaterialTheme.typography.labelMedium)
                                 }

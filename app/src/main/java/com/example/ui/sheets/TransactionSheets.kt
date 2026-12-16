@@ -652,6 +652,7 @@ private fun ExpenseIncomeForm(
                     TransactionKind.CONSUMPTION_EXPENSE.name to "Expense",
                     TransactionKind.INVESTMENT_CONTRIBUTION.name to "Savings & Inv.",
                     TransactionKind.LOAN_EMI_REPAYMENT.name to "Loan EMI",
+                    TransactionKind.CREDIT_CARD_PAYMENT.name to "Card Bill",
                     TransactionKind.INSURANCE_PREMIUM.name to "Insurance"
                 )
                 kindOptions.forEach { (code, lbl) ->
@@ -697,7 +698,7 @@ private fun ExpenseIncomeForm(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Rounded.Tag, contentDescription = null, tint = mc.mutedText, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Tag, contentDescription = "Transaction tags", tint = mc.mutedText, modifier = Modifier.size(16.dp))
             Text(
                 text = if (tags.isBlank()) "Add tags (optional)" else "Tags: $tags",
                 style = MaterialTheme.typography.labelMedium,
@@ -706,7 +707,7 @@ private fun ExpenseIncomeForm(
         }
         Icon(
             imageVector = if (showTagsField) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-            contentDescription = null,
+            contentDescription = if (showTagsField) "Hide tags input" else "Show tags input",
             tint = mc.mutedText,
             modifier = Modifier.size(18.dp)
         )
@@ -846,7 +847,7 @@ private fun ExpenseIncomeForm(
                 onClick = { onDuplicate(editing) },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate transaction", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Duplicate")
             }
@@ -856,7 +857,7 @@ private fun ExpenseIncomeForm(
                 border = BorderStroke(1.dp, mc.danger.copy(alpha = 0.5f)),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete transaction", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Delete")
             }

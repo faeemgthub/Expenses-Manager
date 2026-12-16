@@ -33,6 +33,12 @@ object BalanceLedgerCalculator {
     fun hasNoBalanceTag(tags: String): Boolean =
         tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("no-bal", ignoreCase = true) }
 
+    fun hasLoanNoBalanceTag(tags: String): Boolean =
+        tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("loan_no_bal", ignoreCase = true) }
+
+    fun hasCardNoBalanceTag(tags: String): Boolean =
+        tags.split(Regex("""\s*,\s*""")).any { it.trim().equals("card_no_bal", ignoreCase = true) }
+
     fun adjustAccountBalance(currentBalance: Double, delta: Double): Double =
         MoneyUtils.addMoney(currentBalance, delta)
 
@@ -153,14 +159,14 @@ object BalanceLedgerCalculator {
                 }
             }
         }
-        if (MoneyUtils.isCardBillPayment(tx)) {
+        if (MoneyUtils.isCardBillPayment(tx) && !hasCardNoBalanceTag(tx.tags)) {
             val cardId = MoneyUtils.extractCardIdFromTags(tx.tags)
             if (cardId != null && cards.containsKey(cardId)) {
                 cards[cardId] = applyCardBillPayment(cards.getValue(cardId), tx.amount, sign)
             }
         }
         val loanId = FinancialAnalyticsEngine.extractLoanIdFromTags(tx.tags)
-        if (loanId != null && !tx.isIncome && loans.containsKey(loanId)) {
+        if (loanId != null && !tx.isIncome && !hasLoanNoBalanceTag(tx.tags) && loans.containsKey(loanId)) {
             val principalEffect = resolveLoanPrincipalEffect(tx)
             loans[loanId] = applyLoanPrincipalEffect(loans.getValue(loanId), principalEffect, sign)
         }

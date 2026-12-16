@@ -204,7 +204,7 @@ fun DebtsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
+                            contentDescription = "Reconcile balances",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
@@ -1185,7 +1185,7 @@ private fun ExpandableFintechCreditCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CreditCard,
-                    contentDescription = null,
+                    contentDescription = card.name,
                     tint = accentColor,
                     modifier = Modifier.size(21.dp)
                 )

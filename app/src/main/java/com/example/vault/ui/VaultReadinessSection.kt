@@ -74,7 +74,7 @@ fun VaultReadinessSection(
                 ) {
                     Icon(
                         Icons.Rounded.Assessment,
-                        contentDescription = null,
+                        contentDescription = "Generate family readiness report",
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(8.dp).size(20.dp)
                     )
@@ -92,7 +92,7 @@ fun VaultReadinessSection(
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                     )
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "Open readiness report generator", tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
 
@@ -230,7 +230,7 @@ fun VaultReadinessSection(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                 ) {
                                     Text(gap.actionLabel, fontWeight = FontWeight.Bold)
-                                    Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.ArrowForward, contentDescription = gap.actionLabel, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }

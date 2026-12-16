@@ -421,7 +421,7 @@ fun MoreSettingsSheetHost(
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             ) {
-                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = "Send test reminder", modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Send test reminder")
                             }

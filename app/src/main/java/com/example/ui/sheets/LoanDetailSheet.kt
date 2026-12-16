@@ -924,7 +924,7 @@ fun LoanDetailSheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onEditLoan, modifier = Modifier.testTag("loan_detail_edit_btn")) {
-                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Edit, contentDescription = "Edit loan", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Edit loan", fontWeight = FontWeight.SemiBold)
             }
