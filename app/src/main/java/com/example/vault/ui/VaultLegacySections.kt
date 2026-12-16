@@ -478,8 +478,7 @@ fun VaultNomineesSection(
                                         }
                                         Row {
                                             IconButton(
-                                                onClick = { onEditNominee(n, nom) },
-                                                modifier = Modifier.size(40.dp)
+                                                onClick = { onEditNominee(n, nom) }
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Edit,
@@ -489,8 +488,7 @@ fun VaultNomineesSection(
                                                 )
                                             }
                                             IconButton(
-                                                onClick = { pendingDelete = n to nom },
-                                                modifier = Modifier.size(40.dp)
+                                                onClick = { pendingDelete = n to nom }
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.DeleteOutline,

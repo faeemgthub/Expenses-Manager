@@ -845,7 +845,7 @@ fun TransactionsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = MoneyUtils.formatShortDate(dateStr),
+                                    text = MoneyUtils.formatDisplayDate(dateStr),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = mc.mutedText
@@ -919,7 +919,7 @@ fun TransactionsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (dateStr == "HIGHEST") "Highest Amount" else MoneyUtils.formatShortDate(dateStr),
+                                    text = if (dateStr == "HIGHEST") "Highest Amount" else MoneyUtils.formatDisplayDate(dateStr),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = mc.mutedText
@@ -1462,8 +1462,7 @@ private fun TransferTimelineRow(
             color = mc.transfer
         )
         IconButton(
-            onClick = onEdit,
-            modifier = Modifier.size(32.dp)
+            onClick = onEdit
         ) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
@@ -1473,8 +1472,7 @@ private fun TransferTimelineRow(
             )
         }
         IconButton(
-            onClick = onDelete,
-            modifier = Modifier.size(32.dp)
+            onClick = onDelete
         ) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,

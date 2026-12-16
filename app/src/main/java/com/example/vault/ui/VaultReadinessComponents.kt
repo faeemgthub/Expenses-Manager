@@ -43,6 +43,7 @@ import com.example.ui.components.FintechCard
 import com.example.ui.theme.LocalMoneyColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.ui.theme.OutfitDisplay
+import java.util.Locale
 import com.example.vault.data.VaultReadinessSnapshotEntity
 import com.example.vault.data.VaultVerificationSource
 import com.example.vault.domain.*
@@ -459,7 +460,7 @@ fun ReadinessCategoryDetailSheet(
                                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
                                 Text(
-                                    text = "${String.format("%.1f", chk.awardedPoints)}/${String.format("%.1f", chk.maxPoints)}",
+                                    text = "${String.format(Locale.US, "%.1f", chk.awardedPoints)}/${String.format(Locale.US, "%.1f", chk.maxPoints)}",
                                     style = MoneyTextStyles.kpiAmount.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                                     color = statusColor
                                 )

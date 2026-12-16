@@ -543,6 +543,8 @@ class VaultRepository(
             dao.deleteNomineesForRecord(nominee.recordType, nominee.recordId)
         }
 
+        val existing = if (isNew) null else dao.getNomineesForRecord(nominee.recordType, nominee.recordId).firstOrNull { it.id == id }
+
         val effectiveStatus = if (nominee.status == VaultNomineeStatus.NOT_APPLICABLE) {
             VaultNomineeStatus.NOT_APPLICABLE
         } else {
@@ -558,14 +560,16 @@ class VaultRepository(
                 fullName = nominee.fullName.trim(),
                 relationship = nominee.relationship.trim(),
                 dateOfBirth = nominee.dateOfBirth.trim(),
-                contactEnc = VaultSecurityManager.encryptField(nominee.contact),
-                addressEnc = VaultSecurityManager.encryptField(nominee.address),
+                contactEnc = VaultSecurityManager.preserveOrEncryptField(nominee.contact, existing?.contactEnc),
+                addressEnc = VaultSecurityManager.preserveOrEncryptField(nominee.address, existing?.addressEnc),
                 allocationPercent = if (effectiveStatus == VaultNomineeStatus.NOT_APPLICABLE) 0.0 else nominee.allocationPercent.coerceIn(0.0, 100.0),
                 isMinor = nominee.isMinor,
                 guardianName = if (nominee.isMinor) nominee.guardianName.trim() else "",
                 guardianRelationship = if (nominee.isMinor) nominee.guardianRelationship.trim() else "",
-                guardianContactEnc = if (nominee.isMinor) VaultSecurityManager.encryptField(nominee.guardianContact) else "",
-                notesEnc = VaultSecurityManager.encryptField(nominee.notes),
+                guardianContactEnc = if (nominee.isMinor) {
+                    VaultSecurityManager.preserveOrEncryptField(nominee.guardianContact, existing?.guardianContactEnc)
+                } else "",
+                notesEnc = VaultSecurityManager.preserveOrEncryptField(nominee.notes, existing?.notesEnc),
                 status = effectiveStatus,
                 verifiedDate = nominee.verifiedDate.trim(),
                 createdAt = if (isNew) now else nominee.createdAt,
@@ -773,6 +777,10 @@ class VaultRepository(
 
         val restoredMemberIds = mutableSetOf<Long>()
         val restoredDocumentIds = mutableSetOf<Long>()
+        val restoredBankIds = mutableSetOf<Long>()
+        val restoredInvestmentIds = mutableSetOf<Long>()
+        val restoredInsuranceIds = mutableSetOf<Long>()
+        val restoredAssetIds = mutableSetOf<Long>()
         val orphanedRefs = mutableListOf<String>()
 
         var memberCount = 0
@@ -871,9 +879,11 @@ class VaultRepository(
                     if (docId != null && docId > 0L && docId !in restoredDocumentIds) {
                         orphanedRefs.add("Bank '${o.optString("bankName")}' references missing documentId=$docId")
                     }
+                    val bankId = o.optLong("id", IdGenerator.nextId())
+                    restoredBankIds.add(bankId)
                     saveBankAccount(
                         VaultBankAccount(
-                            id = o.optLong("id", IdGenerator.nextId()),
+                            id = bankId,
                             memberId = mId,
                             linkedExpenseAccountId = if (o.isNull("linkedExpenseAccountId")) null else o.optLong("linkedExpenseAccountId"),
                             bankName = o.optString("bankName"),
@@ -913,9 +923,11 @@ class VaultRepository(
                     if (mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
                         orphanedRefs.add("Investment '${o.optString("institutionName")}' references unknown memberId=$mId")
                     }
+                    val invId = o.optLong("id", IdGenerator.nextId())
+                    restoredInvestmentIds.add(invId)
                     saveInvestment(
                         VaultInvestment(
-                            id = o.optLong("id", IdGenerator.nextId()),
+                            id = invId,
                             memberId = mId,
                             category = o.optString("category", "Mutual Funds"),
                             institutionName = o.optString("institutionName"),
@@ -951,9 +963,11 @@ class VaultRepository(
                     if (mId > 0L && restoredMemberIds.isNotEmpty() && mId !in restoredMemberIds) {
                         orphanedRefs.add("Insurance '${o.optString("insurer")}' references unknown memberId=$mId")
                     }
+                    val insId = o.optLong("id", IdGenerator.nextId())
+                    restoredInsuranceIds.add(insId)
                     saveInsurance(
                         VaultInsurance(
-                            id = o.optLong("id", IdGenerator.nextId()),
+                            id = insId,
                             memberId = mId,
                             linkedExpenseInsuranceId = if (o.isNull("linkedExpenseInsuranceId")) null else o.optLong("linkedExpenseInsuranceId"),
                             section = o.optString("section", "Term Life"),
@@ -992,9 +1006,11 @@ class VaultRepository(
                     val o = arr.getJSONObject(i)
                     val mId = o.optLong("memberId")
                     val docId = if (o.isNull("documentId")) null else o.optLong("documentId")
+                    val assetId = o.optLong("id", IdGenerator.nextId())
+                    restoredAssetIds.add(assetId)
                     saveAsset(
                         VaultAsset(
-                            id = o.optLong("id", IdGenerator.nextId()),
+                            id = assetId,
                             memberId = mId,
                             assetType = o.optString("assetType", "Residential Property"),
                             description = o.optString("description"),
@@ -1122,12 +1138,24 @@ class VaultRepository(
             root.optJSONArray("nominees")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
+                    val recType = o.optString("recordType", VaultNomineeRecordType.BANK)
+                    val recId = o.optLong("recordId")
+                    val parentExists = when (recType) {
+                        VaultNomineeRecordType.BANK -> recId in restoredBankIds
+                        VaultNomineeRecordType.INVESTMENT -> recId in restoredInvestmentIds
+                        VaultNomineeRecordType.INSURANCE -> recId in restoredInsuranceIds
+                        VaultNomineeRecordType.ASSET -> recId in restoredAssetIds
+                        else -> true
+                    }
+                    if (recId > 0L && !parentExists) {
+                        orphanedRefs.add("Nominee '${o.optString("fullName")}' references missing $recType recordId=$recId")
+                    }
                     val now = System.currentTimeMillis()
                     dao.upsertNominee(
                         VaultNomineeEntity(
                             id = o.optLong("id", IdGenerator.nextId()),
-                            recordType = o.optString("recordType", VaultNomineeRecordType.BANK),
-                            recordId = o.optLong("recordId"),
+                            recordType = recType,
+                            recordId = recId,
                             memberId = o.optLong("memberId"),
                             fullName = o.optString("fullName"),
                             relationship = o.optString("relationship"),

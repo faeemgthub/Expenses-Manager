@@ -189,6 +189,18 @@ class SecurityAndFinancialHardeningTest {
         assertEquals(300_000L, SecurityUtils.computePinLockoutDurationMs(11))
     }
 
+    @Test
+    fun vaultPasscodeHashingUsesRandomSaltAndConstantTimeVerification() {
+        val (h1, s1) = VaultSecurityManager.createVaultPasscodeHash("Legacy#99")
+        val (h2, s2) = VaultSecurityManager.createVaultPasscodeHash("Legacy#99")
+        assertNotEquals("Each Vault passcode must have a unique salt", s1, s2)
+        assertNotEquals("Salted hashes must differ for identical passcodes", h1, h2)
+        assertTrue(VaultSecurityManager.verifyVaultPasscode("Legacy#99", h1, s1))
+        assertFalse(VaultSecurityManager.verifyVaultPasscode("WrongPass", h1, s1))
+        assertFalse(VaultSecurityManager.verifyVaultPasscode("Legacy#99", "", s1))
+        assertFalse(VaultSecurityManager.verifyVaultPasscode("Legacy#99", h1, ""))
+    }
+
     // =========================================================================
     // 3. SECURITY TESTS: PDF PASSWORD ENCRYPTION & VERIFICATION
     // =========================================================================
@@ -540,6 +552,49 @@ class SecurityAndFinancialHardeningTest {
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    @Test
+    fun ledgerEditDeleteRestoreAndCardOverpaymentAreExact() {
+        val accounts = mutableMapOf(1L to 10_000.0, 2L to 25_000.0)
+        val cards = mutableMapOf(1L to 1_500.0)
+        val loans = mutableMapOf(1L to 50_000.0)
+
+        // 1. Create a card purchase of ₹1,200 on card 1
+        val original = TransactionEntity(10L, 1_200.0, "Food", false, "Dinner", "", "2026-12-05", "c:1")
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(original, +1, accounts, cards, loans)
+        assertEquals(2_700.0, cards.getValue(1L), 0.001)
+
+        // 2. Edit: reverse original (-1), then apply edited tx on account a:2 for ₹1,450 (+1)
+        val edited = original.copy(amount = 1_450.0, paymentMode = "a:2")
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(original, -1, accounts, cards, loans)
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(edited, +1, accounts, cards, loans)
+        assertEquals(1_500.0, cards.getValue(1L), 0.001)
+        assertEquals(23_550.0, accounts.getValue(2L), 0.001)
+
+        // 3. Delete edited (-1) -> back to exact initial balances
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(edited, -1, accounts, cards, loans)
+        assertEquals(10_000.0, accounts.getValue(1L), 0.001)
+        assertEquals(25_000.0, accounts.getValue(2L), 0.001)
+        assertEquals(1_500.0, cards.getValue(1L), 0.001)
+
+        // 4. Restore (+1)
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(edited, +1, accounts, cards, loans)
+        assertEquals(23_550.0, accounts.getValue(2L), 0.001)
+
+        // 5. Overpay card 1 (₹1,500 owed, pay ₹2,000 -> -₹500 credit), then charge ₹200 -> -₹300 (NO clamping!)
+        val overpay = TransactionEntity(11L, 2_000.0, "Bills", false, "Card overpayment", "card-payment,card:1", "2026-12-10", "a:1", txKind = TransactionKind.CREDIT_CARD_PAYMENT.name)
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(overpay, +1, accounts, cards, loans)
+        assertEquals(-500.0, cards.getValue(1L), 0.001)
+        assertEquals(8_000.0, accounts.getValue(1L), 0.001)
+
+        cards[1L] = MoneyUtils.addMoney(cards.getValue(1L), 200.0)
+        assertEquals(-300.0, cards.getValue(1L), 0.001)
+
+        // Deleting overpayment reverses -2000 from card -> -300 + 2000 = 1700 (= 1500 + 200 charge)
+        com.example.domain.BalanceLedgerCalculator.applyTransactionEffect(overpay, -1, accounts, cards, loans)
+        assertEquals(1_700.0, cards.getValue(1L), 0.001)
+        assertEquals(10_000.0, accounts.getValue(1L), 0.001)
     }
 
     // =========================================================================

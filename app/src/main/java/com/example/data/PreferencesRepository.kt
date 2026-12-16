@@ -43,6 +43,8 @@ data class AppPreferences(
     val notifiedRecurringKeys: Set<String> = emptySet(),  // "<recId>:<yyyy-MM-dd>"
     val vaultPasscodeHash: String? = null,
     val vaultPasscodeSalt: String? = null,
+    val vaultFailedAttempts: Int = 0,
+    val vaultLockoutUntilMs: Long = 0L,
     val vaultBiometricEnabled: Boolean = false,
     val vaultAutoLockMinutes: Int = 3,
     val lastVaultReportAt: Long = 0L,
@@ -89,6 +91,8 @@ class PreferencesRepository(private val context: Context) {
         val NOTIFIED_RECURRING_CSV = stringPreferencesKey("notified_recurring_csv")
         val VAULT_PASSCODE_HASH = stringPreferencesKey("vault_passcode_hash")
         val VAULT_PASSCODE_SALT = stringPreferencesKey("vault_passcode_salt")
+        val VAULT_FAILED_ATTEMPTS = intPreferencesKey("vault_failed_attempts")
+        val VAULT_LOCKOUT_UNTIL_MS = longPreferencesKey("vault_lockout_until_ms")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
         val VAULT_AUTO_LOCK_MINUTES = intPreferencesKey("vault_auto_lock_minutes")
         val LAST_VAULT_REPORT_AT = longPreferencesKey("last_vault_report_at")
@@ -133,6 +137,8 @@ class PreferencesRepository(private val context: Context) {
             notifiedRecurringKeys = parseCsvSet(prefs[Keys.NOTIFIED_RECURRING_CSV]),
             vaultPasscodeHash = prefs[Keys.VAULT_PASSCODE_HASH],
             vaultPasscodeSalt = prefs[Keys.VAULT_PASSCODE_SALT],
+            vaultFailedAttempts = (prefs[Keys.VAULT_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            vaultLockoutUntilMs = (prefs[Keys.VAULT_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
             vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false,
             vaultAutoLockMinutes = (prefs[Keys.VAULT_AUTO_LOCK_MINUTES] ?: 3).coerceIn(0, 30),
             lastVaultReportAt = prefs[Keys.LAST_VAULT_REPORT_AT] ?: 0L,
@@ -153,6 +159,15 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit {
             it[Keys.VAULT_PASSCODE_HASH] = hash
             it[Keys.VAULT_PASSCODE_SALT] = salt
+            it[Keys.VAULT_FAILED_ATTEMPTS] = 0
+            it[Keys.VAULT_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun setVaultLockoutState(failedAttempts: Int, lockoutUntilMs: Long) {
+        context.settingsDataStore.edit {
+            it[Keys.VAULT_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
+            it[Keys.VAULT_LOCKOUT_UNTIL_MS] = lockoutUntilMs.coerceAtLeast(0L)
         }
     }
 

@@ -1,0 +1,344 @@
+package com.example
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.AccountEntity
+import com.example.data.CreditCardEntity
+import com.example.data.ExpenseDatabase
+import com.example.data.ExpenseRepository
+import com.example.data.LoanEntity
+import com.example.data.PreferencesRepository
+import com.example.data.TransactionEntity
+import com.example.domain.TransactionKind
+import com.example.vault.data.VaultBankAccount
+import com.example.vault.data.VaultDocument
+import com.example.vault.data.VaultMember
+import com.example.vault.data.VaultNominee
+import com.example.vault.data.VaultNomineeRecordType
+import com.example.vault.data.VaultNomineeStatus
+import com.example.vault.data.VaultRepository
+import com.example.vault.security.VaultSecurityManager
+import java.io.File
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class RoomMigrationAndPersistenceTest {
+
+    private lateinit var context: Context
+    private lateinit var deviceAKey: SecretKey
+    private lateinit var deviceBKey: SecretKey
+    private val tempDbFiles = mutableListOf<String>()
+
+    private fun newAesKey(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        deviceAKey = newAesKey()
+        deviceBKey = newAesKey()
+        VaultSecurityManager.testKeyProvider = { deviceAKey }
+        VaultSecurityManager.clearCachedMasterKey()
+    }
+
+    @After
+    fun tearDown() {
+        VaultSecurityManager.testKeyProvider = null
+        VaultSecurityManager.clearCachedMasterKey()
+        tempDbFiles.forEach { dbName ->
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    private fun createLegacyV1Db(dbName: String) {
+        val helper = object : SQLiteOpenHelper(context, dbName, null, 1) {
+            override fun onCreate(db: SQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+
+                db.execSQL("INSERT INTO accounts (id, name, balance) VALUES (1, 'HDFC Bank', 125450.75)")
+                db.execSQL("INSERT INTO transactions (id, amount, category, isIncome, note, tags, date, paymentMode, ref) VALUES (101, 4500.50, 'Food', 0, 'Organic Basket', 'groceries', '2025-11-18', 'a:1', 'REF-01')")
+                db.execSQL("INSERT INTO loans (id, name, originalAmount, outstanding, emi, interestRate, dueDay) VALUES (201, 'Home Loan', 4000000.0, 3510000.0, 32000.0, 8.4, 5)")
+                db.execSQL("INSERT INTO credit_cards (id, name, last4, creditLimit, outstanding, dueDay) VALUES (301, 'Axis Ace', '4321', 200000.0, 8450.25, 18)")
+            }
+
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        helper.writableDatabase.close()
+        helper.close()
+    }
+
+    private fun createV7Db(dbName: String) {
+        // Initialize v1 tables and run MIGRATION_1_2 .. MIGRATION_6_7 cleanly, then seed v7 Vault + FD + Nominee records
+
+        // Use SupportSQLiteOpenHelper to run migrations 1..6 cleanly at SQLite level
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(6).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'SBI Savings', 88000.0, 'Bank', 'SBI', '9012', 1700000000)")
+            db.execSQL("INSERT INTO transactions (id, amount, category, isIncome, note, tags, date, paymentMode, ref, txKind, principalPart, interestPart, chargesPart, receiptUri, createdAt, updatedAt) VALUES (555, 19500.0, 'Bills', 0, 'Home EMI', 'emi,loan:7', '2026-11-10', 'a:1', NULL, 'LOAN_EMI_REPAYMENT', 4500.0, 15000.0, 0.0, '', 100, 100)")
+            db.execSQL("INSERT INTO vault_members (id, fullName, relationship, dateOfBirth, mobileEnc, emailEnc, addressEnc, emergencyContactEnc, idRefsEnc, photoFileName, consentConfirmed, consentNote, notesEnc, createdAt, updatedAt, lastVerifiedAt, verificationStatus) VALUES (10, 'Rohan Verma', 'Self', '1988-04-12', '', '', '', '', '', '', 1, '', '', 100, 100, 100, 'VERIFIED')")
+            db.execSQL("INSERT INTO vault_documents (id, memberId, title, category, fileNameEnc, originalFileName, mimeType, fileSizeBytes, physicalLocation, expiryDate, notes, createdAt, updatedAt, lastVerifiedAt, verificationStatus) VALUES (90, 10, 'FD Receipt', 'Deposit', '', 'fd_receipt.pdf', 'application/pdf', 2048, 'Locker 2', '', '', 100, 100, 100, 'VERIFIED')")
+            db.execSQL("INSERT INTO vault_bank_accounts (id, memberId, linkedExpenseAccountId, bankName, branch, accountHolder, accountType, accountNumberEnc, maskedAccountNumber, ifscEnc, jointHolder, nomineeName, nomineeRelationship, nomineeContactEnc, nomineeVerifiedDate, internetBankingUrl, branchContactEnc, approxBalance, investmentAmount, maturityAmount, maturityDate, documentId, notes, createdAt, updatedAt, lastVerifiedAt, verificationStatus) VALUES (20, 10, NULL, 'ICICI FD', 'MG Road', 'Rohan Verma', 'Fixed Deposit', '', '•••• 4455', '', '', 'Neha Verma', 'Spouse', '', '', '', '', 550000.0, 500000.0, 575000.0, '2028-04-01', 90, '', 100, 100, 100, 'VERIFIED')")
+            db.execSQL("INSERT INTO vault_nominees (id, recordType, recordId, memberId, fullName, relationship, dateOfBirth, contactEnc, addressEnc, allocationPercent, isMinor, guardianName, guardianRelationship, guardianContactEnc, notesEnc, status, verifiedDate, createdAt, updatedAt) VALUES (30, 'BANK', 20, 10, 'Neha Verma', 'Spouse', '1990-06-05', '', '', 100.0, 0, '', '', '', '', 'RECORDED', '2026-01-15', 100, 100)")
+        }
+        sqDb.close()
+    }
+
+    @Test
+    fun migrateFromVersion1ToVersion8PreservesAllExistingRecordsAndPassesSchemaValidation() = runTest {
+        val dbName = "migration_v1_v8_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        createLegacyV1Db(dbName)
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val accounts = expDao.getAllAccounts()
+            val txs = expDao.getAllTransactions()
+            val loans = expDao.getAllLoans()
+            val cards = expDao.getAllCards()
+
+            assertEquals(1, accounts.size)
+            assertEquals("HDFC Bank", accounts.single().name)
+            assertEquals(125450.75, accounts.single().balance, 0.001)
+
+            assertEquals(1, txs.size)
+            assertEquals(101L, txs.single().id)
+            assertEquals(4500.50, txs.single().amount, 0.001)
+            assertEquals("Organic Basket", txs.single().note)
+            assertEquals("REF-01", txs.single().ref)
+
+            assertEquals(1, loans.size)
+            assertEquals(3510000.0, loans.single().outstanding, 0.001)
+
+            assertEquals(1, cards.size)
+            assertEquals(8450.25, cards.single().outstanding, 0.001)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFromVersion7ToVersion8PreservesVaultFdAmountsNomineesDocumentsAndAddsIndices() = runTest {
+        val dbName = "migration_v7_v8_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        createV7Db(dbName)
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val vDao = migratedDb.vaultDao()
+
+            assertEquals(1, expDao.getAllAccounts().size)
+            assertEquals(88000.0, expDao.getAllAccounts().single().balance, 0.001)
+            val tx = expDao.getAllTransactions().single()
+            assertEquals(555L, tx.id)
+            assertEquals(4500.0, tx.principalPart, 0.001)
+            assertEquals(15000.0, tx.interestPart, 0.001)
+
+            val banks = vDao.getBankAccountsOnce()
+            assertEquals(1, banks.size)
+            assertEquals(500000.0, banks.single().investmentAmount, 0.001)
+            assertEquals(575000.0, banks.single().maturityAmount, 0.001)
+            assertEquals(90L, banks.single().documentId)
+
+            val nominees = vDao.getNomineesOnce()
+            assertEquals(1, nominees.size)
+            assertEquals("Neha Verma", nominees.single().fullName)
+            assertEquals(20L, nominees.single().recordId)
+
+            // Verify all 14 indices from MIGRATION_7_8 exist in sqlite_master
+            val cursor = migratedDb.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'index_%'"
+            )
+            val indexNames = mutableSetOf<String>()
+            cursor.use {
+                while (it.moveToNext()) indexNames.add(it.getString(0))
+            }
+            assertTrue(indexNames.contains("index_transactions_date"))
+            assertTrue(indexNames.contains("index_vault_nominees_recordType_recordId"))
+            assertEquals(14, indexNames.size)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun repositoryCrudBackupRestoreAndVaultOrphanDetectionWorkEndToEnd() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, ExpenseDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dirSrc = File(context.cacheDir, "vault_src_${System.nanoTime()}").apply { mkdirs() }
+        val dirDst = File(context.cacheDir, "vault_dst_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val prefs = PreferencesRepository(context)
+            val repo = ExpenseRepository(db.expenseDao(), prefs, db)
+            val vaultRepo = VaultRepository(db.vaultDao(), db)
+
+            // Seed Expense Manager entities
+            val acc = AccountEntity(1L, "Primary Bank", 50_000.0)
+            val card = CreditCardEntity(1L, "HDFC Card", "5678", 100_000.0, 500.0, 15)
+            val loan = LoanEntity(1L, "Car Loan", 500_000.0, 200_000.0, 10_000.0, 9.0, 5)
+            repo.saveAccount(acc)
+            repo.saveCard(card)
+            repo.saveLoan(loan)
+
+            // Overpay card -> -250.0, then add non-tx charge 100.0 -> -150.0 (exact, no clamp)
+            repo.payCardBill(card, 750.0, logInLedger = true, paidFromAccountKey = "a:1", dateYmd = "2026-12-05")
+            repo.addCardOutstanding(db.expenseDao().getCardById(1L)!!, 100.0, "Fee", "Bills", "2026-12-06", recordAsTransaction = false)
+            assertEquals(-150.0, db.expenseDao().getCardById(1L)!!.outstanding, 0.001)
+            assertEquals(49_250.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
+
+            // Edit transaction and verify single reversal + export JSON schemaVersion = 8
+            val tx = TransactionEntity(200L, 1_000.0, "Food", false, "Dinner", "", "2026-12-07", "a:1")
+            repo.saveTransaction(tx, null)
+            assertEquals(48_250.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
+            val updated = tx.copy(amount = 1_500.0)
+            repo.saveTransaction(updated, tx)
+            assertEquals(47_750.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
+
+            val json = repo.exportBackupJson()
+            val root = JSONObject(json)
+            assertEquals(8, root.getInt("schemaVersion"))
+            assertEquals(-150.0, root.getJSONArray("cards").getJSONObject(0).getDouble("out"), 0.001)
+
+            // Duplicate JSON restore preserves negative card balance and exact records
+            repo.restoreBackupJson(json)
+            assertEquals(-150.0, db.expenseDao().getCardById(1L)!!.outstanding, 0.001)
+            assertEquals(47_750.0, db.expenseDao().getAccountById(1L)!!.balance, 0.001)
+
+            // Family Vault end-to-end backup, cross-Keystore restore & nominee ciphertext preservation
+            val memberId = 100L
+            vaultRepo.saveMember(VaultMember(id = memberId, fullName = "Ananya Roy", relationship = "Self", mobile = "9900112233"))
+            val docBytes = "FD-Certificate-Bytes".toByteArray()
+            VaultSecurityManager.writeEncryptedAttachmentBytes(dirSrc, "fd_cert.enc", docBytes)
+            val docId = 300L
+            vaultRepo.saveDocument(
+                VaultDocument(
+                    id = docId,
+                    memberId = memberId,
+                    title = "SBI FD Receipt",
+                    category = "Bank",
+                    internalFileName = "fd_cert.enc",
+                    originalFileName = "fd_cert.pdf",
+                    mimeType = "application/pdf",
+                    fileSizeBytes = docBytes.size.toLong()
+                )
+            )
+            vaultRepo.saveBankAccount(
+                VaultBankAccount(
+                    id = 400L, memberId = memberId, bankName = "SBI", accountType = "Fixed Deposit",
+                    accountNumber = "112233445566", approxBalance = 225_000.0,
+                    investmentAmount = 200_000.0, maturityAmount = 235_000.0, documentId = docId
+                )
+            )
+            vaultRepo.saveNominee(
+                VaultNominee(
+                    id = 500L, recordType = VaultNomineeRecordType.BANK, recordId = 400L, memberId = memberId,
+                    fullName = "Kabir Roy", relationship = "Spouse", contact = "9988776655",
+                    allocationPercent = 100.0, status = VaultNomineeStatus.RECORDED
+                )
+            )
+
+            // Verify preserveOrEncryptField protects nominee contact under Keystore swap
+            VaultSecurityManager.testKeyProvider = { deviceBKey }
+            VaultSecurityManager.clearCachedMasterKey()
+            vaultRepo.saveNominee(
+                VaultNominee(
+                    id = 500L, recordType = VaultNomineeRecordType.BANK, recordId = 400L, memberId = memberId,
+                    fullName = "Kabir Roy", relationship = "Spouse", contact = "", // unreadable -> UI passes empty
+                    allocationPercent = 100.0, status = VaultNomineeStatus.RECORDED
+                )
+            )
+            VaultSecurityManager.testKeyProvider = { deviceAKey }
+            VaultSecurityManager.clearCachedMasterKey()
+            val recoveredContact = VaultSecurityManager.decryptField(db.vaultDao().getNomineesOnce().single().contactEnc)
+            assertEquals("9988776655", recoveredContact)
+
+            // Export encrypted bundle on Device A, restore onto Device B
+            val bundle = vaultRepo.exportEncryptedBackup("VaultMigration#2026", dirSrc)
+            VaultSecurityManager.testKeyProvider = { deviceBKey }
+            VaultSecurityManager.clearCachedMasterKey()
+            val report = vaultRepo.restoreEncryptedBackup(bundle, "VaultMigration#2026", dirDst)
+            assertEquals(1, report.memberCount)
+            assertEquals(1, report.bankCount)
+            assertEquals(1, report.nomineeCount)
+            assertEquals(1, report.attachmentsRestored)
+            assertTrue(report.missingAttachments.isEmpty())
+            assertTrue(report.orphanedReferences.isEmpty())
+            assertEquals(200_000.0, db.vaultDao().getBankAccountsOnce().single().investmentAmount, 0.001)
+            assertEquals(235_000.0, db.vaultDao().getBankAccountsOnce().single().maturityAmount, 0.001)
+            assertEquals("9988776655", VaultSecurityManager.decryptField(db.vaultDao().getNomineesOnce().single().contactEnc))
+            assertFalse(dirDst.listFiles().isNullOrEmpty())
+
+            // Verify orphaned nominee parent detection in VaultRepository.restoreEncryptedBackup
+            VaultSecurityManager.testKeyProvider = { deviceAKey }
+            VaultSecurityManager.clearCachedMasterKey()
+            vaultRepo.saveNominee(
+                VaultNominee(
+                    id = 501L, recordType = VaultNomineeRecordType.BANK, recordId = 9999L, memberId = memberId,
+                    fullName = "Orphaned Nominee", relationship = "Spouse", allocationPercent = 100.0,
+                    status = VaultNomineeStatus.RECORDED
+                )
+            )
+            val bundleWithOrphan = vaultRepo.exportEncryptedBackup("VaultMigration#2026", dirSrc)
+            val orphanReport = vaultRepo.restoreEncryptedBackup(bundleWithOrphan, "VaultMigration#2026", dirDst)
+            assertTrue("Expected orphan nominee parent warning, got ${orphanReport.orphanedReferences}", orphanReport.orphanedReferences.isNotEmpty())
+        } finally {
+            db.close()
+            dirSrc.deleteRecursively()
+            dirDst.deleteRecursively()
+        }
+    }
+}

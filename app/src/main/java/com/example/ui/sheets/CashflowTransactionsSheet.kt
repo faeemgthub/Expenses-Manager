@@ -199,14 +199,13 @@ fun CashflowTransactionsSheetContent(
                     }
                     IconButton(
                         onClick = onClose,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("cashflow_sheet_close")
+                        modifier = Modifier.testTag("cashflow_sheet_close")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close",
-                            tint = mc.mutedText
+                            tint = mc.mutedText,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -524,6 +523,7 @@ private fun ScopeSegmentPill(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(40.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),

@@ -630,6 +630,7 @@ fun VaultSavedNomineePicker(
                         onClick = onClear,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .heightIn(min = 36.dp)
                             .testTag("vault_nominee_memory_clear_btn")
                     ) {

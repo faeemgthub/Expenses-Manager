@@ -295,7 +295,7 @@ fun MoreSettingsSheetHost(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = MoneyUtils.formatShortDate(tr.date),
+                                            text = MoneyUtils.formatDisplayDate(tr.date),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = mc.mutedText
                                         )
@@ -309,14 +309,12 @@ fun MoreSettingsSheetHost(
                                         onClick = {
                                             onNavigate(null)
                                             onEditTransfer(tr)
-                                        },
-                                        modifier = Modifier.size(36.dp)
+                                        }
                                     ) {
                                         Icon(Icons.Rounded.Edit, contentDescription = "Edit transfer", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(
-                                        onClick = { onDeleteTransfer(tr) },
-                                        modifier = Modifier.size(36.dp)
+                                        onClick = { onDeleteTransfer(tr) }
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete transfer", tint = mc.danger, modifier = Modifier.size(18.dp))
                                     }
@@ -447,7 +445,7 @@ fun MoreSettingsSheetHost(
                                         style = MoneyTextStyles.rowAmount,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    IconButton(onClick = { onDeleteRecurring(rec.id) }, modifier = Modifier.size(36.dp)) {
+                                    IconButton(onClick = { onDeleteRecurring(rec.id) }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bill", tint = mc.danger, modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -771,23 +769,48 @@ fun MoreSettingsSheetHost(
                 }
 
                 is MoreSheetState.SetPin -> {
+                    val hasExistingPin = !uiState.prefs.pinHash.isNullOrBlank()
+                    var currentPin by remember { mutableStateOf("") }
                     var pin by remember { mutableStateOf("") }
+                    var confirmPin by remember { mutableStateOf("") }
                     var err by remember { mutableStateOf("") }
                     Text("App PIN Lock", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    if (hasExistingPin) {
+                        MoneyTextField(
+                            value = currentPin,
+                            onValueChange = { currentPin = it.filter(Char::isDigit).take(8); err = "" },
+                            label = "Current PIN (required to change or remove)",
+                            keyboardType = KeyboardType.NumberPassword,
+                            isPassword = true
+                        )
+                    }
                     MoneyTextField(
                         value = pin,
                         onValueChange = { pin = it.filter(Char::isDigit).take(8); err = "" },
-                        label = "New PIN, 4 to 8 digits (empty removes lock)",
+                        label = if (hasExistingPin) "New PIN, 4–8 digits (empty removes lock)" else "New PIN, 4 to 8 digits",
                         keyboardType = KeyboardType.NumberPassword,
                         isPassword = true
                     )
+                    if (pin.isNotEmpty()) {
+                        MoneyTextField(
+                            value = confirmPin,
+                            onValueChange = { confirmPin = it.filter(Char::isDigit).take(8); err = "" },
+                            label = "Confirm New PIN",
+                            keyboardType = KeyboardType.NumberPassword,
+                            isPassword = true
+                        )
+                    }
                     if (err.isNotEmpty()) Text(err, color = mc.danger, style = MaterialTheme.typography.bodySmall)
-                    PrimaryActionButton("Save PIN", onClick = {
-                        if (pin.isEmpty()) {
+                    PrimaryActionButton(if (hasExistingPin && pin.isEmpty()) "Remove PIN" else "Save PIN", onClick = {
+                        if (hasExistingPin && !com.example.domain.SecurityUtils.verifyPin(currentPin, uiState.prefs.pinHash).matched) {
+                            err = "Current PIN is incorrect."
+                        } else if (pin.isEmpty()) {
                             onUpdatePin("")
                             onNavigate(null)
                         } else if (pin.length !in 4..8) {
                             err = "Use 4 to 8 digits."
+                        } else if (pin != confirmPin) {
+                            err = "New PIN and confirmation do not match."
                         } else {
                             onUpdatePin(pin)
                             onNavigate(null)

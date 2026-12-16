@@ -15,6 +15,7 @@ import com.example.data.PreferencesRepository
 import com.example.data.SavingsGoalEntity
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.NetWorthBreakdown
+import com.example.domain.SecurityUtils
 import com.example.vault.data.*
 import com.example.vault.domain.FamilyReadinessAssessment
 import com.example.vault.domain.ReadinessCategoryKey
@@ -51,6 +52,10 @@ data class VaultUiState(
     val isPasscodeConfigured: Boolean = false,
     val isUnlocked: Boolean = false,
     val vaultBiometricEnabled: Boolean = false,
+    val vaultFailedAttempts: Int = 0,
+    val vaultLockoutUntilMs: Long = 0L,
+    val vaultPasscodeError: String = "",
+    val isAppPinConfigured: Boolean = false,
     val autoLockMinutes: Int = 3,
     val selectedSection: VaultSection = VaultSection.DASHBOARD,
     val selectedMemberId: Long? = null, // null = Family-Wide View
@@ -104,6 +109,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedMemberId = MutableStateFlow<Long?>(null)
     private val _searchQuery = MutableStateFlow("")
     private val _revealSensitiveIds = MutableStateFlow(false)
+    private val _vaultPasscodeError = MutableStateFlow("")
     private var lastInteractionAt: Long = System.currentTimeMillis()
     private var backgroundedAt: Long = 0L
 
@@ -191,8 +197,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         secondaryFlow,
         expenseFlow,
         controlFlow,
-        vaultRepo.decryptionHealthFlow
-    ) { core, sec, exp, ctrl, decHealth ->
+        combine(vaultRepo.decryptionHealthFlow, _vaultPasscodeError) { dh, err -> dh to err }
+    ) { core, sec, exp, ctrl, decPair ->
+        val decHealth = decPair.first
+        val passcodeErr = decPair.second
         val defaultMemberId = core.members.firstOrNull { it.relationship == "Self" }?.id
             ?: core.members.firstOrNull()?.id ?: 0L
 
@@ -267,6 +275,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             isPasscodeConfigured = !exp.prefs.vaultPasscodeHash.isNullOrBlank(),
             isUnlocked = ctrl.unlocked,
             vaultBiometricEnabled = exp.prefs.vaultBiometricEnabled,
+            vaultFailedAttempts = exp.prefs.vaultFailedAttempts,
+            vaultLockoutUntilMs = exp.prefs.vaultLockoutUntilMs,
+            vaultPasscodeError = passcodeErr,
+            isAppPinConfigured = !exp.prefs.pinHash.isNullOrBlank(),
             autoLockMinutes = exp.prefs.vaultAutoLockMinutes,
             selectedSection = ctrl.section,
             selectedMemberId = ctrl.memberId,
@@ -350,6 +362,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         backgroundedAt = 0L
     }
 
+    fun clearPasscodeError() {
+        _vaultPasscodeError.value = ""
+    }
+
     fun setupVaultPasscode(passcode: String, enableBiometric: Boolean) {
         if (passcode.length !in 4..8 || !passcode.all { it.isDigit() }) {
             showToast("Enter a 4 to 8 digit Vault Passcode")
@@ -361,6 +377,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             prefsRepo.setVaultPasscode(hash, salt)
             prefsRepo.setVaultBiometricEnabled(enableBiometric)
+            _vaultPasscodeError.value = ""
             _isUnlocked.value = true
             lastInteractionAt = System.currentTimeMillis()
             vaultRepo.logAudit("UNLOCK_SUCCESS", "Family Legacy Vault passcode configured and unlocked")
@@ -368,9 +385,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun changeVaultPasscode(
+        currentPasscode: String,
+        newPasscode: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (newPasscode.length !in 4..8 || !newPasscode.all { it.isDigit() }) {
+            onResult(false, "Enter 4 to 8 digits for the new passcode")
+            return
+        }
+        viewModelScope.launch {
+            val snap = prefsRepo.getSnapshot()
+            val curHash = snap.vaultPasscodeHash.orEmpty()
+            val curSalt = snap.vaultPasscodeSalt.orEmpty()
+            val verified = withContext(Dispatchers.Default) {
+                VaultSecurityManager.verifyVaultPasscode(currentPasscode, curHash, curSalt)
+            }
+            if (!verified) {
+                vaultRepo.logAudit("PASSCODE_CHANGE_FAILED", "Current Vault Passcode verification failed")
+                onResult(false, "Current Vault Passcode is incorrect")
+                return@launch
+            }
+            val (hash, salt) = withContext(Dispatchers.Default) {
+                VaultSecurityManager.createVaultPasscodeHash(newPasscode)
+            }
+            prefsRepo.setVaultPasscode(hash, salt)
+            vaultRepo.logAudit("PASSCODE_CHANGED", "Family Legacy Vault passcode updated")
+            showToast("Vault Passcode updated")
+            onResult(true, null)
+        }
+    }
+
     fun unlockWithPasscode(passcode: String, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val snap = prefsRepo.getSnapshot()
+            val now = System.currentTimeMillis()
+            if (snap.vaultLockoutUntilMs > now) {
+                val remainingSec = ((snap.vaultLockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                _vaultPasscodeError.value = "Too many attempts. Try again in ${remainingSec}s."
+                onResult(false)
+                return@launch
+            }
             val ok = withContext(Dispatchers.Default) {
                 VaultSecurityManager.verifyVaultPasscode(
                     passcode,
@@ -379,11 +434,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (ok) {
+                _vaultPasscodeError.value = ""
                 _isUnlocked.value = true
-                lastInteractionAt = System.currentTimeMillis()
+                lastInteractionAt = now
+                if (snap.vaultFailedAttempts > 0 || snap.vaultLockoutUntilMs > 0L) {
+                    prefsRepo.setVaultLockoutState(0, 0L)
+                }
                 vaultRepo.logAudit("UNLOCK_SUCCESS", "Unlocked with Vault Passcode")
             } else {
-                vaultRepo.logAudit("UNLOCK_FAILED", "Incorrect Vault Passcode attempt")
+                val nextFailures = snap.vaultFailedAttempts + 1
+                val lockoutMs = SecurityUtils.computePinLockoutDurationMs(nextFailures)
+                val lockoutUntil = if (lockoutMs > 0L) now + lockoutMs else 0L
+                prefsRepo.setVaultLockoutState(nextFailures, lockoutUntil)
+                _vaultPasscodeError.value = if (lockoutMs > 0L) {
+                    val secs = lockoutMs / 1000L
+                    "Incorrect passcode. Locked for ${secs}s after $nextFailures failed attempts."
+                } else {
+                    val left = (5 - nextFailures).coerceAtLeast(1)
+                    "Incorrect Vault Passcode ($left attempt${if (left == 1) "" else "s"} before cooldown)"
+                }
+                vaultRepo.logAudit("UNLOCK_FAILED", "Incorrect Vault Passcode attempt #$nextFailures")
             }
             onResult(ok)
         }
@@ -391,9 +461,103 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unlockWithBiometricSuccess() {
         viewModelScope.launch {
+            _vaultPasscodeError.value = ""
             _isUnlocked.value = true
             lastInteractionAt = System.currentTimeMillis()
+            prefsRepo.setVaultLockoutState(0, 0L)
             vaultRepo.logAudit("UNLOCK_SUCCESS", "Unlocked with biometric authentication")
+        }
+    }
+
+    /**
+     * Non-destructive Vault Passcode recovery using the user's verified main App PIN.
+     * Preserves all stored Vault records and Keystore ciphertext without deleting data.
+     */
+    fun recoverVaultWithAppPin(
+        appPin: String,
+        newPasscode: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (newPasscode.length !in 4..8 || !newPasscode.all { it.isDigit() }) {
+            onResult(false, "New Vault Passcode must be 4 to 8 digits")
+            return
+        }
+        viewModelScope.launch {
+            val snap = prefsRepo.getSnapshot()
+            val expectedPinHash = snap.pinHash
+            if (expectedPinHash.isNullOrBlank()) {
+                onResult(false, "Main App PIN is not set. Use Encrypted Backup Restore instead.")
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (snap.pinLockoutUntilMs > now) {
+                val rem = ((snap.pinLockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                onResult(false, "App PIN cooldown active. Try again in ${rem}s.")
+                return@launch
+            }
+            val verification = withContext(Dispatchers.Default) {
+                SecurityUtils.verifyPin(appPin, expectedPinHash)
+            }
+            if (!verification.matched) {
+                val nextFailures = snap.pinFailedAttempts + 1
+                val lockoutMs = SecurityUtils.computePinLockoutDurationMs(nextFailures)
+                val lockoutUntil = if (lockoutMs > 0L) now + lockoutMs else 0L
+                prefsRepo.setPinLockoutState(nextFailures, lockoutUntil)
+                vaultRepo.logAudit("PASSCODE_RECOVERY_FAILED", "App PIN check failed during Vault recovery")
+                onResult(false, "Incorrect App PIN")
+                return@launch
+            }
+            prefsRepo.setPinLockoutState(0, 0L)
+            if (verification.needsMigration) {
+                prefsRepo.setPinHash(SecurityUtils.hashPin(appPin))
+            }
+            val (hash, salt) = withContext(Dispatchers.Default) {
+                VaultSecurityManager.createVaultPasscodeHash(newPasscode)
+            }
+            prefsRepo.setVaultPasscode(hash, salt)
+            _vaultPasscodeError.value = ""
+            _isUnlocked.value = true
+            lastInteractionAt = now
+            vaultRepo.logAudit("PASSCODE_RECOVERED", "Vault Passcode reset after App PIN verification")
+            showToast("Vault Passcode updated & unlocked")
+            onResult(true, null)
+        }
+    }
+
+    /**
+     * Non-destructive recovery from the lock gate using a passphrase-protected Family Vault backup.
+     * Restores records, re-encrypts with this device's Keystore, and sets a fresh Vault Passcode.
+     */
+    fun recoverVaultFromBackup(
+        payload: String,
+        passphrase: String,
+        newPasscode: String,
+        onDone: (VaultRestoreReport) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (newPasscode.length !in 4..8 || !newPasscode.all { it.isDigit() }) {
+            onError("New Vault Passcode must be 4 to 8 digits")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val docsDir = VaultSecurityManager.secureDocsDir(getApplication())
+                val report = withContext(Dispatchers.IO) {
+                    vaultRepo.restoreEncryptedBackup(payload, passphrase, docsDir)
+                }
+                val (hash, salt) = withContext(Dispatchers.Default) {
+                    VaultSecurityManager.createVaultPasscodeHash(newPasscode)
+                }
+                prefsRepo.setVaultPasscode(hash, salt)
+                _vaultPasscodeError.value = ""
+                _isUnlocked.value = true
+                lastInteractionAt = System.currentTimeMillis()
+                vaultRepo.logAudit("BACKUP_RECOVERY_UNLOCK", "Recovered Vault from encrypted backup (${report.totalRecordsRestored} records)")
+                showToast("Vault restored & secured with new passcode")
+                onDone(report)
+            } catch (e: Exception) {
+                onError(e.message ?: "Could not recover from backup")
+            }
         }
     }
 

@@ -318,8 +318,7 @@ fun DebtBottomSheetHost(
                                         color = if (isPayment) mc.income else mc.danger
                                     )
                                     IconButton(
-                                        onClick = { onDeleteTransaction(tx) },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { onDeleteTransaction(tx) }
                                     ) {
                                         Icon(
                                             Icons.Rounded.Close,

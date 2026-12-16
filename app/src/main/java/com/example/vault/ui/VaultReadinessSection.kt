@@ -392,8 +392,7 @@ fun VaultReadinessSection(
                             }
                             if (!item.hasSupportingEvidence) {
                                 IconButton(
-                                    onClick = { onNavigateSection(item.targetSection) },
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = { onNavigateSection(item.targetSection) }
                                 ) {
                                     Icon(
                                         Icons.Rounded.OpenInNew,

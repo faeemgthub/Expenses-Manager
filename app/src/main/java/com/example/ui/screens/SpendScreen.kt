@@ -372,8 +372,7 @@ fun SpendScreen(
                             )
                         }
                         IconButton(
-                            onClick = onDismissUpdateBanner,
-                            modifier = Modifier.size(28.dp)
+                            onClick = onDismissUpdateBanner
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

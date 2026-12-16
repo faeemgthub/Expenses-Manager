@@ -14,6 +14,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -113,8 +114,7 @@ internal fun FintechInsuranceCard(
                 }
             }
             IconButton(
-                onClick = onDeleteClick,
-                modifier = Modifier.size(32.dp)
+                onClick = onDeleteClick
             ) {
                 Icon(
                     imageVector = if (isDeleteArmed) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
@@ -236,6 +236,7 @@ internal fun FintechInsuranceCard(
             Surface(
                 modifier = Modifier
                     .weight(1.25f)
+                    .minimumInteractiveComponentSize()
                     .height(38.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onPayPremium)
@@ -255,6 +256,7 @@ internal fun FintechInsuranceCard(
             Surface(
                 modifier = Modifier
                     .weight(0.9f)
+                    .minimumInteractiveComponentSize()
                     .height(38.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onDetails)
@@ -275,6 +277,7 @@ internal fun FintechInsuranceCard(
             Surface(
                 modifier = Modifier
                     .weight(0.75f)
+                    .minimumInteractiveComponentSize()
                     .height(38.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onEdit)

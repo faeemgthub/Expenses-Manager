@@ -80,16 +80,158 @@ fun FamilyVaultScreen(
         vaultViewModel.checkInactivityLock()
     }
 
+    var pendingBackupPayload by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
+    var restoreReport by remember { mutableStateOf<VaultRestoreReport?>(null) }
+    var recoveryBackupDialogOpen by remember { mutableStateOf(false) }
+
+    val pickRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!text.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        pendingRestorePayload = text
+                        if (state.isUnlocked) {
+                            recoveryBackupDialogOpen = true
+                        } else {
+                            recoveryBackupDialogOpen = true
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    vaultViewModel.showToast("Could not read backup file: ${e.message}")
+                }
+            }
+        }
+    }
+
     if (!state.isUnlocked) {
         VaultLockGate(
             isPasscodeConfigured = state.isPasscodeConfigured,
             vaultBiometricEnabled = state.vaultBiometricEnabled,
+            lockoutUntilMs = state.vaultLockoutUntilMs,
+            lockError = state.vaultPasscodeError,
+            hasAppPin = state.isAppPinConfigured,
             onSetupPasscode = vaultViewModel::setupVaultPasscode,
             onUnlockPasscode = vaultViewModel::unlockWithPasscode,
             onUnlockBiometricSuccess = vaultViewModel::unlockWithBiometricSuccess,
+            onClearError = vaultViewModel::clearPasscodeError,
+            onRecoverWithAppPin = vaultViewModel::recoverVaultWithAppPin,
+            onOpenBackupRecovery = {
+                pickRestoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
             onBack = onBack,
             modifier = modifier
         )
+
+        if (recoveryBackupDialogOpen && pendingRestorePayload != null) {
+            var passphrase by remember { mutableStateOf("") }
+            var newPasscode by remember { mutableStateOf("") }
+            var confirmPasscode by remember { mutableStateOf("") }
+            var preview by remember { mutableStateOf<VaultBackupPreview?>(null) }
+            var recoveryErr by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = {
+                    recoveryBackupDialogOpen = false
+                    pendingRestorePayload = null
+                },
+                icon = { Icon(Icons.Rounded.Restore, contentDescription = null, tint = mc.warning) },
+                title = { Text(if (preview == null) "Verify Backup for Recovery" else "Set New Vault Passcode & Restore") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val p = preview
+                        if (p == null) {
+                            Text(
+                                "Enter your encrypted Family Vault backup passphrase to verify integrity before recovering.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                            OutlinedTextField(
+                                value = passphrase,
+                                onValueChange = { passphrase = it; recoveryErr = null },
+                                label = { Text("Backup Passphrase") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Text(
+                                "Verified (${p.memberCount} members, ${p.bankCount} banks, ${p.documentCount} documents). Set a new Vault Passcode to unlock and restore.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                            OutlinedTextField(
+                                value = newPasscode,
+                                onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { newPasscode = it; recoveryErr = null } },
+                                label = { Text("New Vault Passcode (4–8 digits)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = confirmPasscode,
+                                onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { confirmPasscode = it; recoveryErr = null } },
+                                label = { Text("Confirm Passcode") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (recoveryErr != null) {
+                            Text(recoveryErr!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (preview == null) {
+                        Button(
+                            enabled = passphrase.isNotBlank(),
+                            onClick = {
+                                val payload = pendingRestorePayload ?: return@Button
+                                vaultViewModel.previewEncryptedVaultBackup(
+                                    payload = payload,
+                                    passphrase = passphrase,
+                                    onPreviewReady = { preview = it; recoveryErr = null },
+                                    onError = { recoveryErr = it }
+                                )
+                            }
+                        ) { Text("Verify Backup") }
+                    } else {
+                        Button(onClick = {
+                            when {
+                                newPasscode.length !in 4..8 -> recoveryErr = "Enter 4 to 8 digits"
+                                newPasscode != confirmPasscode -> recoveryErr = "Passcodes do not match"
+                                else -> {
+                                    val payload = pendingRestorePayload ?: return@Button
+                                    vaultViewModel.recoverVaultFromBackup(
+                                        payload = payload,
+                                        passphrase = passphrase,
+                                        newPasscode = newPasscode,
+                                        onDone = { rep ->
+                                            recoveryBackupDialogOpen = false
+                                            pendingRestorePayload = null
+                                            restoreReport = rep
+                                        },
+                                        onError = { recoveryErr = it }
+                                    )
+                                }
+                            }
+                        }) { Text("Restore & Unlock") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        recoveryBackupDialogOpen = false
+                        pendingRestorePayload = null
+                    }) { Text("Cancel") }
+                }
+            )
+        }
         return
     }
 
@@ -104,11 +246,15 @@ fun FamilyVaultScreen(
     var showPdfExportSheet by remember { mutableStateOf(false) }
     var showChangePasscodeDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
-    var showBackupRestoreDialog by remember { mutableStateOf(false) }
-    var pendingBackupPayload by remember { mutableStateOf<String?>(null) }
-    var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
-    var restoreReport by remember { mutableStateOf<VaultRestoreReport?>(null) }
+    var showBackupRestoreDialog by remember { mutableStateOf(recoveryBackupDialogOpen && pendingRestorePayload != null) }
     var trustedPreviewTarget by remember { mutableStateOf<VaultTrustedContact?>(null) }
+
+    LaunchedEffect(recoveryBackupDialogOpen, pendingRestorePayload, state.isUnlocked) {
+        if (state.isUnlocked && recoveryBackupDialogOpen && pendingRestorePayload != null) {
+            recoveryBackupDialogOpen = false
+            showBackupRestoreDialog = true
+        }
+    }
 
     fun nomineeTargetFromItem(item: com.example.vault.domain.NomineeTrackerItem): NomineeTargetContext {
         val srcIns = if (item.recordCategoryKey == VaultNomineeRecordType.INSURANCE) {
@@ -147,27 +293,6 @@ fun FamilyVaultScreen(
         }
     }
 
-    val pickRestoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!text.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) {
-                        pendingRestorePayload = text
-                        showBackupRestoreDialog = true
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    vaultViewModel.showToast("Could not read backup file: ${e.message}")
-                }
-            }
-        }
-    }
-
     val defaultMemberId = remember(state.selectedMemberId, state.members) {
         state.selectedMemberId ?: state.members.firstOrNull()?.id ?: 0L
     }
@@ -197,9 +322,7 @@ fun FamilyVaultScreen(
                             if (onBack != null) {
                                 IconButton(
                                     onClick = onBack,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("vault_back_btn")
+                                    modifier = Modifier.testTag("vault_back_btn")
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Rounded.ArrowBack,
@@ -731,8 +854,9 @@ fun FamilyVaultScreen(
         )
     }
 
-    // Change Vault Passcode Dialog
+    // Change Vault Passcode Dialog (verifies current passcode before updating)
     if (showChangePasscodeDialog) {
+        var currentPasscode by remember { mutableStateOf("") }
         var newPasscode by remember { mutableStateOf("") }
         var confirmPasscode by remember { mutableStateOf("") }
         var err by remember { mutableStateOf<String?>(null) }
@@ -742,9 +866,17 @@ fun FamilyVaultScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Set a new 4 to 8 digit passcode specifically for Family Legacy Vault.",
+                        "Verify your current Vault Passcode, then set a new 4 to 8 digit passcode for Family Legacy Vault.",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
+                    )
+                    OutlinedTextField(
+                        value = currentPasscode,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { currentPasscode = it; err = null } },
+                        label = { Text("Current Vault Passcode") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("vault_change_current_pin_input")
                     )
                     OutlinedTextField(
                         value = newPasscode,
@@ -752,7 +884,7 @@ fun FamilyVaultScreen(
                         label = { Text("New Passcode (4–8 digits)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("vault_change_new_pin_input")
                     )
                     OutlinedTextField(
                         value = confirmPasscode,
@@ -760,7 +892,7 @@ fun FamilyVaultScreen(
                         label = { Text("Confirm Passcode") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("vault_change_confirm_pin_input")
                     )
                     if (err != null) {
                         Text(err!!, style = MaterialTheme.typography.labelSmall, color = mc.danger)
@@ -770,11 +902,17 @@ fun FamilyVaultScreen(
             confirmButton = {
                 Button(onClick = {
                     when {
+                        currentPasscode.length !in 4..8 -> err = "Enter your current passcode"
                         newPasscode.length !in 4..8 -> err = "Enter 4 to 8 digits"
                         newPasscode != confirmPasscode -> err = "Passcodes do not match"
                         else -> {
-                            vaultViewModel.setupVaultPasscode(newPasscode, state.vaultBiometricEnabled)
-                            showChangePasscodeDialog = false
+                            vaultViewModel.changeVaultPasscode(currentPasscode, newPasscode) { ok, msg ->
+                                if (ok) {
+                                    showChangePasscodeDialog = false
+                                } else {
+                                    err = msg ?: "Current Vault Passcode is incorrect"
+                                }
+                            }
                         }
                     }
                 }) { Text("Update") }
@@ -1459,7 +1597,7 @@ private fun VaultExecutiveDashboard(
                             icon = Icons.Rounded.EventAvailable,
                             accent = if (alert.isUrgent) mc.danger else mc.warning,
                             title = alert.title,
-                            subtitle = "${alert.subtitle} · ${MoneyUtils.formatShortDate(alert.dateYmd)}",
+                            subtitle = "${alert.subtitle} · ${MoneyUtils.formatDisplayDate(alert.dateYmd)}",
                             onClick = {
                                 val target = when (alert.category) {
                                     "RENEWAL" -> VaultSection.INSURANCE

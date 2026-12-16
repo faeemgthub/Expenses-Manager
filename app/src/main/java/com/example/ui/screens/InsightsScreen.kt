@@ -431,7 +431,7 @@ fun InsightsScreen(
                     val badgeLabel = when {
                         monthSummary.totalCount == 0 -> "No data"
                         savingsRatePct == null -> "No income"
-                        savingsRatePct < 0 -> "${savingsRatePct}% deficit"
+                        savingsRatePct < 0 -> "${kotlin.math.abs(savingsRatePct)}% deficit"
                         else -> "${savingsRatePct}% saved"
                     }
                     val badgeColor = when {
@@ -474,7 +474,7 @@ fun InsightsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     ReportKpiCol(
-                        label = "Net Savings",
+                        label = if (curNet >= 0.0) "Net Savings" else "Net Deficit",
                         amount = curNet,
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
@@ -1558,6 +1558,7 @@ private fun ReportToolChip(
     val mc = LocalMoneyColors.current
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(42.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),

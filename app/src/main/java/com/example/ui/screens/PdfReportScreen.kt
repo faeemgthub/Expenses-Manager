@@ -282,7 +282,7 @@ fun PdfReportScreen(
                     // Accurate 2x2 KPI Grid
                     val savingsText = when {
                         summary.savingsRatePercent == null -> "N/A (No income)"
-                        summary.savingsRatePercent < 0.0 -> String.format(Locale.US, "%.1f%% deficit", summary.savingsRatePercent)
+                        summary.savingsRatePercent < 0.0 -> String.format(Locale.US, "%.1f%% deficit", abs(summary.savingsRatePercent))
                         else -> String.format(Locale.US, "%.1f%% saved", summary.savingsRatePercent)
                     }
                     Row(
@@ -350,7 +350,7 @@ fun PdfReportScreen(
                         )
                         topLargest.forEachIndexed { idx, tx ->
                             PreviewRow(
-                                label = "${idx + 1}. ${MoneyUtils.formatShortDate(tx.date)} · ${tx.note.ifBlank { tx.category }}",
+                                label = "${idx + 1}. ${MoneyUtils.formatDisplayDate(tx.date)} · ${tx.note.ifBlank { tx.category }}",
                                 value = fmt(tx.amount),
                                 bold = true
                             )
@@ -375,7 +375,7 @@ fun PdfReportScreen(
                         periodTxs.take(12).forEach { tx ->
                             val kind = FinancialAnalyticsEngine.classifyTransaction(tx)
                             PreviewRow(
-                                label = "${MoneyUtils.formatShortDate(tx.date)} · ${tx.note.ifBlank { tx.category }} (${kind.label})",
+                                label = "${MoneyUtils.formatDisplayDate(tx.date)} · ${tx.note.ifBlank { tx.category }} (${kind.label})",
                                 value = (if (tx.isIncome) "+" else "-") + fmt(tx.amount),
                                 valueColor = if (tx.isIncome) Color(0xFF15803D) else Color(0xFF1D1714)
                             )

@@ -159,9 +159,7 @@ fun FilledCategoryBreakdownSection(
             ) {
                 IconButton(
                     onClick = { sortDescending = !sortDescending },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("category_sort_toggle")
+                    modifier = Modifier.testTag("category_sort_toggle")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.UnfoldMore,

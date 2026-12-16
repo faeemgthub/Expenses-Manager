@@ -800,7 +800,7 @@ class ExpenseRepository(
                 applyTxBalanceEffect(tx, 1)
             } else {
                 val freshCard = dao.getCardById(card.id) ?: card
-                val newOut = max(0.0, MoneyUtils.addMoney(freshCard.outstanding, safeAmt))
+                val newOut = MoneyUtils.addMoney(freshCard.outstanding, safeAmt)
                 dao.upsertCard(freshCard.copy(outstanding = newOut))
             }
         }
@@ -1062,8 +1062,7 @@ class ExpenseRepository(
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
-        root.put("schemaVersion", 6)
-        root.put("exportedAt", System.currentTimeMillis())
+        root.put("schemaVersion", 8)
         root.put("lpm", p.lastPaymentMode)
         root.put("ui", JSONObject().apply {
             put("pal", p.paletteKey)

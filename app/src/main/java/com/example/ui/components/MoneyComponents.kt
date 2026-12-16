@@ -258,6 +258,7 @@ fun PillChip(
 
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 38.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
@@ -791,6 +792,7 @@ fun QuickDateSelector(
         Surface(
             modifier = Modifier
                 .weight(1f)
+                .minimumInteractiveComponentSize()
                 .heightIn(min = 38.dp)
                 .clip(CircleShape)
                 .clickable { showPicker = true }

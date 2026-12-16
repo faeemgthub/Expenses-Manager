@@ -593,6 +593,7 @@ fun DebtsScreen(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .height(36.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable { onOpenSheet(DebtSheetState.EditInsurance(null, presetType = preset)) }
@@ -1266,6 +1267,7 @@ private fun ExpandableFintechCreditCard(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .height(38.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onSpend)
@@ -1312,6 +1314,7 @@ private fun ExpandableFintechCreditCard(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .height(38.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onDeleteClick),

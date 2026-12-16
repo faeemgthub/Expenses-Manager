@@ -1180,10 +1180,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun duplicateTransactionsBatch(txs: List<TransactionEntity>) {
         if (txs.isEmpty()) return
         viewModelScope.launch {
-            val baseId = System.currentTimeMillis()
             val today = MoneyUtils.todayYmd()
-            txs.forEachIndexed { idx, tx ->
-                val copy = tx.copy(id = baseId + idx, date = today)
+            txs.forEach { tx ->
+                val copy = tx.copy(id = com.example.domain.IdGenerator.nextId(), date = today)
                 repo.saveTransaction(copy, null)
             }
             showToast("Duplicated ${txs.size} ${if (txs.size == 1) "transaction" else "transactions"}")
@@ -1240,7 +1239,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     // Accounts & Transfers
     fun saveAccount(existingId: Long?, name: String, balance: Double) {
         viewModelScope.launch {
-            repo.saveAccount(AccountEntity(existingId ?: System.currentTimeMillis(), name, balance))
+            repo.saveAccount(AccountEntity(existingId ?: com.example.domain.IdGenerator.nextId(), name, balance))
         }
     }
 

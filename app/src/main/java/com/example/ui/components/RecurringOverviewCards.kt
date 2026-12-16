@@ -454,7 +454,9 @@ fun InHandAfterRecurringCard(
                     TextButton(
                         onClick = onAddRecurring,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 32.dp)
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 32.dp)
                     ) {
                         Text("+ Add recurring", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
