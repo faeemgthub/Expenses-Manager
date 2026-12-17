@@ -37,6 +37,7 @@ import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.InsuranceUtils
+import com.example.domain.LoanStrategyEngine
 import com.example.domain.MoneyUtils
 import com.example.domain.MoneyUtils.LoanBreakdown
 import com.example.ui.AlertBannerItem
@@ -71,6 +72,8 @@ sealed class DebtSheetState {
     data class EditInsurance(val insurance: InsuranceEntity?, val presetType: String? = null) : DebtSheetState()
     data class PayInsurance(val insurance: InsuranceEntity) : DebtSheetState()
     data class InsuranceDetail(val insuranceId: Long) : DebtSheetState()
+    data class EditSplitGroup(val group: com.example.data.SplitGroupEntity?) : DebtSheetState()
+    data class SplitGroupDetail(val groupId: Long) : DebtSheetState()
 }
 
 private val CARD_ACCENTS = listOf(
@@ -110,6 +113,14 @@ fun DebtsScreen(
     onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit = { _, _, _, _ -> },
     onSaveAsset: (AssetEntity) -> Unit = {},
     onDeleteAsset: (Long) -> Unit = {},
+    onSaveLoanRateChange: (Long, String, Double, String) -> Unit = { _, _, _, _ -> },
+    onDeleteLoanRateChange: (Long) -> Unit = {},
+    onSaveSplitGroup: (Long?, String, String, List<String>, ((Long) -> Unit)?) -> Unit = { _, _, _, _, _ -> },
+    onDeleteSplitGroup: (Long) -> Unit = {},
+    onAddSplitExpense: (com.example.data.SplitGroupEntity, String, Double, String, String, String, com.example.domain.SplitMode, List<com.example.domain.ComputedSplitShare>, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onRecordSplitSettlement: (com.example.data.SplitGroupEntity, String, String, Double, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteSplitExpense: (com.example.data.SplitExpenseEntity) -> Unit = {},
+    onExportSplitSettlementPdf: (com.example.data.SplitGroupEntity) -> Unit = {},
     onAdjustBalances: () -> Unit,
     focusedAccountGroup: String? = null,
     onClearAccountGroupFocus: () -> Unit = {},
@@ -129,14 +140,20 @@ fun DebtsScreen(
     val totalLoans = uiState.loans.sumOf { it.outstanding }
     val totalCards = uiState.cards.sumOf { it.outstanding }
     val monthlyEmi = uiState.loans.filter { it.outstanding > 0 }.sumOf { it.emi }
-    val loanBreakdowns = remember(uiState.loans) {
+    val loanBreakdowns = remember(uiState.loans, uiState.loanRateChanges) {
         uiState.loans.associate { loan ->
+            val effectiveRate = LoanStrategyEngine.resolveEffectiveRatePct(loan, uiState.loanRateChanges)
             loan.id to MoneyUtils.calculateLoanBreakdown(
                 originalAmount = loan.originalAmount,
                 outstanding = loan.outstanding,
                 emi = loan.emi,
-                annualRatePct = loan.interestRate
+                annualRatePct = effectiveRate
             )
+        }
+    }
+    val effectiveLoanRates = remember(uiState.loans, uiState.loanRateChanges) {
+        uiState.loans.associate { loan ->
+            loan.id to LoanStrategyEngine.resolveEffectiveRatePct(loan, uiState.loanRateChanges)
         }
     }
     val unsettledIous = uiState.ious.filter { !it.isSettled }
@@ -648,8 +665,10 @@ fun DebtsScreen(
         } else {
             items(uiState.loans, key = { "loan_${it.id}" }) { loan ->
                 val bd = loanBreakdowns[loan.id]
+                val effectiveRate = effectiveLoanRates[loan.id] ?: loan.interestRate
                 FintechLoanCard(
                     loan = loan,
+                    effectiveRatePct = effectiveRate,
                     breakdown = bd,
                     currency = uiState.currency,
                     hideBalances = uiState.hideBalances,
@@ -952,6 +971,97 @@ fun DebtsScreen(
                 }
             }
         }
+
+        // ============================================================
+        // SECTION 7: TRIP & HOUSEHOLD SPLITS
+        // ============================================================
+        item(key = "split_groups_section") {
+            val groupSummaries = remember(uiState.splitGroups, uiState.splitExpenses, uiState.splitShares) {
+                uiState.splitGroups.associate { g ->
+                    g.id to com.example.domain.SplitGroupEngine.summarizeGroup(
+                        g,
+                        uiState.splitExpenses,
+                        uiState.splitShares
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FintechSectionHeader(
+                    title = "Trip & Household Splits",
+                    subtitle = if (uiState.splitGroups.isEmpty()) {
+                        "Split bills with friends or roommates"
+                    } else {
+                        "${uiState.splitGroups.size} ${if (uiState.splitGroups.size == 1) "group" else "groups"} active"
+                    },
+                    actionLabel = "+ New Group",
+                    onAction = { onOpenSheet(DebtSheetState.EditSplitGroup(null)) }
+                )
+
+                if (uiState.splitGroups.isEmpty()) {
+                    FintechCard(contentPadding = 16.dp) {
+                        EmptyStateBox(
+                            icon = Icons.Rounded.Groups,
+                            title = "No split groups yet",
+                            subtitle = "Create a Trip or Household group to split equal, %, exact, or itemized bills with minimum settle-up transfers."
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = { onOpenSheet(DebtSheetState.EditSplitGroup(null)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("create_split_group_btn")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Split Group", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    FintechCard(contentPadding = 0.dp, cornerRadius = 20.dp) {
+                        uiState.splitGroups.forEachIndexed { idx, group ->
+                            if (idx > 0) FintechHairlineDivider(horizontalInset = 16.dp)
+                            val sum = groupSummaries[group.id]
+                            val myNet = sum?.myNetBalance ?: 0.0
+                            val typeLabel = com.example.domain.SplitGroupType.fromCode(group.groupType).label
+                            val sub = buildString {
+                                append("$typeLabel · ${sum?.members?.size ?: 1} members")
+                                if ((sum?.totalGroupSpend ?: 0.0) > 0.0) {
+                                    append(" · Total ${MoneyUtils.displayMoney(sum!!.totalGroupSpend, uiState.currency, uiState.hideBalances, compact = true)}")
+                                }
+                                val transferCount = sum?.suggestedTransfers?.size ?: 0
+                                if (transferCount > 0) {
+                                    append(" · $transferCount to settle")
+                                }
+                            }
+                            val trailing = when {
+                                myNet > 0.005 -> "+${MoneyUtils.displayMoney(myNet, uiState.currency, uiState.hideBalances)}"
+                                myNet < -0.005 -> "-${MoneyUtils.displayMoney(-myNet, uiState.currency, uiState.hideBalances)}"
+                                else -> "Settled"
+                            }
+                            FintechSettingsRow(
+                                icon = if (group.groupType == "HOUSEHOLD") Icons.Rounded.Home else Icons.Rounded.Luggage,
+                                iconTint = when {
+                                    myNet > 0.005 -> mc.income
+                                    myNet < -0.005 -> mc.danger
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                title = group.name,
+                                subtitle = sub,
+                                trailingText = trailing,
+                                trailingTextColor = when {
+                                    myNet > 0.005 -> mc.income
+                                    myNet < -0.005 -> mc.danger
+                                    else -> mc.mutedText
+                                },
+                                onClick = { onOpenSheet(DebtSheetState.SplitGroupDetail(group.id)) },
+                                modifier = Modifier.testTag("split_group_row_${group.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (activeSheet != null) {
@@ -997,6 +1107,21 @@ fun DebtsScreen(
                 onPayInsurancePremium = { ins, amt, dt, pm -> onPayInsurancePremium(ins, amt, dt, pm); onDismissSheet() },
                 onSaveAsset = { onSaveAsset(it); onDismissSheet() },
                 onDeleteAsset = { id -> onDeleteAsset(id); onDismissSheet() },
+                onAddLoanRateChange = onSaveLoanRateChange,
+                onDeleteLoanRateChange = onDeleteLoanRateChange,
+                onSaveSplitGroup = { id, name, type, members ->
+                    onSaveSplitGroup(id, name, type, members) { savedId ->
+                        onOpenSheet(DebtSheetState.SplitGroupDetail(savedId))
+                    }
+                },
+                onDeleteSplitGroup = { groupId ->
+                    onDeleteSplitGroup(groupId)
+                    onDismissSheet()
+                },
+                onAddSplitExpense = onAddSplitExpense,
+                onRecordSplitSettlement = onRecordSplitSettlement,
+                onDeleteSplitExpense = onDeleteSplitExpense,
+                onExportSplitSettlementPdf = onExportSplitSettlementPdf,
                 onDismiss = onDismissSheet
             )
         }
@@ -1041,6 +1166,7 @@ private fun LiabilityStatCol(
 @Composable
 private fun FintechLoanCard(
     loan: LoanEntity,
+    effectiveRatePct: Double,
     breakdown: LoanBreakdown?,
     currency: String,
     hideBalances: Boolean,
@@ -1085,13 +1211,13 @@ private fun FintechLoanCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (loan.interestRate > 0.0) {
+                if (effectiveRatePct > 0.0) {
                     Surface(
                         shape = CircleShape,
                         color = mc.surfacePill
                     ) {
                         Text(
-                            text = "${String.format(Locale.US, "%.1f", loan.interestRate)}% p.a.",
+                            text = "${String.format(Locale.US, "%.1f", effectiveRatePct)}% p.a.",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold,
                             color = mc.mutedText,

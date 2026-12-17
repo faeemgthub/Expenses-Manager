@@ -62,6 +62,14 @@ fun DebtBottomSheetHost(
     onPayInsurancePremium: (InsuranceEntity, Double, String, String) -> Unit,
     onSaveAsset: (AssetEntity) -> Unit = {},
     onDeleteAsset: (Long) -> Unit = {},
+    onAddLoanRateChange: (Long, String, Double, String) -> Unit = { _, _, _, _ -> },
+    onDeleteLoanRateChange: (Long) -> Unit = {},
+    onSaveSplitGroup: (Long?, String, String, List<String>) -> Unit = { _, _, _, _ -> },
+    onDeleteSplitGroup: (Long) -> Unit = {},
+    onAddSplitExpense: (com.example.data.SplitGroupEntity, String, Double, String, String, String, com.example.domain.SplitMode, List<com.example.domain.ComputedSplitShare>, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onRecordSplitSettlement: (com.example.data.SplitGroupEntity, String, String, Double, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteSplitExpense: (com.example.data.SplitExpenseEntity) -> Unit = {},
+    onExportSplitSettlementPdf: (com.example.data.SplitGroupEntity) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -117,8 +125,42 @@ fun DebtBottomSheetHost(
                 ) {
                     Text("Add an asset (Property, Gold, FD, MF)", fontWeight = FontWeight.SemiBold)
                 }
+                OutlinedButton(
+                    onClick = { onSelectType(DebtSheetState.EditSplitGroup(null)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("choose_add_split_group")
+                ) {
+                    Text("Create a Trip / Household split group", fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("Cancel", color = mc.mutedText)
+                }
+            }
+            is DebtSheetState.EditSplitGroup -> {
+                EditSplitGroupSheetContent(
+                    existing = sheet.group,
+                    onSave = onSaveSplitGroup,
+                    onDeleteGroup = onDeleteSplitGroup,
+                    onDismiss = onDismiss
+                )
+            }
+            is DebtSheetState.SplitGroupDetail -> {
+                val grp = uiState.splitGroups.firstOrNull { it.id == sheet.groupId }
+                if (grp == null) {
+                    Text("Split group not found", color = mc.mutedText)
+                } else {
+                    SplitGroupDetailSheetContent(
+                        group = grp,
+                        uiState = uiState,
+                        onAddExpense = onAddSplitExpense,
+                        onRecordSettlement = onRecordSplitSettlement,
+                        onDeleteExpense = onDeleteSplitExpense,
+                        onEditGroup = { onSelectType(DebtSheetState.EditSplitGroup(grp)) },
+                        onExportPdf = { onExportSplitSettlementPdf(grp) },
+                        onClose = onDismiss
+                    )
                 }
             }
             is DebtSheetState.EditAsset -> {
@@ -217,6 +259,11 @@ fun DebtBottomSheetHost(
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
                         transactions = uiState.transactions,
+                        rateChanges = uiState.loanRateChanges,
+                        onAddRateChange = { dateYmd, newRate, note ->
+                            onAddLoanRateChange(loan.id, dateYmd, newRate, note)
+                        },
+                        onDeleteRateChange = onDeleteLoanRateChange,
                         onPayEmi = { onSelectType(DebtSheetState.PayEmi(loan)) },
                         onEditLoan = { onSelectType(DebtSheetState.EditLoan(loan)) },
                         onClose = onDismiss
@@ -426,6 +473,8 @@ fun DebtBottomSheetHost(
                 var day by remember { mutableStateOf(o?.dueDay?.toString() ?: "") }
                 var startDate by remember { mutableStateOf(o?.startDate ?: "") }
                 var maturityDate by remember { mutableStateOf(o?.maturityDate ?: "") }
+                var foreclosurePct by remember { mutableStateOf(o?.foreclosureChargePct?.takeIf { it > 0 }?.toString() ?: "") }
+                var processingFee by remember { mutableStateOf(o?.processingFee?.takeIf { it > 0 }?.toString() ?: "") }
                 var err by remember { mutableStateOf("") }
                 var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -437,6 +486,24 @@ fun DebtBottomSheetHost(
                 MoneyTextField(emi, { emi = it }, "Monthly EMI", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(rate, { rate = it }, "Interest rate % per year (optional)", keyboardType = KeyboardType.Decimal)
                 MoneyTextField(day, { day = it }, "EMI day of month (1–31)", keyboardType = KeyboardType.Number)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoneyTextField(
+                        value = foreclosurePct,
+                        onValueChange = { foreclosurePct = it },
+                        label = "Foreclosure % (opt.)",
+                        placeholder = "0",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MoneyTextField(
+                        value = processingFee,
+                        onValueChange = { processingFee = it },
+                        label = "Processing fee (opt.)",
+                        placeholder = "0",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DatePickerField(
                         dateYmd = startDate,
@@ -474,7 +541,9 @@ fun DebtBottomSheetHost(
                                 startDate = startDate,
                                 maturityDate = maturityDate,
                                 lender = lender.trim(),
-                                loanInsuranceName = o?.loanInsuranceName ?: ""
+                                loanInsuranceName = o?.loanInsuranceName ?: "",
+                                foreclosureChargePct = (MoneyUtils.parseDecimalInput(foreclosurePct) ?: 0.0).coerceAtLeast(0.0),
+                                processingFee = (MoneyUtils.parseDecimalInput(processingFee) ?: 0.0).coerceAtLeast(0.0)
                             )
                         )
                     }

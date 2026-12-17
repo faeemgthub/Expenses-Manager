@@ -157,6 +157,12 @@ data class ExpenseUiState(
     val reconciliations: List<AccountReconciliationEntity> = emptyList(),
     val netWorthSnapshots: List<NetWorthSnapshotEntity> = emptyList(),
     val assets: List<AssetEntity> = emptyList(),
+    val loanRateChanges: List<LoanRateChangeEntity> = emptyList(),
+    val splitGroups: List<SplitGroupEntity> = emptyList(),
+    val splitExpenses: List<SplitExpenseEntity> = emptyList(),
+    val splitShares: List<SplitShareEntity> = emptyList(),
+    val importProfiles: List<ImportProfileEntity> = emptyList(),
+    val importBatches: List<ImportBatchEntity> = emptyList(),
     val prefs: AppPreferences = AppPreferences(),
     val isLocked: Boolean = false,
     val pinError: String = "",
@@ -248,15 +254,13 @@ data class ExpenseUiState(
     }
 
     fun matchesSearch(tx: TransactionEntity, query: String = searchQuery): Boolean {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return true
-        if (q.startsWith("#")) {
-            val prefix = q.drop(1)
-            val tags = tx.tags.lowercase().split(Regex("""\s*,\s*"""))
-            return tags.any { it.startsWith(prefix) }
-        }
-        val haystack = "${tx.note} ${tx.category} ${paymentModeName(tx.paymentMode)} ${tx.tags}".lowercase()
-        return haystack.contains(q)
+        return com.example.domain.SearchAndInsightsEngine.matchesEnhancedSearch(
+            tx = tx,
+            query = query,
+            accounts = accounts,
+            cards = cards,
+            currency = currency
+        )
     }
 
     fun transactionsForMonth(year: Int = viewYear, month: Int = viewMonth): List<TransactionEntity> {
@@ -699,8 +703,20 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val insurances: List<InsuranceEntity>,
         val reconciliations: List<AccountReconciliationEntity>,
         val netWorthSnapshots: List<NetWorthSnapshotEntity>,
-        val assets: List<AssetEntity>
+        val assets: List<AssetEntity>,
+        val loanRateChanges: List<LoanRateChangeEntity>,
+        val splitGroups: List<SplitGroupEntity>,
+        val splitExpenses: List<SplitExpenseEntity>,
+        val splitShares: List<SplitShareEntity>,
+        val importProfiles: List<ImportProfileEntity>,
+        val importBatches: List<ImportBatchEntity>
     )
+
+    private val extraBundleFlow: Flow<Array<Any>> = combine(
+        repo.splitGroups, repo.splitExpenses, repo.splitShares, repo.importProfiles, repo.importBatches
+    ) { sg, se, ss, ip, ib ->
+        arrayOf(sg, se, ss, ip, ib)
+    }
 
     private val dbBundleFlow: Flow<DbBundle> = combine(
         combine(repo.transactions, repo.categories, repo.accounts, repo.loans, repo.cards) { tx, cat, acc, ln, crd ->
@@ -709,10 +725,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         combine(repo.transfers, repo.ious, repo.goals, repo.recurring, repo.rules) { tr, iou, gl, rec, rl ->
             arrayOf(tr, iou, gl, rec, rl)
         },
-        combine(repo.insurances, repo.reconciliations, repo.netWorthSnapshots, repo.assets) { ins, recon, nw, ast ->
-            arrayOf(ins, recon, nw, ast)
-        }
-    ) { first, second, third ->
+        combine(repo.insurances, repo.reconciliations, repo.netWorthSnapshots, repo.assets, repo.loanRateChanges) { ins, recon, nw, ast, lrc ->
+            arrayOf(ins, recon, nw, ast, lrc)
+        },
+        extraBundleFlow
+    ) { first, second, third, extra ->
         @Suppress("UNCHECKED_CAST")
         DbBundle(
             transactions = first[0] as List<TransactionEntity>,
@@ -728,7 +745,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             insurances = third[0] as List<InsuranceEntity>,
             reconciliations = third[1] as List<AccountReconciliationEntity>,
             netWorthSnapshots = third[2] as List<NetWorthSnapshotEntity>,
-            assets = third[3] as List<AssetEntity>
+            assets = third[3] as List<AssetEntity>,
+            loanRateChanges = third[4] as List<LoanRateChangeEntity>,
+            splitGroups = extra[0] as List<SplitGroupEntity>,
+            splitExpenses = extra[1] as List<SplitExpenseEntity>,
+            splitShares = extra[2] as List<SplitShareEntity>,
+            importProfiles = extra[3] as List<ImportProfileEntity>,
+            importBatches = extra[4] as List<ImportBatchEntity>
         )
     }
 
@@ -848,6 +871,12 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             reconciliations = db.reconciliations,
             netWorthSnapshots = db.netWorthSnapshots,
             assets = db.assets,
+            loanRateChanges = db.loanRateChanges,
+            splitGroups = db.splitGroups,
+            splitExpenses = db.splitExpenses,
+            splitShares = db.splitShares,
+            importProfiles = db.importProfiles,
+            importBatches = db.importBatches,
             prefs = prefs,
             isLocked = local.locked,
             pinError = local.pinErr,
@@ -1222,6 +1251,54 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun saveImportProfile(profile: ImportProfileEntity) {
+        viewModelScope.launch {
+            repo.saveImportProfile(profile)
+            showToast("Saved import profile: ${profile.name}")
+        }
+    }
+
+    fun deleteImportProfile(id: Long) {
+        viewModelScope.launch {
+            repo.deleteImportProfile(id)
+            showToast("Import profile removed")
+        }
+    }
+
+    fun commitStatementImportBatch(
+        candidates: List<com.example.domain.StatementRowCandidate>,
+        accountKey: String,
+        profileName: String,
+        sourceType: String,
+        fileName: String,
+        applyToAccountBalance: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val batch = repo.commitImportBatch(
+                candidates = candidates,
+                accountKey = accountKey,
+                profileName = profileName,
+                sourceType = sourceType,
+                fileName = fileName,
+                applyToAccountBalance = applyToAccountBalance
+            )
+            if (batch != null) {
+                showToast("Imported ${batch.rowCount} transaction(s)")
+                onDone()
+            } else {
+                showToast("Select at least one row to import")
+            }
+        }
+    }
+
+    fun undoImportBatch(batchId: Long) {
+        viewModelScope.launch {
+            val count = repo.undoImportBatch(batchId)
+            showToast("Undid import ($count transaction(s) removed)")
+        }
+    }
+
     // Budget & Appearance
     fun saveBudgetAndCurrency(budget: Double, currency: String) {
         viewModelScope.launch { repo.setBudgetAndCurrency(budget, currency) }
@@ -1442,6 +1519,32 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.deleteLoan(id) }
     }
 
+    fun saveLoanRateChange(loanId: Long, effectiveDateYmd: String, newRatePct: Double, note: String = "") {
+        if (newRatePct < 0.0) {
+            showToast("Interest rate cannot be negative")
+            return
+        }
+        viewModelScope.launch {
+            repo.saveLoanRateChange(
+                LoanRateChangeEntity(
+                    id = com.example.domain.IdGenerator.nextId(),
+                    loanId = loanId,
+                    effectiveDateYmd = effectiveDateYmd,
+                    newAnnualRatePct = newRatePct,
+                    note = note
+                )
+            )
+            showToast("Floating rate change saved; future schedule updated")
+        }
+    }
+
+    fun deleteLoanRateChange(id: Long) {
+        viewModelScope.launch {
+            repo.deleteLoanRateChange(id)
+            showToast("Rate change removed")
+        }
+    }
+
     fun payLoanEmi(
         loan: LoanEntity,
         emiAmount: Double,
@@ -1582,6 +1685,77 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.deleteIou(iou) }
     }
 
+    // Trip & Household Splits
+    fun saveSplitGroup(id: Long?, name: String, groupType: String, members: List<String>, onCreated: ((Long) -> Unit)? = null) {
+        viewModelScope.launch {
+            val savedId = repo.saveSplitGroup(id = id, name = name, groupType = groupType, members = members)
+            showToast(if (id == null) "Split group created" else "Split group updated")
+            onCreated?.invoke(savedId)
+        }
+    }
+
+    fun deleteSplitGroup(groupId: Long) {
+        viewModelScope.launch {
+            repo.deleteSplitGroup(groupId)
+            showToast("Split group deleted")
+        }
+    }
+
+    fun addSplitExpense(
+        group: SplitGroupEntity,
+        title: String,
+        totalAmount: Double,
+        category: String,
+        dateYmd: String,
+        paidByMember: String,
+        splitMode: com.example.domain.SplitMode,
+        shares: List<com.example.domain.ComputedSplitShare>,
+        accountKey: String
+    ) {
+        viewModelScope.launch {
+            repo.addSplitExpense(
+                group = group,
+                title = title,
+                totalAmount = totalAmount,
+                category = category,
+                dateYmd = dateYmd,
+                paidByMember = paidByMember,
+                splitMode = splitMode,
+                shares = shares,
+                accountKey = accountKey
+            )
+            showToast("Added split: $title")
+        }
+    }
+
+    fun recordSplitSettlement(
+        group: SplitGroupEntity,
+        fromMember: String,
+        toMember: String,
+        amount: Double,
+        dateYmd: String,
+        accountKey: String
+    ) {
+        viewModelScope.launch {
+            repo.recordSplitSettlement(
+                group = group,
+                fromMember = fromMember,
+                toMember = toMember,
+                amount = amount,
+                dateYmd = dateYmd,
+                accountKey = accountKey
+            )
+            showToast("Recorded settlement: $fromMember -> $toMember")
+        }
+    }
+
+    fun deleteSplitExpense(expense: SplitExpenseEntity) {
+        viewModelScope.launch {
+            repo.deleteSplitExpense(expense)
+            showToast("Removed split entry")
+        }
+    }
+
     // Savings Goals
     fun createGoal(name: String, target: Double, targetDate: String) {
         viewModelScope.launch { repo.createGoal(name, target, targetDate) }
@@ -1605,7 +1779,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 emoji = emoji.ifBlank { "🏷️" },
                 colorHex = colorHex,
                 budgetLimit = existing?.budgetLimit ?: 0.0,
-                sortOrder = existing?.sortOrder ?: current.size
+                sortOrder = existing?.sortOrder ?: current.size,
+                rolloverEnabled = existing?.rolloverEnabled ?: false,
+                budgetPeriod = existing?.budgetPeriod ?: "MONTHLY"
             )
             repo.saveCategory(oldName, entity)
             if (oldName != null && _filterCategory.value == oldName) {
@@ -1614,8 +1790,24 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setCategoryBudget(name: String, limit: Double) {
-        viewModelScope.launch { repo.setCategoryBudget(name, limit) }
+    fun setCategoryBudget(
+        name: String,
+        limit: Double,
+        rolloverEnabled: Boolean? = null,
+        budgetPeriod: String? = null
+    ) {
+        viewModelScope.launch {
+            repo.setCategoryBudget(name, limit, rolloverEnabled, budgetPeriod)
+            showToast(if (limit > 0.0) "Budget updated for $name" else "Budget cleared for $name")
+        }
+    }
+
+    fun applyStarter503020Budgets(suggestion: com.example.domain.StarterBudget503020Suggestion) {
+        if (!suggestion.hasIncome || suggestion.categorySuggestions.isEmpty()) return
+        viewModelScope.launch {
+            repo.applyStarter503020Budgets(suggestion.categorySuggestions)
+            showToast("Applied 50/30/20 starter category limits")
+        }
     }
 
     fun deleteCategory(name: String) {
@@ -1725,14 +1917,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun setRecurringRemindersEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repo.setRecurringRemindersEnabled(enabled)
-            val prefs = prefsRepo.getSnapshot()
             if (enabled) {
-                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.rescheduleAllReminders(getApplication())
                 RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
-                showToast("Recurring due-date reminders enabled")
+                showToast("Commitment & bill reminders enabled")
             } else {
-                RecurringReminderManager.cancelScheduledCheck(getApplication())
-                showToast("Recurring reminders paused")
+                RecurringReminderManager.rescheduleAllReminders(getApplication())
+                showToast("Due-soon bill reminders paused")
             }
         }
     }
@@ -1740,11 +1931,71 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun setRecurringReminderHour(hour: Int) {
         viewModelScope.launch {
             repo.setRecurringReminderHour(hour)
-            if (prefsRepo.getSnapshot().recurringRemindersEnabled) {
-                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), hour)
-            }
+            RecurringReminderManager.rescheduleAllReminders(getApplication())
             val label = if (hour == 12) "12:00 PM" else if (hour > 12) "${hour - 12}:00 PM" else "$hour:00 AM"
-            showToast("Daily reminder time set to $label")
+            showToast("Default reminder time set to $label")
+        }
+    }
+
+    fun saveItemReminderConfig(config: com.example.domain.ItemReminderConfig) {
+        viewModelScope.launch {
+            prefsRepo.setItemReminderConfig(config)
+            RecurringReminderManager.rescheduleAllReminders(getApplication())
+            showToast(if (config.enabled) "Reminder schedule updated" else "Item reminder muted")
+        }
+    }
+
+    fun saveSearchPreset(preset: com.example.domain.SavedSearchPreset) {
+        viewModelScope.launch {
+            prefsRepo.saveSearchPreset(preset)
+            showToast("Saved filter \"${preset.name}\"")
+        }
+    }
+
+    fun deleteSearchPreset(presetId: String) {
+        viewModelScope.launch {
+            prefsRepo.deleteSearchPreset(presetId)
+            showToast("Filter preset removed")
+        }
+    }
+
+    fun setBudgetAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setBudgetAlertsEnabled(enabled)
+            if (enabled) {
+                RecurringReminderManager.rescheduleAllReminders(getApplication())
+                RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
+            }
+            showToast(if (enabled) "Budget alerts (80% & 100%) enabled" else "Budget alerts muted")
+        }
+    }
+
+    fun setDailySummaryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setDailySummaryEnabled(enabled)
+            RecurringReminderManager.rescheduleAllReminders(getApplication())
+            showToast(if (enabled) "Daily summary notifications enabled" else "Daily summary paused")
+        }
+    }
+
+    fun setDailySummaryHour(hour: Int) {
+        viewModelScope.launch {
+            prefsRepo.setDailySummaryHour(hour)
+            RecurringReminderManager.rescheduleAllReminders(getApplication())
+            val label = if (hour == 12) "12:00 PM" else if (hour > 12) "${hour - 12}:00 PM" else "$hour:00 AM"
+            showToast("Daily summary time set to $label")
+        }
+    }
+
+    fun rescheduleAllReminders() {
+        viewModelScope.launch {
+            val nextAt = RecurringReminderManager.rescheduleAllReminders(getApplication())
+            if (nextAt > 0L) {
+                val fmt = java.text.SimpleDateFormat("dd-MM, h:mm a", java.util.Locale.getDefault())
+                showToast("Reminders rescheduled · next check ${fmt.format(java.util.Date(nextAt))}")
+            } else {
+                showToast("All notification reminders are currently paused")
+            }
         }
     }
 
@@ -1756,11 +2007,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 sendSampleIfNoneDue = true
             )
             if (count > 0) {
-                showToast("Sent reminder notification ($count)")
+                showToast("Sent notification ($count)")
             } else if (!RecurringReminderManager.hasNotificationPermission(getApplication())) {
                 showToast("Allow notification permission first")
             } else {
-                showToast("Add at least one recurring entry first")
+                showToast("Add a recurring bill, loan, card, or insurance first")
             }
         }
     }

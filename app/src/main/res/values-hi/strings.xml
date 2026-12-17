@@ -1,0 +1,58 @@
+<resources>
+    <string name="app_name">खर्च प्रबंधक</string>
+    <string name="nav_title_money">धन</string>
+    <string name="tab_spend">खर्च</string>
+    <string name="tab_activity">गतिविधि</string>
+    <string name="tab_debts">ऋण</string>
+    <string name="tab_insights">रिपोर्ट</string>
+    <string name="tab_more">अधिक</string>
+    <string name="action_add">जोड़ें</string>
+    <string name="action_close">बंद करें</string>
+    <string name="nav_back">वापस</string>
+    <string name="search_hint">नोट, श्रेणी, मोड या #टैग खोजें</string>
+    <string name="spent_this_month">इस महीने का खर्च</string>
+    <string name="privacy_notice">डेटा इसी डिवाइस पर रहता है। कोई विज्ञापन या ट्रैकिंग नहीं।</string>
+    <string name="pdf_footer">खर्च प्रबंधक द्वारा ऑफ़लाइन निर्मित · 100% निजी स्थानीय डेटा</string>
+
+    <!-- App Shortcuts & Quick Settings Tile -->
+    <string name="shortcut_add_expense_short">खर्च जोड़ें</string>
+    <string name="shortcut_add_expense_long">नया खर्च दर्ज करें</string>
+    <string name="shortcut_add_income_short">आय जोड़ें</string>
+    <string name="shortcut_add_income_long">नई आय दर्ज करें</string>
+    <string name="shortcut_scan_receipt_short">रसीद स्कैन</string>
+    <string name="shortcut_scan_receipt_long">OCR से रसीद स्कैन करें</string>
+    <string name="tile_quick_add_label">खर्च जोड़ें</string>
+
+    <!-- Money Overview Widget -->
+    <string name="widget_today_spend_label">धन सारांश</string>
+    <string name="widget_today_spend_desc">उपलब्ध शेष, बैंक और नकद, आय, खर्च, देय बिल, आज का खर्च और त्वरित क्रियाएं।</string>
+    <string name="widget_cd_available_balance">होम वित्तीय सारांश खोलें</string>
+    <string name="widget_cd_bank_accounts">बैंक खाते खोलें</string>
+    <string name="widget_cd_cash_accounts">नकद खाते खोलें</string>
+    <string name="widget_cd_monthly_income">मासिक आय रिपोर्ट खोलें</string>
+    <string name="widget_cd_monthly_expenses">मासिक खर्च रिपोर्ट खोलें</string>
+    <string name="widget_cd_upcoming_dues">आगामी देय बिल खोलें</string>
+    <string name="widget_cd_today_spending">आज के लेन-देन खोलें</string>
+    <string name="widget_cd_add_expense">खर्च जोड़ें</string>
+    <string name="widget_cd_add_income">आय जोड़ें</string>
+    <string name="widget_cd_add_card">क्रेडिट कार्ड जोड़ें</string>
+    <string name="widget_cd_refresh">विजेट डेटा रीफ़्रेश करें</string>
+    <string name="widget_cd_toggle_visibility">राशि छिपाएं या दिखाएं</string>
+
+    <!-- Upcoming Dues Widget -->
+    <string name="widget_upcoming_dues_label">आगामी देय बिल</string>
+    <string name="widget_upcoming_dues_desc">होम स्क्रीन से आगामी ईएमआई, कार्ड बिल, बीमा नवीनीकरण और नियमित बिल देखें।</string>
+    <string name="widget_upcoming_dues_header">आगामी देय बिल</string>
+    <string name="widget_upcoming_dues_all_caught_up">इस महीने के सभी बिल चुकाए गए</string>
+    <string name="widget_upcoming_dues_view_all">सभी देय देखें</string>
+    <string name="widget_upcoming_dues_quick_add">त्वरित जोड़ें</string>
+
+    <!-- More / Settings & Widget Pinning -->
+    <string name="more_title">अधिक</string>
+    <string name="more_widget_overview_title">धन सारांश विजेट</string>
+    <string name="more_widget_overview_subtitle">आज का खर्च और त्वरित जोड़ें पिन करें</string>
+    <string name="more_widget_dues_title">आगामी देय विजेट</string>
+    <string name="more_widget_dues_subtitle">ईएमआई, कार्ड बिल और नवीनीकरण पिन करें</string>
+    <string name="more_language_title">ऐप की भाषा</string>
+    <string name="more_language_subtitle">English / हिन्दी · सिस्टम या ऐप भाषा चुनें</string>
+</resources>

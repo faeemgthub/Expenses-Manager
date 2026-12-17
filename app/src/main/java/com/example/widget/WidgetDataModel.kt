@@ -45,7 +45,23 @@ object WidgetRoute {
     const val ADD_INCOME = "ADD_INCOME"
     const val ADD_CARD = "ADD_CARD"
     const val BUDGET = "BUDGET"
+    const val SCAN_RECEIPT = "SCAN_RECEIPT"
 }
+
+data class UpcomingDueWidgetRow(
+    val name: String,
+    val subtitle: String,
+    val amount: Double,
+    val dayOfMonth: Int,
+    val isUrgent: Boolean
+)
+
+data class UpcomingDuesWidgetData(
+    val rows: List<UpcomingDueWidgetRow>,
+    val totalUpcomingAmount: Double,
+    val totalUnpaidCount: Int,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
 
 data class WidgetPriorityInsight(
     val kind: WidgetInsightKind,
@@ -238,6 +254,76 @@ fun computeWidgetFinancialSnapshot(
         priorityInsight = priorityInsight,
         updatedAtMillis = nowMillis,
         isStale = false
+    )
+}
+
+/**
+ * Computes up to 4 prioritized upcoming commitments (EMIs, card dues, insurance renewals,
+ * recurring bills) using the exact same `ExpenseUiState.recurringMonthSummary()` source of truth.
+ */
+fun computeUpcomingDuesWidgetData(
+    accounts: List<AccountEntity>,
+    transactions: List<TransactionEntity>,
+    cards: List<CreditCardEntity>,
+    loans: List<LoanEntity>,
+    recurring: List<RecurringEntity>,
+    insurances: List<com.example.data.InsuranceEntity>,
+    prefs: AppPreferences,
+    yearMonth: Pair<Int, Int> = MoneyUtils.currentYearMonth(),
+    todayDay: Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
+    nowMillis: Long = System.currentTimeMillis()
+): UpcomingDuesWidgetData {
+    val (cy, cm) = yearMonth
+    val recSummary = ExpenseUiState(
+        viewYear = cy,
+        viewMonth = cm,
+        transactions = transactions.distinctBy { it.id },
+        accounts = accounts,
+        loans = loans,
+        cards = cards,
+        recurring = recurring,
+        insurances = insurances,
+        prefs = prefs
+    ).recurringMonthSummary()
+
+    val unpaid = recSummary.items
+        .filter { !it.isPostedForMonth && !it.isSkippedForMonth && it.amount > 0.0 }
+        .sortedWith(
+            compareBy<com.example.ui.RecurringItemStatus> {
+                val overdue = it.dayOfMonth < todayDay
+                if (overdue) 0 else 1
+            }.thenBy { it.dayOfMonth }
+        )
+
+    val rows = unpaid.take(4).map { item ->
+        val kindTag = when (item.source) {
+            RecurringItemSource.LOAN_EMI -> "EMI"
+            RecurringItemSource.CREDIT_CARD -> "Card"
+            RecurringItemSource.INSURANCE -> "Policy"
+            RecurringItemSource.MANUAL -> "Bill"
+        }
+        val isSoon = item.dayOfMonth > todayDay && (item.isDueSoon || item.dayOfMonth - todayDay <= 3)
+        val statusTag = when {
+            item.dayOfMonth < todayDay -> "Overdue · Day ${item.dayOfMonth}"
+            item.dayOfMonth == todayDay -> "Due Today"
+            isSoon -> "Soon · Day ${item.dayOfMonth}"
+            else -> "Day ${item.dayOfMonth}"
+        }
+        UpcomingDueWidgetRow(
+            name = item.name,
+            subtitle = "$kindTag · $statusTag",
+            amount = MoneyUtils.round2(item.amount),
+            dayOfMonth = item.dayOfMonth,
+            isUrgent = item.dayOfMonth <= todayDay || isSoon
+        )
+    }
+
+    val totalUpcoming = MoneyUtils.round2(unpaid.sumOf { it.amount })
+    return UpcomingDuesWidgetData(
+        rows = rows,
+        totalUpcomingAmount = totalUpcoming,
+        totalUnpaidCount = unpaid.size,
+        updatedAtMillis = nowMillis
     )
 }
 

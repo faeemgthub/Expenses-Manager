@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_add_expense"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_add"
+        android:shortcutShortLabel="@string/shortcut_add_expense_short"
+        android:shortcutLongLabel="@string/shortcut_add_expense_long">
+        <intent
+            android:action="com.example.action.SHORTCUT_ADD_EXPENSE"
+            android:targetPackage="com.aistudio.expensemanager.vkxrtm"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="com.example.EXTRA_WIDGET_ROUTE"
+                android:value="ADD_EXPENSE" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_add_income"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_trending_up"
+        android:shortcutShortLabel="@string/shortcut_add_income_short"
+        android:shortcutLongLabel="@string/shortcut_add_income_long">
+        <intent
+            android:action="com.example.action.SHORTCUT_ADD_INCOME"
+            android:targetPackage="com.aistudio.expensemanager.vkxrtm"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="com.example.EXTRA_WIDGET_ROUTE"
+                android:value="ADD_INCOME" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_scan_receipt"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_credit_card"
+        android:shortcutShortLabel="@string/shortcut_scan_receipt_short"
+        android:shortcutLongLabel="@string/shortcut_scan_receipt_long">
+        <intent
+            android:action="com.example.action.SHORTCUT_SCAN_RECEIPT"
+            android:targetPackage="com.aistudio.expensemanager.vkxrtm"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="com.example.EXTRA_WIDGET_ROUTE"
+                android:value="SCAN_RECEIPT" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -25,26 +25,29 @@ class WidgetActionReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         val mgr = AppWidgetManager.getInstance(appCtx)
         val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodaySpendWidgetProvider::class.java))
+        val duesIds = mgr.getAppWidgetIds(ComponentName(appCtx, UpcomingDuesWidgetProvider::class.java))
 
         when (action) {
             TodaySpendWidgetProvider.ACTION_REFRESH_WIDGET -> {
-                if (ids.isEmpty()) return
+                if (ids.isEmpty() && duesIds.isEmpty()) return
                 val pendingResult = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        TodaySpendWidgetProvider.renderWidgets(appCtx, mgr, ids)
+                        if (ids.isNotEmpty()) TodaySpendWidgetProvider.renderWidgets(appCtx, mgr, ids)
+                        if (duesIds.isNotEmpty()) UpcomingDuesWidgetProvider.renderWidgets(appCtx, mgr, duesIds)
                     } finally {
                         pendingResult.finish()
                     }
                 }
             }
             TodaySpendWidgetProvider.ACTION_MIDNIGHT_REFRESH -> {
-                if (ids.isEmpty()) return
+                if (ids.isEmpty() && duesIds.isEmpty()) return
                 WidgetRefreshScheduler.scheduleMidnightRollover(appCtx)
                 val pendingResult = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        TodaySpendWidgetProvider.renderWidgets(appCtx, mgr, ids)
+                        if (ids.isNotEmpty()) TodaySpendWidgetProvider.renderWidgets(appCtx, mgr, ids)
+                        if (duesIds.isNotEmpty()) UpcomingDuesWidgetProvider.renderWidgets(appCtx, mgr, duesIds)
                     } finally {
                         pendingResult.finish()
                     }
@@ -59,6 +62,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         prefsRepo.setHideBalances(!cur.hideBalances)
                         if (ids.isNotEmpty()) {
                             TodaySpendWidgetProvider.renderWidgets(appCtx, mgr, ids)
+                        }
+                        if (duesIds.isNotEmpty()) {
+                            UpcomingDuesWidgetProvider.renderWidgets(appCtx, mgr, duesIds)
                         }
                     } finally {
                         pendingResult.finish()

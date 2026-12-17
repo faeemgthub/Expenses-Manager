@@ -126,7 +126,7 @@ data class DecodedVaultBackupBundle(
 object VaultBackupCodec {
     const val CURRENT_SCHEMA = "family_legacy_vault_v2"
     const val LEGACY_SCHEMA = "family_legacy_vault_v1"
-    const val CURRENT_DB_VERSION = 9
+    const val CURRENT_DB_VERSION = 13
 
     /**
      * Serializes a complete [VaultBackupSnapshot] (including decrypted attachment bytes inside

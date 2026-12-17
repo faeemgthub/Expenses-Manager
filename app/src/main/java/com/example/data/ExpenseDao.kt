@@ -17,6 +17,12 @@ interface ExpenseDao {
     @Query("SELECT * FROM transactions ORDER BY date DESC, id DESC")
     suspend fun getAllTransactions(): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions ORDER BY date DESC, id DESC LIMIT :limit OFFSET :offset")
+    suspend fun getTransactionsPaged(limit: Int, offset: Int): List<TransactionEntity>
+
+    @Query("SELECT COUNT(*) FROM transactions")
+    suspend fun getTransactionCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTransaction(tx: TransactionEntity)
 
@@ -28,6 +34,12 @@ interface ExpenseDao {
 
     @Query("UPDATE transactions SET category = :newName WHERE category = :oldName")
     suspend fun renameTransactionCategory(oldName: String, newName: String)
+
+    @Query("DELETE FROM transactions WHERE importBatchId = :batchId")
+    suspend fun deleteTransactionsByImportBatch(batchId: Long)
+
+    @Query("SELECT * FROM transactions WHERE importBatchId = :batchId ORDER BY date DESC, id DESC")
+    suspend fun getTransactionsByImportBatch(batchId: Long): List<TransactionEntity>
 
     @Query("DELETE FROM transactions")
     suspend fun clearTransactions()
@@ -91,6 +103,31 @@ interface ExpenseDao {
 
     @Query("DELETE FROM loans")
     suspend fun clearLoans()
+
+    // Loan Rate Changes (Floating Rates)
+    @Query("SELECT * FROM loan_rate_changes ORDER BY effectiveDateYmd ASC, id ASC")
+    fun observeLoanRateChanges(): Flow<List<LoanRateChangeEntity>>
+
+    @Query("SELECT * FROM loan_rate_changes ORDER BY effectiveDateYmd ASC, id ASC")
+    suspend fun getAllLoanRateChanges(): List<LoanRateChangeEntity>
+
+    @Query("SELECT * FROM loan_rate_changes WHERE loanId = :loanId ORDER BY effectiveDateYmd ASC, id ASC")
+    suspend fun getRateChangesForLoan(loanId: Long): List<LoanRateChangeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLoanRateChange(change: LoanRateChangeEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLoanRateChanges(changes: List<LoanRateChangeEntity>)
+
+    @Query("DELETE FROM loan_rate_changes WHERE id = :id")
+    suspend fun deleteLoanRateChange(id: Long)
+
+    @Query("DELETE FROM loan_rate_changes WHERE loanId = :loanId")
+    suspend fun deleteRateChangesForLoan(loanId: Long)
+
+    @Query("DELETE FROM loan_rate_changes")
+    suspend fun clearLoanRateChanges()
 
     // Credit Cards
     @Query("SELECT * FROM credit_cards ORDER BY id ASC")
@@ -284,4 +321,118 @@ interface ExpenseDao {
 
     @Query("DELETE FROM assets")
     suspend fun clearAssets()
+
+    // Trip & Household Split Groups
+    @Query("SELECT * FROM split_groups ORDER BY createdAt DESC, id DESC")
+    fun observeSplitGroups(): Flow<List<SplitGroupEntity>>
+
+    @Query("SELECT * FROM split_groups ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllSplitGroups(): List<SplitGroupEntity>
+
+    @Query("SELECT * FROM split_groups WHERE id = :id")
+    suspend fun getSplitGroupById(id: Long): SplitGroupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitGroup(group: SplitGroupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitGroups(groups: List<SplitGroupEntity>)
+
+    @Query("DELETE FROM split_groups WHERE id = :id")
+    suspend fun deleteSplitGroup(id: Long)
+
+    @Query("DELETE FROM split_groups")
+    suspend fun clearSplitGroups()
+
+    // Split Expenses
+    @Query("SELECT * FROM split_expenses ORDER BY dateYmd DESC, id DESC")
+    fun observeSplitExpenses(): Flow<List<SplitExpenseEntity>>
+
+    @Query("SELECT * FROM split_expenses ORDER BY dateYmd DESC, id DESC")
+    suspend fun getAllSplitExpenses(): List<SplitExpenseEntity>
+
+    @Query("SELECT * FROM split_expenses WHERE groupId = :groupId ORDER BY dateYmd DESC, id DESC")
+    suspend fun getSplitExpensesForGroup(groupId: Long): List<SplitExpenseEntity>
+
+    @Query("SELECT * FROM split_expenses WHERE id = :id")
+    suspend fun getSplitExpenseById(id: Long): SplitExpenseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitExpense(expense: SplitExpenseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitExpenses(expenses: List<SplitExpenseEntity>)
+
+    @Query("DELETE FROM split_expenses WHERE id = :id")
+    suspend fun deleteSplitExpense(id: Long)
+
+    @Query("DELETE FROM split_expenses WHERE groupId = :groupId")
+    suspend fun deleteSplitExpensesForGroup(groupId: Long)
+
+    @Query("DELETE FROM split_expenses")
+    suspend fun clearSplitExpenses()
+
+    // Split Shares
+    @Query("SELECT * FROM split_shares ORDER BY id ASC")
+    fun observeSplitShares(): Flow<List<SplitShareEntity>>
+
+    @Query("SELECT * FROM split_shares ORDER BY id ASC")
+    suspend fun getAllSplitShares(): List<SplitShareEntity>
+
+    @Query("SELECT * FROM split_shares WHERE expenseId = :expenseId ORDER BY id ASC")
+    suspend fun getSplitSharesForExpense(expenseId: Long): List<SplitShareEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitShares(shares: List<SplitShareEntity>)
+
+    @Query("DELETE FROM split_shares WHERE expenseId = :expenseId")
+    suspend fun deleteSplitSharesForExpense(expenseId: Long)
+
+    @Query("DELETE FROM split_shares WHERE groupId = :groupId")
+    suspend fun deleteSplitSharesForGroup(groupId: Long)
+
+    @Query("DELETE FROM split_shares")
+    suspend fun clearSplitShares()
+
+    // Import Profiles (Column Mapping Wizard presets)
+    @Query("SELECT * FROM import_profiles ORDER BY updatedAt DESC, id DESC")
+    fun observeImportProfiles(): Flow<List<ImportProfileEntity>>
+
+    @Query("SELECT * FROM import_profiles ORDER BY updatedAt DESC, id DESC")
+    suspend fun getAllImportProfiles(): List<ImportProfileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportProfile(profile: ImportProfileEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportProfiles(profiles: List<ImportProfileEntity>)
+
+    @Query("DELETE FROM import_profiles WHERE id = :id")
+    suspend fun deleteImportProfile(id: Long)
+
+    @Query("DELETE FROM import_profiles")
+    suspend fun clearImportProfiles()
+
+    // Import Batches (Undo whole import batch)
+    @Query("SELECT * FROM import_batches ORDER BY importedAt DESC, id DESC")
+    fun observeImportBatches(): Flow<List<ImportBatchEntity>>
+
+    @Query("SELECT * FROM import_batches ORDER BY importedAt DESC, id DESC")
+    suspend fun getAllImportBatches(): List<ImportBatchEntity>
+
+    @Query("SELECT * FROM import_batches WHERE id = :id")
+    suspend fun getImportBatchById(id: Long): ImportBatchEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportBatch(batch: ImportBatchEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportBatches(batches: List<ImportBatchEntity>)
+
+    @Query("DELETE FROM import_batches WHERE id = :id")
+    suspend fun deleteImportBatch(id: Long)
+
+    @Query("DELETE FROM import_batches")
+    suspend fun clearImportBatches()
 }
+

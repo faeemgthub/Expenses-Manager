@@ -9,7 +9,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["date"], name = "index_transactions_date"),
         Index(value = ["paymentMode"], name = "index_transactions_paymentMode"),
-        Index(value = ["category"], name = "index_transactions_category")
+        Index(value = ["category"], name = "index_transactions_category"),
+        Index(value = ["importBatchId"], name = "index_transactions_importBatchId")
     ]
 )
 data class TransactionEntity(
@@ -28,7 +29,8 @@ data class TransactionEntity(
     val chargesPart: Double = 0.0,
     val receiptUri: String = "",
     val createdAt: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val importBatchId: Long = 0L
 )
 
 @Entity(tableName = "categories")
@@ -37,7 +39,9 @@ data class CategoryEntity(
     val emoji: String,
     val colorHex: String,
     val budgetLimit: Double = 0.0,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val rolloverEnabled: Boolean = false,
+    val budgetPeriod: String = "MONTHLY" // MONTHLY or WEEKLY
 )
 
 @Entity(tableName = "accounts")
@@ -63,7 +67,22 @@ data class LoanEntity(
     val startDate: String = "",
     val maturityDate: String = "",
     val lender: String = "",
-    val loanInsuranceName: String = ""
+    val loanInsuranceName: String = "",
+    val foreclosureChargePct: Double = 0.0,
+    val processingFee: Double = 0.0
+)
+
+@Entity(
+    tableName = "loan_rate_changes",
+    indices = [Index(value = ["loanId"], name = "index_loan_rate_changes_loanId")]
+)
+data class LoanRateChangeEntity(
+    @PrimaryKey val id: Long,
+    val loanId: Long,
+    val effectiveDateYmd: String, // YYYY-MM-DD
+    val newAnnualRatePct: Double,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "credit_cards")
@@ -183,5 +202,81 @@ data class AssetEntity(
     val linkedLoanId: Long? = null,
     val notes: String = "",
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "split_groups")
+data class SplitGroupEntity(
+    @PrimaryKey val id: Long,
+    val name: String,
+    val groupType: String = "TRIP", // TRIP or HOUSEHOLD
+    val selfMemberName: String = "Me",
+    val membersCsv: String = "Me",
+    val isArchived: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "split_expenses",
+    indices = [Index(value = ["groupId"], name = "index_split_expenses_groupId")]
+)
+data class SplitExpenseEntity(
+    @PrimaryKey val id: Long,
+    val groupId: Long,
+    val title: String,
+    val totalAmount: Double,
+    val category: String = "Other",
+    val dateYmd: String,
+    val paidByMember: String,
+    val splitMode: String = "EQUAL", // EQUAL, PERCENT, EXACT, ITEMIZED, SETTLEMENT
+    val myShareAmount: Double = 0.0,
+    val accountKey: String = "",
+    val linkedTxIdsCsv: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "split_shares",
+    indices = [
+        Index(value = ["expenseId"], name = "index_split_shares_expenseId"),
+        Index(value = ["groupId"], name = "index_split_shares_groupId")
+    ]
+)
+data class SplitShareEntity(
+    @PrimaryKey val id: Long,
+    val expenseId: Long,
+    val groupId: Long,
+    val memberName: String,
+    val shareAmount: Double,
+    val sharePercent: Double = 0.0,
+    val itemLabel: String = ""
+)
+
+@Entity(tableName = "import_profiles")
+data class ImportProfileEntity(
+    @PrimaryKey val id: Long,
+    val name: String,
+    val accountKey: String = "",
+    val dateColIndex: Int = 0,
+    val descColIndex: Int = 1,
+    val debitColIndex: Int = -1,
+    val creditColIndex: Int = -1,
+    val amountColIndex: Int = 2,
+    val typeColIndex: Int = -1,
+    val hasHeaderRow: Boolean = true,
+    val delimiter: String = ",",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "import_batches")
+data class ImportBatchEntity(
+    @PrimaryKey val id: Long,
+    val profileName: String,
+    val sourceType: String, // "CSV" or "PDF"
+    val fileName: String,
+    val accountKey: String,
+    val rowCount: Int,
+    val totalAmount: Double,
+    val appliedToAccountBalance: Boolean = false,
+    val importedAt: Long = System.currentTimeMillis()
 )
 

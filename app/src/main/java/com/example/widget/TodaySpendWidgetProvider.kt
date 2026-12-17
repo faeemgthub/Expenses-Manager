@@ -108,9 +108,11 @@ class TodaySpendWidgetProvider : AppWidgetProvider() {
             val appCtx = context.applicationContext
             val mgr = AppWidgetManager.getInstance(appCtx)
             val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodaySpendWidgetProvider::class.java))
-            if (ids.isEmpty()) return
+            val duesIds = mgr.getAppWidgetIds(ComponentName(appCtx, UpcomingDuesWidgetProvider::class.java))
+            if (ids.isEmpty() && duesIds.isEmpty()) return
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                renderWidgets(appCtx, mgr, ids)
+                if (ids.isNotEmpty()) renderWidgets(appCtx, mgr, ids)
+                if (duesIds.isNotEmpty()) UpcomingDuesWidgetProvider.renderWidgets(appCtx, mgr, duesIds)
             }
         }
 

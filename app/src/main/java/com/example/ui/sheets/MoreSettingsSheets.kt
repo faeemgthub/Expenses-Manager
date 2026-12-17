@@ -27,7 +27,19 @@ import com.example.data.AccountEntity
 import com.example.data.BackupPreviewSummary
 import com.example.data.CategoryEntity
 import com.example.data.TransferEntity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import com.example.domain.AppUpdateManager
+import com.example.domain.CrashLogManager
+import com.example.domain.ItemReminderConfig
 import com.example.domain.MoneyUtils
+import com.example.domain.RecurringReminderManager
+import com.example.domain.ReminderItemType
+import com.example.domain.ReminderPlannerEngine
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
 import com.example.ui.theme.AppPalettes
@@ -55,11 +67,14 @@ sealed class MoreSheetState {
     data object CreateBackup : MoreSheetState()
     data object RestoreBackup : MoreSheetState()
     data object ImportExport : MoreSheetState()
+    data object StatementImport : MoreSheetState()
     data object SetPin : MoreSheetState()
     data object Permissions : MoreSheetState()
     data object Appearance : MoreSheetState()
     data object AppUpdates : MoreSheetState()
     data object EditGitHubRepo : MoreSheetState()
+    data object CrashLogs : MoreSheetState()
+    data object ReleaseNotes : MoreSheetState()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -79,6 +94,8 @@ fun MoreSettingsSheetHost(
     onSaveCategory: (String?, String, String, String) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onSetCategoryBudget: (String, Double) -> Unit,
+    onSetCategoryBudgetDetailed: (String, Double, Boolean?, String?) -> Unit = { name, lim, _, _ -> onSetCategoryBudget(name, lim) },
+    onApplyStarter503020Budgets: (com.example.domain.StarterBudget503020Suggestion) -> Unit = {},
     onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     onPickCsvFile: () -> Unit,
@@ -103,7 +120,25 @@ fun MoreSettingsSheetHost(
     onOpenBatteryOptimizationSettings: () -> Unit,
     onSetRecurringRemindersEnabled: (Boolean) -> Unit,
     onSetRecurringReminderHour: (Int) -> Unit,
-    onTestRecurringReminder: () -> Unit
+    onTestRecurringReminder: () -> Unit,
+    onSaveItemReminderConfig: (ItemReminderConfig) -> Unit = {},
+    onSetBudgetAlertsEnabled: (Boolean) -> Unit = {},
+    onSetDailySummaryEnabled: (Boolean) -> Unit = {},
+    onSetDailySummaryHour: (Int) -> Unit = {},
+    onRescheduleAllReminders: () -> Unit = {},
+    onScanReceipt: () -> Unit = {},
+    onSaveImportProfile: (com.example.data.ImportProfileEntity) -> Unit = {},
+    onDeleteImportProfile: (Long) -> Unit = {},
+    onCommitStatementImportBatch: (
+        List<com.example.domain.StatementRowCandidate>,
+        String,
+        String,
+        String,
+        String,
+        Boolean,
+        () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUndoImportBatch: (Long) -> Unit = {}
 ) {
     if (sheet == null) return
     val mc = LocalMoneyColors.current
@@ -124,14 +159,58 @@ fun MoreSettingsSheetHost(
         ) {
             when (sheet) {
                 is MoreSheetState.Categories -> {
+                    val starter503020 = remember(
+                        uiState.transactions, uiState.transfers, uiState.accounts, uiState.loans,
+                        uiState.categories, uiState.viewYear, uiState.viewMonth
+                    ) {
+                        val realIncome = com.example.domain.BudgetPlannerEngine.computePeriodIncome(
+                            transactions = uiState.transactions,
+                            transfers = uiState.transfers,
+                            accounts = uiState.accounts,
+                            loans = uiState.loans,
+                            year = uiState.viewYear,
+                            monthZeroBased = uiState.viewMonth
+                        )
+                        com.example.domain.BudgetPlannerEngine.suggestStarter503020Budget(
+                            monthlyIncome = realIncome,
+                            categories = uiState.categories
+                        )
+                    }
                     SheetTitleRow(
                         title = "Categories & Budgets",
                         actionLabel = "+ Add",
                         onAction = { onNavigate(MoreSheetState.EditCategory(null)) }
                     )
+                    if (starter503020.hasIncome) {
+                        FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "50/30/20 Starter Suggestion",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Based on ${MoneyUtils.displayMoney(starter503020.monthlyIncome, uiState.currency, uiState.hideBalances)} logged income: Needs ${MoneyUtils.displayMoney(starter503020.needsTarget, uiState.currency, uiState.hideBalances, compact = true)} · Wants ${MoneyUtils.displayMoney(starter503020.wantsTarget, uiState.currency, uiState.hideBalances, compact = true)} · Savings ${MoneyUtils.displayMoney(starter503020.savingsDebtTarget, uiState.currency, uiState.hideBalances, compact = true)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mc.mutedText
+                                )
+                                FilledTonalButton(
+                                    onClick = { onApplyStarter503020Budgets(starter503020) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("apply_starter_503020_more_btn")
+                                ) {
+                                    Text("Apply 50/30/20 Category Limits", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                     FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
                         uiState.categories.forEachIndexed { idx, cat ->
                             val catColor = parseHexColor(cat.colorHex)
+                            val periodLabel = com.example.domain.BudgetPeriod.fromCode(cat.budgetPeriod).label
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -156,14 +235,19 @@ fun MoreSettingsSheetHost(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (cat.budgetLimit > 0) "Limit: ${MoneyUtils.formatMoney(cat.budgetLimit, uiState.currency)}/mo" else "No monthly limit",
+                                        text = if (cat.budgetLimit > 0) {
+                                            val suffix = if (cat.budgetPeriod.equals("WEEKLY", true)) "/wk" else "/mo"
+                                            val roll = if (cat.rolloverEnabled) " · Rollover on" else ""
+                                            "$periodLabel: ${MoneyUtils.formatMoney(cat.budgetLimit, uiState.currency)}$suffix$roll"
+                                        } else "No budget limit",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = mc.mutedText
                                     )
                                 }
                                 TextButton(
                                     onClick = { onNavigate(MoreSheetState.CategoryLimit(cat)) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Limit", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 }
@@ -235,13 +319,68 @@ fun MoreSettingsSheetHost(
                 }
 
                 is MoreSheetState.CategoryLimit -> {
-                    var lim by remember { mutableStateOf(if (sheet.category.budgetLimit > 0) sheet.category.budgetLimit.toString() else "") }
-                    Text("Monthly limit · ${sheet.category.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    MoneyTextField(lim, { lim = it }, "Monthly limit (0 clears it)", keyboardType = KeyboardType.Decimal)
+                    var lim by remember(sheet.category.name) {
+                        mutableStateOf(
+                            if (sheet.category.budgetLimit > 0) {
+                                if (sheet.category.budgetLimit % 1.0 == 0.0) sheet.category.budgetLimit.toLong().toString()
+                                else sheet.category.budgetLimit.toString()
+                            } else ""
+                        )
+                    }
+                    var period by remember(sheet.category.name) {
+                        mutableStateOf(com.example.domain.BudgetPeriod.fromCode(sheet.category.budgetPeriod))
+                    }
+                    var rollover by remember(sheet.category.name) {
+                        mutableStateOf(sheet.category.rolloverEnabled)
+                    }
+                    Text("Budget · ${sheet.category.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Budget period", style = MaterialTheme.typography.labelMedium, color = mc.mutedText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.example.domain.BudgetPeriod.entries.forEach { p ->
+                            PillChip(
+                                label = p.label,
+                                selected = period == p,
+                                onClick = { period = p }
+                            )
+                        }
+                    }
+                    MoneyTextField(
+                        value = lim,
+                        onValueChange = { lim = it },
+                        label = "${period.label} limit (0 clears it)",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.testTag("category_limit_input")
+                    )
+                    FintechCard(contentPadding = 14.dp, cornerRadius = 16.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Rollover unused headroom", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Carry unspent positive balance into the next ${period.label.lowercase()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mc.mutedText
+                                )
+                            }
+                            Switch(
+                                checked = rollover,
+                                onCheckedChange = { rollover = it },
+                                modifier = Modifier.testTag("category_rollover_switch")
+                            )
+                        }
+                    }
                     PrimaryActionButton("Save limit", onClick = {
-                        onSetCategoryBudget(sheet.category.name, MoneyUtils.parseDecimalInput(lim) ?: 0.0)
+                        onSetCategoryBudgetDetailed(
+                            sheet.category.name,
+                            MoneyUtils.parseDecimalInput(lim) ?: 0.0,
+                            rollover,
+                            period.code
+                        )
                         onNavigate(MoreSheetState.Categories)
-                    })
+                    }, modifier = Modifier.testTag("save_category_limit_btn"))
                 }
 
                 is MoreSheetState.AccountsAndTransfers -> {
@@ -360,12 +499,269 @@ fun MoreSettingsSheetHost(
                         uiState.transactions, uiState.accounts, uiState.prefs.skippedRecurringKeys,
                         uiState.viewYear, uiState.viewMonth
                     ) { uiState.recurringMonthSummary() }
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val health = remember(
+                        notificationsGranted,
+                        batteryUnrestricted,
+                        uiState.prefs.nextReminderAlarmAtMs,
+                        uiState.prefs.lastReminderCheckAtMs,
+                        uiState.prefs.itemReminderConfigs
+                    ) {
+                        RecurringReminderManager.getReminderHealthReport(context, uiState.prefs)
+                    }
+                    val healthTimeFmt = remember { SimpleDateFormat("dd-MM, h:mm a", Locale.getDefault()) }
+                    var expandedItemKey by remember { mutableStateOf<String?>(null) }
 
                     SheetTitleRow(
                         title = "Recurring & Reminders",
                         actionLabel = "+ Bill",
                         onAction = { onNavigate(MoreSheetState.AddRecurring) }
                     )
+
+                    // 1. Reminders Health Check Card
+                    FintechCard(
+                        contentPadding = 16.dp,
+                        cornerRadius = 18.dp,
+                        containerColor = mc.surfacePill,
+                        modifier = Modifier.testTag("reminders_health_check_card")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Reminders Health Check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                val allGood = health.notificationsGranted && health.batteryUnrestricted && health.channels.all { it.enabled } && health.nextAlarmAtMs > 0L
+                                Surface(
+                                    shape = CircleShape,
+                                    color = (if (allGood) mc.income else mc.warning).copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = if (allGood) "Healthy" else "Needs attention",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (allGood) mc.income else mc.warning,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Notifications (Android 13+)", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                if (health.notificationsGranted) {
+                                    Text("Granted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                } else {
+                                    TextButton(onClick = onRequestNotificationPermission, modifier = Modifier.heightIn(min = 48.dp)) {
+                                        Text("Allow Now", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Battery Optimization", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                if (health.batteryUnrestricted) {
+                                    Text("Unrestricted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                } else {
+                                    TextButton(onClick = onOpenBatteryOptimizationSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                                        Text("Set Unrestricted", fontWeight = FontWeight.Bold, color = mc.warning)
+                                    }
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                health.channels.forEach { ch ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = (if (ch.enabled) mc.income else mc.danger).copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "${ch.label}: ${if (ch.enabled) "On" else "Off"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (ch.enabled) mc.income else mc.danger,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = buildString {
+                                    append("Next scheduled check: ")
+                                    append(if (health.nextAlarmAtMs > 0L) healthTimeFmt.format(Date(health.nextAlarmAtMs)) else "Not scheduled")
+                                    if (health.lastCheckAtMs > 0L) {
+                                        append(" · Last run ${healthTimeFmt.format(Date(health.lastCheckAtMs))}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText
+                            )
+                            OutlinedButton(
+                                onClick = onRescheduleAllReminders,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reschedule_reminders_btn")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Reschedule reminders", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reschedule All Alarms Now")
+                            }
+                        }
+                    }
+
+                    // 2. Channels & Global Reminder Controls
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Due soon reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text("EMIs, cards, insurance & recurring bills", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                }
+                                Switch(
+                                    checked = uiState.prefs.recurringRemindersEnabled,
+                                    onCheckedChange = onSetRecurringRemindersEnabled,
+                                    modifier = Modifier.testTag("toggle_recurring_reminders")
+                                )
+                            }
+                            if (uiState.prefs.recurringRemindersEnabled) {
+                                Text("Default time of day", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(8 to "8 AM", 9 to "9 AM", 10 to "10 AM", 18 to "6 PM", 20 to "8 PM").forEach { (hour, label) ->
+                                        PillChip(
+                                            label = label,
+                                            selected = uiState.prefs.recurringReminderHour == hour,
+                                            onClick = { onSetRecurringReminderHour(hour) }
+                                        )
+                                    }
+                                }
+                            }
+                            FintechHairlineDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Budget alerts (80% & 100%)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text("Alert when a category nears or exceeds limit", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                }
+                                Switch(
+                                    checked = uiState.prefs.budgetAlertsEnabled,
+                                    onCheckedChange = onSetBudgetAlertsEnabled,
+                                    modifier = Modifier.testTag("toggle_budget_alerts")
+                                )
+                            }
+                            FintechHairlineDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Daily summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text("Quiet evening recap of today's spend & income", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                }
+                                Switch(
+                                    checked = uiState.prefs.dailySummaryEnabled,
+                                    onCheckedChange = onSetDailySummaryEnabled,
+                                    modifier = Modifier.testTag("toggle_daily_summary")
+                                )
+                            }
+                            if (uiState.prefs.dailySummaryEnabled) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(18 to "6 PM", 19 to "7 PM", 20 to "8 PM", 21 to "9 PM").forEach { (hour, label) ->
+                                        PillChip(
+                                            label = label,
+                                            selected = uiState.prefs.dailySummaryHour == hour,
+                                            onClick = { onSetDailySummaryHour(hour) }
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onTestRecurringReminder,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("send_test_reminder_btn")
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = "Send test notification", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send Test Notification (Mark Paid / Snooze / Open)")
+                            }
+                        }
+                    }
+
+                    // 3. Per-Item Reminders across EMIs, Credit Cards, Insurance & Recurring Bills
+                    data class PerReminderUiItem(
+                        val key: String,
+                        val typeLabel: String,
+                        val title: String,
+                        val scheduleLabel: String,
+                        val defaultDaysBefore: Int,
+                        val canDeleteRecurringId: Long? = null
+                    )
+                    val perItems = remember(uiState.loans, uiState.cards, uiState.insurances, uiState.recurring) {
+                        buildList {
+                            uiState.loans.filter { it.outstanding > 0.01 && it.emi > 0.0 }.forEach { loan ->
+                                add(
+                                    PerReminderUiItem(
+                                        key = ReminderPlannerEngine.itemKey(ReminderItemType.LOAN, loan.id),
+                                        typeLabel = "Loan EMI",
+                                        title = loan.name,
+                                        scheduleLabel = "Due day ${loan.dueDay} · ${MoneyUtils.formatCompactMoney(loan.emi, uiState.currency)}",
+                                        defaultDaysBefore = 0
+                                    )
+                                )
+                            }
+                            uiState.cards.filter { it.outstanding > 0.01 || it.creditLimit > 0.0 }.forEach { card ->
+                                add(
+                                    PerReminderUiItem(
+                                        key = ReminderPlannerEngine.itemKey(ReminderItemType.CARD, card.id),
+                                        typeLabel = "Card Due",
+                                        title = card.name,
+                                        scheduleLabel = "Due day ${card.dueDay} · ${MoneyUtils.formatCompactMoney(card.outstanding, uiState.currency)} due",
+                                        defaultDaysBefore = 0
+                                    )
+                                )
+                            }
+                            uiState.insurances.forEach { ins ->
+                                add(
+                                    PerReminderUiItem(
+                                        key = ReminderPlannerEngine.itemKey(ReminderItemType.INSURANCE, ins.id),
+                                        typeLabel = "Insurance",
+                                        title = ins.name,
+                                        scheduleLabel = if (ins.nextDueDate.isNotBlank()) "Due ${MoneyUtils.formatDisplayDate(ins.nextDueDate)}" else "No renewal date",
+                                        defaultDaysBefore = 3
+                                    )
+                                )
+                            }
+                            uiState.recurring.forEach { rec ->
+                                add(
+                                    PerReminderUiItem(
+                                        key = ReminderPlannerEngine.itemKey(ReminderItemType.RECURRING, rec.id),
+                                        typeLabel = "Bill",
+                                        title = rec.name,
+                                        scheduleLabel = "${rec.category} · Day ${rec.dayOfMonth} · ${MoneyUtils.formatCompactMoney(rec.amount, uiState.currency)}",
+                                        defaultDaysBefore = 0,
+                                        canDeleteRecurringId = rec.id
+                                    )
+                                )
+                            }
+                        }
+                    }
 
                     FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
                         Row(
@@ -374,86 +770,98 @@ fun MoreSettingsSheetHost(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Monthly commitments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Bills, active EMIs & credit card dues", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
-                            }
-                            Text(
-                                text = MoneyUtils.displayMoney(recSummary.totalRecurring, uiState.currency, uiState.hideBalances),
-                                style = MoneyTextStyles.metricTileAmount,
-                                color = mc.warning
-                            )
-                        }
-                    }
-
-                    // Daily Reminders Controls
-                    FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Daily bill reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("Notifies when a bill or EMI is due", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
-                            }
-                            Switch(
-                                checked = uiState.prefs.recurringRemindersEnabled,
-                                onCheckedChange = onSetRecurringRemindersEnabled,
-                                modifier = Modifier.testTag("toggle_recurring_reminders")
-                            )
-                        }
-                        if (uiState.prefs.recurringRemindersEnabled) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(8 to "8 AM", 9 to "9 AM", 10 to "10 AM", 18 to "6 PM", 20 to "8 PM").forEach { (hour, label) ->
-                                    PillChip(
-                                        label = label,
-                                        selected = uiState.prefs.recurringReminderHour == hour,
-                                        onClick = { onSetRecurringReminderHour(hour) }
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = onTestRecurringReminder,
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                            ) {
-                                Icon(Icons.Rounded.NotificationsActive, contentDescription = "Send test reminder", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Send test reminder")
+                                Text("Per-Item Reminder Schedule (${perItems.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Monthly commitment total: ${MoneyUtils.displayMoney(recSummary.totalRecurring, uiState.currency, uiState.hideBalances)}", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
                             }
                         }
                     }
 
-                    if (uiState.recurring.isNotEmpty()) {
+                    if (perItems.isEmpty()) {
+                        Text("Add a loan, card, insurance policy, or recurring bill to configure per-item reminders.", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                    } else {
                         FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
-                            uiState.recurring.forEachIndexed { idx, rec ->
-                                Row(
+                            perItems.forEachIndexed { idx, item ->
+                                val cfg = uiState.prefs.itemReminderConfigs[item.key]
+                                    ?: ItemReminderConfig(
+                                        itemKey = item.key,
+                                        enabled = true,
+                                        daysBefore = item.defaultDaysBefore,
+                                        hour = uiState.prefs.recurringReminderHour
+                                    )
+                                val expanded = expandedItemKey == item.key
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .clickable { expandedItemKey = if (expanded) null else item.key }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .testTag("per_item_reminder_${item.key}")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(rec.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                        Text("${rec.category} · Day ${rec.dayOfMonth}", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("${item.typeLabel} · ${item.title}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val timingStr = if (!cfg.enabled) "Muted"
+                                            else buildString {
+                                                append(if (cfg.daysBefore == 0) "On due day" else "${cfg.daysBefore}d before")
+                                                append(" at ${if (cfg.hour > 12) "${cfg.hour - 12} PM" else if (cfg.hour == 12) "12 PM" else "${cfg.hour} AM"}")
+                                                if (cfg.snoozedUntilYmd.isNotBlank() && cfg.snoozedUntilYmd > MoneyUtils.todayYmd()) {
+                                                    append(" · Snoozed until ${MoneyUtils.formatDisplayDate(cfg.snoozedUntilYmd)}")
+                                                }
+                                            }
+                                            Text("${item.scheduleLabel}\n$timingStr", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                                        }
+                                        if (item.canDeleteRecurringId != null) {
+                                            IconButton(onClick = { onDeleteRecurring(item.canDeleteRecurringId) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bill", tint = mc.danger, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        Switch(
+                                            checked = cfg.enabled,
+                                            onCheckedChange = { enabled -> onSaveItemReminderConfig(cfg.copy(enabled = enabled)) }
+                                        )
                                     }
-                                    Text(
-                                        text = MoneyUtils.displayMoney(rec.amount, uiState.currency, uiState.hideBalances),
-                                        style = MoneyTextStyles.rowAmount,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    IconButton(onClick = { onDeleteRecurring(rec.id) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bill", tint = mc.danger, modifier = Modifier.size(18.dp))
+                                    if (expanded) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text("Remind me:", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(0 to "Due day", 1 to "1d before", 2 to "2d before", 3 to "3d before", 5 to "5d before", 7 to "7d before").forEach { (d, lbl) ->
+                                                PillChip(
+                                                    label = lbl,
+                                                    selected = cfg.daysBefore == d,
+                                                    onClick = { onSaveItemReminderConfig(cfg.copy(daysBefore = d, enabled = true)) }
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text("At time:", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(8 to "8 AM", 9 to "9 AM", 10 to "10 AM", 18 to "6 PM", 20 to "8 PM").forEach { (h, lbl) ->
+                                                PillChip(
+                                                    label = lbl,
+                                                    selected = cfg.hour == h,
+                                                    onClick = { onSaveItemReminderConfig(cfg.copy(hour = h, enabled = true)) }
+                                                )
+                                            }
+                                        }
+                                        if (cfg.snoozedUntilYmd.isNotBlank() && cfg.snoozedUntilYmd > MoneyUtils.todayYmd()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            TextButton(
+                                                onClick = { onSaveItemReminderConfig(cfg.copy(snoozedUntilYmd = "")) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Clear 1-day snooze")
+                                            }
+                                        }
                                     }
                                 }
-                                if (idx < uiState.recurring.lastIndex) FintechHairlineDivider(horizontalInset = 14.dp)
+                                if (idx < perItems.lastIndex) FintechHairlineDivider(horizontalInset = 14.dp)
                             }
                         }
-                    } else {
-                        Text("No recurring bills added yet.", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
                     }
                 }
 
@@ -730,9 +1138,16 @@ fun MoreSettingsSheetHost(
                     Text("Import & Export", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     FintechCard(contentPadding = 0.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
                         FintechSettingsRow(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            title = "Statement Import Wizard (CSV & PDF)",
+                            subtitle = "Column mapper, duplicate & transfer check, batch undo",
+                            onClick = { onNavigate(MoreSheetState.StatementImport) }
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
                             icon = Icons.Rounded.UploadFile,
-                            title = "Import CSV Transactions",
-                            subtitle = "Load entries from bank CSV files",
+                            title = "Quick Import CSV",
+                            subtitle = "Auto-import standard bank CSV files",
                             onClick = { onNavigate(null); onPickCsvFile() }
                         )
                         FintechHairlineDivider(horizontalInset = 14.dp)
@@ -779,6 +1194,18 @@ fun MoreSettingsSheetHost(
                             onOpenPdfReport(reportYear, reportMonth)
                         })
                     }
+                }
+
+                is MoreSheetState.StatementImport -> {
+                    StatementImportWizardContent(
+                        uiState = uiState,
+                        onSaveImportProfile = onSaveImportProfile,
+                        onDeleteImportProfile = onDeleteImportProfile,
+                        onCommitImportBatch = onCommitStatementImportBatch,
+                        onUndoImportBatch = onUndoImportBatch,
+                        onScanReceipt = onScanReceipt,
+                        onDismiss = { onNavigate(null) }
+                    )
                 }
 
                 is MoreSheetState.SetPin -> {
@@ -1163,6 +1590,224 @@ fun MoreSettingsSheetHost(
                     PrimaryActionButton("Save & Check Updates", onClick = {
                         onSaveGitHubRepo(repoInput, { err = it }, { onNavigate(MoreSheetState.AppUpdates) })
                     })
+                }
+
+                is MoreSheetState.CrashLogs -> {
+                    val context = LocalContext.current
+                    var entries by remember { mutableStateOf(CrashLogManager.readEntries(context)) }
+                    var expandedId by remember { mutableStateOf<String?>(null) }
+
+                    SheetTitleRow(
+                        title = "Crash Logs & Diagnostics",
+                        actionLabel = "Refresh",
+                        onAction = { entries = CrashLogManager.readEntries(context) }
+                    )
+
+                    FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = "Offline redacted crash log notice",
+                                tint = mc.income,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Stored only on this device (latest 10 entries). PINs, passwords, keys, tokens, emails, PAN, Aadhaar, and account numbers are automatically redacted.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.mutedText
+                            )
+                        }
+                    }
+
+                    if (entries.isEmpty()) {
+                        FintechCard(cornerRadius = 20.dp, containerColor = mc.surfacePill) {
+                            EmptyStateBox(
+                                icon = Icons.Rounded.VerifiedUser,
+                                title = "No crash logs recorded",
+                                subtitle = "Everything is clean. Any unhandled crash will be saved here offline for troubleshooting."
+                            )
+                        }
+                    } else {
+                        entries.forEach { entry ->
+                            val expanded = expandedId == entry.id
+                            FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedId = if (expanded) null else entry.id
+                                        }
+                                        .heightIn(min = 48.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = entry.exceptionType.substringAfterLast('.'),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = mc.danger
+                                        )
+                                        Text(
+                                            text = entry.timestampLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = mc.mutedText
+                                        )
+                                    }
+                                    Text(
+                                        text = entry.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "v${entry.versionName} (${entry.versionCode}) · API ${entry.androidApi} · ${entry.threadName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                    if (expanded && entry.stackTrace.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surface
+                                        ) {
+                                            Text(
+                                                text = entry.stackTrace,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    lineHeight = 15.sp
+                                                ),
+                                                color = mc.mutedText,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    PrimaryActionButton(
+                        text = "Copy Diagnostics",
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Expense Manager Diagnostics",
+                                    CrashLogManager.formatForCopy(context)
+                                )
+                            )
+                            Toast.makeText(context, "Sanitized diagnostics copied", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("copy_crash_logs_btn")
+                    )
+
+                    if (entries.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                CrashLogManager.clearLogs(context)
+                                entries = emptyList()
+                                Toast.makeText(context, "Crash logs cleared", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("clear_crash_logs_btn")
+                        ) {
+                            Text("Clear Logs", fontWeight = FontWeight.SemiBold, color = mc.danger)
+                        }
+                    }
+                }
+
+                is MoreSheetState.ReleaseNotes -> {
+                    val context = LocalContext.current
+                    val sigSha = remember { AppUpdateManager.getInstalledSignatureSha256(context) }
+                    val shaLabel = if (BuildConfig.APP_COMMIT_SHA.isNotBlank() && BuildConfig.APP_COMMIT_SHA != "local") {
+                        BuildConfig.APP_COMMIT_SHA
+                    } else {
+                        "local"
+                    }
+
+                    Text(
+                        text = "What's New & Build Info",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp, containerColor = mc.surfacePill) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Commit: $shaLabel",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = mc.mutedText
+                            )
+                            if (sigSha.isNotBlank()) {
+                                Text(
+                                    text = "Signing key SHA-256: ${sigSha.take(24)}…",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = mc.mutedText
+                                )
+                            }
+                        }
+                    }
+
+                    val updateForNotes = uiState.updateInfo
+                    val remoteNotes = updateForNotes?.releaseNotes?.takeIf { it.isNotBlank() }
+                    if (remoteNotes != null) {
+                        FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp, containerColor = mc.surfacePill) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Latest Release Notes (${updateForNotes.versionName})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = remoteNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp, containerColor = mc.surfacePill) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Highlights in This Release",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val highlights = listOf(
+                                "Smarter Debt Strategy: Prepay Next advisor, tenure vs EMI comparison, floating rate history, foreclosure fees, and amortization overlay.",
+                                "Reliable Reminders: Per-item reminder schedules, Snooze 1 day & Mark Paid notification actions, dedicated notification channels, reboot/timezone rescheduling.",
+                                "CSV & Excel Importer: Column mapper with saved bank templates, duplicate check, auto-categorization, and one-tap Undo Import Batch.",
+                                "Split & Shared Expenses: Equal, exact, and percentage group splits with auto-created settlement ledger entries.",
+                                "Search & Insights: Instant natural-language answers ('Ask your data') and customizable saved search presets.",
+                                "Platform Reach: Upcoming Dues home widget, launcher shortcuts, Quick Add Quick Settings tile, Hindi (hi) locale support, and tablet/foldable navigation rail.",
+                                "Reliability: Versioned schema migrations with pre-upgrade SQLite backups, offline redacted crash diagnostics, and windowed large-ledger browsing."
+                            )
+                            highlights.forEach { bullet ->
+                                Text(
+                                    text = "• $bullet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mc.mutedText
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

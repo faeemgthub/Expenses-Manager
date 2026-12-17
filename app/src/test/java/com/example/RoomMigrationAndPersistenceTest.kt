@@ -198,7 +198,7 @@ class RoomMigrationAndPersistenceTest {
             assertEquals("Neha Verma", nominees.single().fullName)
             assertEquals(20L, nominees.single().recordId)
 
-            // Verify all 14 indices from MIGRATION_7_8 + index_assets_linkedLoanId from MIGRATION_8_9 exist in sqlite_master
+            // Verify all 14 indices from MIGRATION_7_8 + index_assets_linkedLoanId (v8->v9) + index_loan_rate_changes_loanId (v9->v10) + 3 split indices (v11->v12) exist in sqlite_master
             val cursor = migratedDb.openHelper.readableDatabase.query(
                 "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'index_%'"
             )
@@ -209,7 +209,12 @@ class RoomMigrationAndPersistenceTest {
             assertTrue(indexNames.contains("index_transactions_date"))
             assertTrue(indexNames.contains("index_vault_nominees_recordType_recordId"))
             assertTrue(indexNames.contains("index_assets_linkedLoanId"))
-            assertEquals(15, indexNames.size)
+            assertTrue(indexNames.contains("index_loan_rate_changes_loanId"))
+            assertTrue(indexNames.contains("index_split_expenses_groupId"))
+            assertTrue(indexNames.contains("index_split_shares_expenseId"))
+            assertTrue(indexNames.contains("index_split_shares_groupId"))
+            assertTrue(indexNames.contains("index_transactions_importBatchId"))
+            assertEquals(20, indexNames.size)
         } finally {
             migratedDb.close()
         }
@@ -262,7 +267,7 @@ class RoomMigrationAndPersistenceTest {
 
             val json = repo.exportBackupJson()
             val root = JSONObject(json)
-            assertEquals(9, root.getInt("schemaVersion"))
+            assertEquals(13, root.getInt("schemaVersion"))
             assertEquals(-150.0, root.getJSONArray("cards").getJSONObject(0).getDouble("out"), 0.001)
             assertEquals(1, root.getJSONArray("assets").length())
 
@@ -356,7 +361,7 @@ class RoomMigrationAndPersistenceTest {
             // Verify ExpenseRepository createEncryptedBackup + verifyEncryptedBackup + wrong-passphrase failure
             val expBundle = repo.createEncryptedBackup("ExpensePass#2026")
             val expPreview = repo.verifyEncryptedBackup(expBundle, "ExpensePass#2026")
-            assertEquals(9, expPreview.schemaVersion)
+            assertEquals(13, expPreview.schemaVersion)
             assertEquals(1, expPreview.accountsCount)
             assertEquals(1, expPreview.loansCount)
             assertEquals(1, expPreview.cardsCount)
@@ -428,4 +433,344 @@ class RoomMigrationAndPersistenceTest {
             migratedDb.close()
         }
     }
+
+    @Test
+    fun migrateFromVersion9ToVersion10PreservesLoansAndAddsRateHistory() = runTest {
+        val dbName = "migration_v9_v10_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(8).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'HDFC Salary', 95000.0, 'Bank', 'HDFC', '7788', 0)")
+            db.execSQL("INSERT INTO loans (id, name, originalAmount, outstanding, emi, interestRate, dueDay, startDate, maturityDate, lender, loanInsuranceName) VALUES (11, 'Home Loan', 3000000.0, 2400000.0, 26000.0, 8.5, 5, '2024-06-01', '', 'SBI', '')")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val prefs = PreferencesRepository(context)
+            val repo = ExpenseRepository(expDao, prefs, migratedDb)
+
+            val loan = expDao.getAllLoans().single()
+            assertEquals(11L, loan.id)
+            assertEquals(2400000.0, loan.outstanding, 0.001)
+            assertEquals(0.0, loan.foreclosureChargePct, 0.001)
+            assertEquals(0.0, loan.processingFee, 0.001)
+
+            // Save a floating rate change & fee update, then verify v10 JSON backup/restore
+            repo.saveLoan(loan.copy(foreclosureChargePct = 2.0, processingFee = 500.0))
+            repo.saveLoanRateChange(
+                com.example.data.LoanRateChangeEntity(
+                    id = 0L,
+                    loanId = 11L,
+                    effectiveDateYmd = "2027-01-01",
+                    newAnnualRatePct = 9.25,
+                    note = "Repo hike"
+                )
+            )
+
+            val json = repo.exportBackupJson()
+            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            repo.restoreBackupJson(json)
+
+            val restoredLoan = expDao.getAllLoans().single()
+            assertEquals(2.0, restoredLoan.foreclosureChargePct, 0.001)
+            assertEquals(500.0, restoredLoan.processingFee, 0.001)
+            val restoredRateChange = expDao.getRateChangesForLoan(11L).single()
+            assertEquals("2027-01-01", restoredRateChange.effectiveDateYmd)
+            assertEquals(9.25, restoredRateChange.newAnnualRatePct, 0.001)
+            assertEquals("Repo hike", restoredRateChange.note)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFromVersion10ToVersion11PreservesCategoriesAndAddsBudgetSettings() = runTest {
+        val dbName = "migration_v10_v11_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(10) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(9).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'Salary Bank', 50000.0, 'Bank', 'HDFC', '1122', 0)")
+            db.execSQL("INSERT INTO categories (name, emoji, colorHex, budgetLimit, sortOrder) VALUES ('Food', '🍽️', '#F97316', 12000.0, 0)")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val prefs = PreferencesRepository(context)
+            val repo = ExpenseRepository(expDao, prefs, migratedDb)
+
+            val cat = expDao.getAllCategories().single()
+            assertEquals("Food", cat.name)
+            assertEquals(12000.0, cat.budgetLimit, 0.001)
+            assertEquals(false, cat.rolloverEnabled)
+            assertEquals("MONTHLY", cat.budgetPeriod)
+
+            repo.setCategoryBudget("Food", 3500.0, rolloverEnabled = true, budgetPeriod = "WEEKLY")
+            val json = repo.exportBackupJson()
+            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            repo.restoreBackupJson(json)
+
+            val restoredCat = expDao.getAllCategories().single()
+            assertEquals(3500.0, restoredCat.budgetLimit, 0.001)
+            assertEquals(true, restoredCat.rolloverEnabled)
+            assertEquals("WEEKLY", restoredCat.budgetPeriod)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFromVersion11ToVersion12PreservesDataAndAddsSplitTables() = runTest {
+        val dbName = "migration_v11_v12_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(11) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(10).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'HDFC Bank', 25000.0, 'Bank', 'HDFC', '3344', 0)")
+            db.execSQL("INSERT INTO categories (name, emoji, colorHex, budgetLimit, sortOrder, rolloverEnabled, budgetPeriod) VALUES ('Food', '🍔', '#F97316', 8000.0, 0, 1, 'MONTHLY')")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val prefs = PreferencesRepository(context)
+            val repo = ExpenseRepository(expDao, prefs, migratedDb)
+
+            assertEquals(25000.0, expDao.getAccountById(1L)!!.balance, 0.001)
+            assertEquals(true, expDao.getAllCategories().single().rolloverEnabled)
+
+            val groupId = repo.saveSplitGroup(
+                name = "Flat 402",
+                groupType = com.example.domain.SplitGroupType.HOUSEHOLD.code,
+                members = listOf("Me", "Riya"),
+                selfMemberName = "Me"
+            )
+            val group = expDao.getSplitGroupById(groupId)!!
+            val shares = com.example.domain.SplitGroupEngine.computeEqualSplit(2000.0, listOf("Me", "Riya"))
+            repo.addSplitExpense(
+                group = group,
+                title = "Electricity Bill",
+                totalAmount = 2000.0,
+                category = "Food",
+                dateYmd = "2026-12-10",
+                paidByMember = "Me",
+                splitMode = com.example.domain.SplitMode.EQUAL,
+                shares = shares,
+                accountKey = "a:1"
+            )
+            repo.recordSplitSettlement(group, "Riya", "Me", 1000.0, "2026-12-11", "a:1")
+
+            val json = repo.exportBackupJson()
+            val root = JSONObject(json)
+            assertEquals(13, root.getInt("schemaVersion"))
+            assertEquals(1, root.getJSONArray("splitGroups").length())
+            assertEquals(2, root.getJSONArray("splitExpenses").length())
+
+            repo.restoreBackupJson(json)
+            assertEquals(1, expDao.getAllSplitGroups().size)
+            assertEquals(2, expDao.getAllSplitExpenses().size)
+            assertEquals(3, expDao.getAllSplitShares().size)
+            assertEquals(24000.0, expDao.getAccountById(1L)!!.balance, 0.001)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFromVersion12ToVersion13PreservesSplitsAndAddsImportTables() = runTest {
+        val dbName = "migration_v12_v13_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(12) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(11).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'SBI Bank', 40000.0, 'Bank', 'SBI', '8899', 0)")
+            db.execSQL("INSERT INTO split_groups (id, name, groupType, selfMemberName, membersCsv, isArchived, createdAt) VALUES (90, 'Coorg Trip', 'TRIP', 'Me', 'Me,Aman', 0, 100)")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val prefs = PreferencesRepository(context)
+            val repo = ExpenseRepository(expDao, prefs, migratedDb)
+
+            assertEquals("Coorg Trip", expDao.getSplitGroupById(90L)!!.name)
+
+            repo.saveImportProfile(
+                com.example.data.ImportProfileEntity(
+                    id = 0L,
+                    name = "SBI Classic",
+                    accountKey = "a:1",
+                    dateColIndex = 0,
+                    descColIndex = 1,
+                    debitColIndex = 2,
+                    creditColIndex = 3,
+                    amountColIndex = -1
+                )
+            )
+            val json = repo.exportBackupJson()
+            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            assertEquals(1, JSONObject(json).getJSONArray("importProfiles").length())
+            repo.restoreBackupJson(json)
+            assertEquals("SBI Classic", expDao.getAllImportProfiles().single().name)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFullChainFromVersion1ToLatestVersion13PreservesEverythingAndCreatesPreUpgradeBackup() = runTest {
+        val dbName = "migration_full_v1_v13_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        createLegacyV1Db(dbName)
+
+        val backupFile = ExpenseDatabase.createPreUpgradeBackupIfNeeded(
+            context = context,
+            dbName = dbName,
+            targetVersion = 13
+        )
+        assertNotNull(backupFile)
+        assertTrue(backupFile!!.exists())
+        assertTrue(backupFile.length() >= 64L)
+        assertTrue(backupFile.name.contains("_v1_to_v13_"))
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            val acct = expDao.getAllAccounts().single()
+            assertEquals("HDFC Bank", acct.name)
+            assertEquals(125450.75, acct.balance, 0.001)
+
+            val tx = expDao.getAllTransactions().single()
+            assertEquals(101L, tx.id)
+            assertEquals(4500.50, tx.amount, 0.001)
+            assertEquals("Organic Basket", tx.note)
+            assertEquals("REF-01", tx.ref)
+
+            val loan = expDao.getAllLoans().single()
+            assertEquals("Home Loan", loan.name)
+            assertEquals(3510000.0, loan.outstanding, 0.001)
+
+            val card = expDao.getAllCards().single()
+            assertEquals("Axis Ace", card.name)
+            assertEquals(8450.25, card.outstanding, 0.001)
+
+            val cursor = migratedDb.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'index_%'"
+            )
+            val indexNames = mutableSetOf<String>()
+            cursor.use {
+                while (it.moveToNext()) indexNames.add(it.getString(0))
+            }
+            assertEquals(20, indexNames.size)
+
+            // Subsequent pre-upgrade check on already-v13 DB must not create a redundant copy
+            assertEquals(null, ExpenseDatabase.createPreUpgradeBackupIfNeeded(context, dbName, 13))
+        } finally {
+            migratedDb.close()
+            backupFile.delete()
+        }
+    }
 }
+

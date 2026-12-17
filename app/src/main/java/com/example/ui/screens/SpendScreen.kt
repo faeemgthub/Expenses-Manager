@@ -876,8 +876,16 @@ fun SpendScreen(
         item(key = "home_monthly_spending") {
             val budget = uiState.prefs.monthlyBudget
             val hasBudget = budget > 0.0
+            val overallPace = remember(budget, monthExpense, uiState.viewYear, uiState.viewMonth) {
+                com.example.domain.BudgetPlannerEngine.evaluateOverallMonthPace(
+                    monthlyBudget = budget,
+                    monthConsumptionSpent = monthExpense,
+                    year = uiState.viewYear,
+                    monthZeroBased = uiState.viewMonth
+                )
+            }
             val ratio = if (hasBudget) (monthExpense / budget).toFloat() else 0f
-            val remaining = if (hasBudget) MoneyUtils.subMoney(budget, monthExpense) else 0.0
+            val remaining = overallPace.remaining
             val barColor = when {
                 !hasBudget -> MaterialTheme.colorScheme.primary
                 ratio >= 1f -> mc.danger
@@ -901,11 +909,7 @@ fun SpendScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Spent ${MoneyUtils.displayMoney(monthExpense, uiState.currency, uiState.hideBalances)} · Set a cap",
                                 style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
@@ -914,6 +918,13 @@ fun SpendScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (overallPace.isProjectionEstimate) {
+                                Text(
+                                    text = "Projected month-end (Est.): ${MoneyUtils.displayMoney(overallPace.projectedMonthEnd, uiState.currency, uiState.hideBalances)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = mc.mutedText
+                                )
+                            }
                         }
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
@@ -993,6 +1004,16 @@ fun SpendScreen(
                             text = "Limit ${MoneyUtils.displayMoney(budget, uiState.currency, uiState.hideBalances)}",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = mc.mutedText
+                        )
+                    }
+                    if (overallPace.isProjectionEstimate) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val projColor = if (overallPace.projectedMonthEnd > budget) mc.warning else mc.mutedText
+                        Text(
+                            text = "Projected month-end (Est.): ${MoneyUtils.displayMoney(overallPace.projectedMonthEnd, uiState.currency, uiState.hideBalances)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = if (overallPace.projectedMonthEnd > budget) FontWeight.SemiBold else FontWeight.Normal,
+                            color = projColor
                         )
                     }
                 }

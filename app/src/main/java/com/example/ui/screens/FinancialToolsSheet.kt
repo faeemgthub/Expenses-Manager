@@ -27,8 +27,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TransactionEntity
+import com.example.domain.DetectedRecurringSubscription
 import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.LoanStrategyEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.SearchAndInsightsEngine
 import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -73,6 +76,7 @@ fun FinancialToolsSheet(
     onAdjustBalances: () -> Unit,
     onRecordNetWorthSnapshot: () -> Unit,
     onOpenYearlyPdf: (Int) -> Unit,
+    onTrackDetectedSubscription: (DetectedRecurringSubscription) -> Unit = {},
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -80,6 +84,10 @@ fun FinancialToolsSheet(
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var targetEmergencyMonths by remember { mutableIntStateOf(6) }
     var extraMonthlyDebtPayment by remember { mutableStateOf("5000") }
+    var prepayAdvisorAmount by remember { mutableStateOf("25000") }
+    var prepayAdvisorIsMonthly by remember { mutableStateOf(false) }
+    var prepayAdvisorForeclosurePct by remember { mutableStateOf("") }
+    var prepayAdvisorProcFee by remember { mutableStateOf("") }
     var selectedYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var calendarFilterType by remember { mutableStateOf<String?>(null) }
     var pendingRemoveDuplicate by remember { mutableStateOf<TransactionEntity?>(null) }
@@ -126,6 +134,12 @@ fun FinancialToolsSheet(
             month = uiState.viewMonth
         )
     }
+    val detectedSubscriptions = remember(uiState.transactions, uiState.recurring) {
+        SearchAndInsightsEngine.detectRecurringMerchantsWithPriceChanges(
+            transactions = uiState.transactions,
+            trackedRecurring = uiState.recurring
+        )
+    }
     val calendarEvents = remember(
         uiState.loans, uiState.cards, uiState.recurring, uiState.insurances,
         uiState.transactions, uiState.viewYear, uiState.viewMonth
@@ -153,6 +167,26 @@ fun FinancialToolsSheet(
             loans = uiState.loans,
             cards = uiState.cards,
             extraMonthlyPayment = extraDebtAmt
+        )
+    }
+    val prepayAdvAmt = MoneyUtils.parseDecimalInput(prepayAdvisorAmount)?.coerceAtLeast(0.0) ?: 0.0
+    val prepayAdvFcOverride = MoneyUtils.parseDecimalInput(prepayAdvisorForeclosurePct)
+    val prepayAdvFeeOverride = MoneyUtils.parseDecimalInput(prepayAdvisorProcFee)
+    val prepayAdvice = remember(
+        uiState.loans,
+        uiState.loanRateChanges,
+        prepayAdvAmt,
+        prepayAdvisorIsMonthly,
+        prepayAdvFcOverride,
+        prepayAdvFeeOverride
+    ) {
+        LoanStrategyEngine.advisePrepayNext(
+            loans = uiState.loans,
+            rateChanges = uiState.loanRateChanges,
+            extraAmount = prepayAdvAmt,
+            isMonthly = prepayAdvisorIsMonthly,
+            foreclosureChargePctOverride = prepayAdvFcOverride,
+            processingFeeOverride = prepayAdvFeeOverride
         )
     }
     val merchantRows = remember(uiState.transactions) {
@@ -442,13 +476,90 @@ fun FinancialToolsSheet(
                                     }
                                 }
                             }
-                            if (subscriptionAnalysis.items.isEmpty()) {
+                            if (detectedSubscriptions.isNotEmpty()) {
+                                item(key = "subs_detected_header") {
+                                    val hikeCount = detectedSubscriptions.count { it.hasPriceIncrease }
+                                    FintechSectionHeader(
+                                        title = "Auto-Detected Recurring & Price Alerts (${detectedSubscriptions.size})",
+                                        subtitle = if (hikeCount > 0) "$hikeCount price increase(s) flagged from recent transactions"
+                                        else "Detected automatically from repeated transaction intervals"
+                                    )
+                                }
+                                items(detectedSubscriptions, key = { "det_sub_${it.merchantKey}" }) { det ->
+                                    FintechCard(
+                                        contentPadding = 14.dp,
+                                        cornerRadius = 18.dp,
+                                        borderColor = if (det.hasPriceIncrease) mc.warning.copy(alpha = 0.5f) else mc.dividerLine.copy(alpha = 0.72f)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(det.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        text = "${det.cadenceLabel} · ${det.occurrenceCount} charges · ~${MoneyUtils.displayMoney(det.monthlyEquivalent, uiState.currency, uiState.hideBalances)}/mo",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                        color = mc.mutedText
+                                                    )
+                                                }
+                                                Text(
+                                                    text = MoneyUtils.displayMoney(det.latestAmount, uiState.currency, uiState.hideBalances),
+                                                    style = MoneyTextStyles.rowAmount
+                                                )
+                                            }
+                                            if (det.hasPriceIncrease) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = mc.warning.copy(alpha = 0.14f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    val pctStr = det.priceChangePct?.let { " (+${it.toInt()}%)" } ?: ""
+                                                    Text(
+                                                        text = "Price increase detected: ${MoneyUtils.displayMoney(det.previousAmount, uiState.currency, uiState.hideBalances)} → ${MoneyUtils.displayMoney(det.latestAmount, uiState.currency, uiState.hideBalances)} (+${MoneyUtils.displayMoney(det.priceDelta, uiState.currency, uiState.hideBalances)}$pctStr)",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = mc.warning,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Last: ${MoneyUtils.formatDisplayDate(det.lastDateYmd)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                                if (det.isTrackedInRecurring) {
+                                                    Text("Tracked", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                                } else {
+                                                    OutlinedButton(
+                                                        onClick = { onTrackDetectedSubscription(det) },
+                                                        shape = CircleShape,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
+                                                        Text("Track Bill", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (subscriptionAnalysis.items.isEmpty() && detectedSubscriptions.isEmpty()) {
                                 item(key = "subs_empty") {
                                     FintechCard(contentPadding = 18.dp, cornerRadius = 18.dp) {
                                         Text("No active recurring bills, subscriptions, EMIs, or policies found.", color = mc.mutedText)
                                     }
                                 }
-                            } else {
+                            } else if (subscriptionAnalysis.items.isNotEmpty()) {
                                 items(subscriptionAnalysis.items, key = { it.id }) { item ->
                                     FintechCard(contentPadding = 14.dp, cornerRadius = 18.dp) {
                                         Row(
@@ -843,6 +954,152 @@ fun FinancialToolsSheet(
                         }
 
                         FinancialToolTab.DEBT_FREE -> {
+                            item(key = "prepay_next_advisor") {
+                                FintechCard(
+                                    contentPadding = 16.dp,
+                                    cornerRadius = 20.dp,
+                                    modifier = Modifier.testTag("prepay_next_advisor_card")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "\"Prepay Next\" Advisor",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Ranks active loans by effective interest rate and compares interest & months saved.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = mc.mutedText
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilterChip(
+                                                selected = !prepayAdvisorIsMonthly,
+                                                onClick = { prepayAdvisorIsMonthly = false },
+                                                label = { Text("One-time lump sum") },
+                                                modifier = Modifier.testTag("prepay_advisor_onetime_chip")
+                                            )
+                                            FilterChip(
+                                                selected = prepayAdvisorIsMonthly,
+                                                onClick = { prepayAdvisorIsMonthly = true },
+                                                label = { Text("Monthly extra") },
+                                                modifier = Modifier.testTag("prepay_advisor_monthly_chip")
+                                            )
+                                        }
+                                        MoneyTextField(
+                                            value = prepayAdvisorAmount,
+                                            onValueChange = { prepayAdvisorAmount = it },
+                                            label = if (prepayAdvisorIsMonthly) "Monthly extra (${uiState.currency})" else "One-time extra (${uiState.currency})",
+                                            keyboardType = KeyboardType.Decimal,
+                                            modifier = Modifier.testTag("prepay_advisor_amount_input")
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            MoneyTextField(
+                                                value = prepayAdvisorForeclosurePct,
+                                                onValueChange = { prepayAdvisorForeclosurePct = it },
+                                                label = "Foreclosure % (opt.)",
+                                                keyboardType = KeyboardType.Decimal,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            MoneyTextField(
+                                                value = prepayAdvisorProcFee,
+                                                onValueChange = { prepayAdvisorProcFee = it },
+                                                label = "Proc. fee (opt.)",
+                                                keyboardType = KeyboardType.Decimal,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+
+                                        if (prepayAdvice.rankedOptions.isEmpty()) {
+                                            Text(
+                                                text = prepayAdvice.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = mc.mutedText
+                                            )
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = prepayAdvice.summary,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                            prepayAdvice.rankedOptions.forEach { opt ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = if (opt.isBestChoice) mc.income.copy(alpha = 0.10f) else mc.surfacePill,
+                                                    border = if (opt.isBestChoice) BorderStroke(1.dp, mc.income.copy(alpha = 0.45f)) else null,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("prepay_advisor_option_${opt.loan.id}")
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = "#${opt.rankByRate} ${opt.loan.name} · ${String.format(Locale.US, "%.2f", opt.effectiveRatePct)}% p.a.",
+                                                                style = MaterialTheme.typography.titleSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.weight(1f),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            if (opt.isBestChoice) {
+                                                                Surface(
+                                                                    shape = CircleShape,
+                                                                    color = mc.income.copy(alpha = 0.2f)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "Best Choice",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = mc.income,
+                                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        ToolMetricRow(
+                                                            "Interest saved",
+                                                            MoneyUtils.displayMoney(opt.interestSaved, uiState.currency, uiState.hideBalances),
+                                                            if (opt.interestSaved > 0.0) mc.income else mc.mutedText
+                                                        )
+                                                        if (opt.feesPaid > 0.0) {
+                                                            ToolMetricRow(
+                                                                "Prepayment / proc. fees",
+                                                                "−${MoneyUtils.displayMoney(opt.feesPaid, uiState.currency, uiState.hideBalances)}",
+                                                                mc.danger
+                                                            )
+                                                            ToolMetricRow(
+                                                                "Net savings",
+                                                                MoneyUtils.displayMoney(opt.netSavings, uiState.currency, uiState.hideBalances),
+                                                                if (opt.netSavings >= 0.0) mc.income else mc.danger
+                                                            )
+                                                        }
+                                                        ToolMetricRow("Months saved", "${opt.monthsSaved} mos · Payoff ${opt.newPayoffDateLabel}")
+                                                        Text(opt.note, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             item(key = "debt_free_controls") {
                                 FintechCard(contentPadding = 16.dp, cornerRadius = 20.dp) {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

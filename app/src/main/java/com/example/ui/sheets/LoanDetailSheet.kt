@@ -36,10 +36,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.LoanEntity
+import com.example.data.LoanRateChangeEntity
 import com.example.data.TransactionEntity
 import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.LoanStrategyEngine
 import com.example.domain.MoneyUtils
 import com.example.ui.components.AnimatedProgressBar
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PillChip
 import com.example.ui.components.PrimaryActionButton
@@ -58,29 +61,74 @@ fun LoanDetailSheetContent(
     currency: String,
     hideBalances: Boolean,
     transactions: List<TransactionEntity> = emptyList(),
+    rateChanges: List<LoanRateChangeEntity> = emptyList(),
+    onAddRateChange: (effectiveDateYmd: String, newRatePct: Double, note: String) -> Unit = { _, _, _ -> },
+    onDeleteRateChange: (Long) -> Unit = {},
     onPayEmi: () -> Unit,
     onEditLoan: () -> Unit,
     onClose: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
-    val breakdown = remember(loan) {
-        MoneyUtils.calculateLoanBreakdown(
+    val loanRateChanges = remember(rateChanges, loan.id) {
+        rateChanges.filter { it.loanId == loan.id }
+            .sortedWith(compareBy<LoanRateChangeEntity> { it.effectiveDateYmd }.thenBy { it.id })
+    }
+    val effectiveRate = remember(loan, loanRateChanges) {
+        LoanStrategyEngine.resolveEffectiveRatePct(loan, loanRateChanges)
+    }
+    val futureScheduleSim = remember(loan, loanRateChanges) {
+        LoanStrategyEngine.simulateFutureSchedule(loan, loanRateChanges)
+    }
+    val breakdown = remember(loan, effectiveRate, futureScheduleSim) {
+        val base = MoneyUtils.calculateLoanBreakdown(
             originalAmount = loan.originalAmount,
             outstanding = loan.outstanding,
             emi = loan.emi,
-            annualRatePct = loan.interestRate
+            annualRatePct = effectiveRate
         )
+        if (loan.outstanding > 0.01 && futureScheduleSim.emiCoversInterest) {
+            base.copy(
+                monthsRemaining = futureScheduleSim.months,
+                remainingInterest = futureScheduleSim.totalInterest,
+                totalRemainingPayable = MoneyUtils.addMoney(loan.outstanding, futureScheduleSim.totalInterest),
+                payoffDateLabel = futureScheduleSim.payoffDateLabel,
+                tenureLabel = MoneyUtils.formatMonthsAsYearsMonths(futureScheduleSim.months)
+            )
+        } else base
     }
     val due = remember(loan.dueDay) { MoneyUtils.dueInfo(loan.dueDay) }
 
-    // Prepayment simulator input
+    // Side-by-side prepayment simulator + optional fees
     var extraInput by remember(loan.id) { mutableStateOf("") }
+    var foreclosurePctInput by remember(loan.id, loan.foreclosureChargePct) {
+        mutableStateOf(if (loan.foreclosureChargePct > 0.0) loan.foreclosureChargePct.toString() else "")
+    }
+    var processingFeeInput by remember(loan.id, loan.processingFee) {
+        mutableStateOf(if (loan.processingFee > 0.0) loan.processingFee.toString() else "")
+    }
     val extraVal = MoneyUtils.parseDecimalInput(extraInput) ?: 0.0
-    val prepayImpact = remember(loan, extraVal) {
+    val foreclosurePctVal = MoneyUtils.parseDecimalInput(foreclosurePctInput)?.coerceAtLeast(0.0) ?: 0.0
+    val processingFeeVal = MoneyUtils.parseDecimalInput(processingFeeInput)?.coerceAtLeast(0.0) ?: 0.0
+    val sideBySidePrepay = remember(loan, loanRateChanges, extraVal, foreclosurePctVal, processingFeeVal) {
         if (extraVal > 0.0 && loan.outstanding > 0.0) {
-            MoneyUtils.simulateLoanPrepayment(loan.outstanding, loan.emi, loan.interestRate, extraVal)
+            LoanStrategyEngine.comparePrepaymentModes(
+                loan = loan,
+                extraAmount = extraVal,
+                rateChanges = loanRateChanges,
+                foreclosureChargePct = foreclosurePctVal,
+                processingFee = processingFeeVal
+            )
         } else null
     }
+    val overlaySchedule = remember(loan, transactions, loanRateChanges) {
+        LoanStrategyEngine.buildAmortizationOverlay(loan, transactions, loanRateChanges)
+    }
+    var showFullAmortization by remember(loan.id) { mutableStateOf(false) }
+    var showAddRateForm by remember(loan.id) { mutableStateOf(false) }
+    var rateChangeDate by remember(loan.id) { mutableStateOf(MoneyUtils.todayYmd()) }
+    var rateChangeValue by remember(loan.id, effectiveRate) { mutableStateOf(effectiveRate.toString()) }
+    var rateChangeNote by remember(loan.id) { mutableStateOf("") }
+    var rateChangeErr by remember { mutableStateOf("") }
 
     val remPctStr = String.format(Locale.US, "%.1f%%", breakdown.remainingPct)
     val paidPctStr = String.format(Locale.US, "%.1f%%", breakdown.paidPct)
@@ -158,7 +206,7 @@ fun LoanDetailSheetContent(
                 Text(
                     text = buildString {
                         append("EMI ${MoneyUtils.displayMoney(loan.emi, currency, hideBalances)}")
-                        if (loan.interestRate > 0.0) append(" · ${loan.interestRate}% p.a.")
+                        if (effectiveRate > 0.0) append(" · $effectiveRate% p.a.")
                         if (loan.outstanding > 0.01) append(" · ${due.label.substringBefore(" ·")}")
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -602,8 +650,8 @@ fun LoanDetailSheetContent(
             }
         }
 
-        // Interactive Prepayment Savings Simulator
-        if (loan.outstanding > 0.01 && breakdown.emiCoversInterest && loan.interestRate > 0.0) {
+        // Interactive Side-by-Side Prepayment Choice Simulator (Reduce Tenure vs Reduce EMI + Fees)
+        if (loan.outstanding > 0.01 && breakdown.emiCoversInterest && effectiveRate >= 0.0) {
             val quickPrepay = remember(loan.emi, loan.outstanding) {
                 listOf(
                     "1× EMI" to MoneyUtils.round2(loan.emi),
@@ -642,7 +690,7 @@ fun LoanDetailSheetContent(
                             )
                         }
                         Text(
-                            text = "Prepayment savings simulator",
+                            text = "Prepayment strategy: Reduce Tenure vs Reduce EMI",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = OutfitDisplay,
                                 fontWeight = FontWeight.Bold
@@ -651,7 +699,7 @@ fun LoanDetailSheetContent(
                         )
                     }
                     Text(
-                        text = "See how much extra interest & time a one-time prepayment saves you.",
+                        text = "Compare keeping EMI constant (cuts tenure) vs lowering EMI (keeps payoff date), including fees.",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
@@ -677,28 +725,257 @@ fun LoanDetailSheetContent(
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.testTag("loan_prepay_sim_input")
                     )
-                    if (prepayImpact != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = mc.income.copy(alpha = 0.16f),
-                            modifier = Modifier.fillMaxWidth()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MoneyTextField(
+                            value = foreclosurePctInput,
+                            onValueChange = { foreclosurePctInput = it },
+                            label = "Foreclosure %",
+                            placeholder = "0",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f).testTag("loan_foreclosure_pct_input")
+                        )
+                        MoneyTextField(
+                            value = processingFeeInput,
+                            onValueChange = { processingFeeInput = it },
+                            label = "Processing fee ($currency)",
+                            placeholder = "0",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f).testTag("loan_processing_fee_input")
+                        )
+                    }
+                    if (sideBySidePrepay != null) {
+                        val rt = sideBySidePrepay.reduceTenure
+                        val re = sideBySidePrepay.reduceEmi
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max)
+                                .testTag("prepay_side_by_side_row"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            Surface(
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.cardBackground,
+                                border = BorderStroke(1.dp, mc.income.copy(alpha = 0.45f))
                             ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Reduce Tenure",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.income
+                                    )
+                                    Text(
+                                        text = "${rt.monthsSaved} mo cut · ${rt.newPayoffDateLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "EMI stays ${MoneyUtils.displayMoney(rt.newEmi, currency, hideBalances, compact = true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                    HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+                                    Text(
+                                        text = "Gross saved: ${MoneyUtils.displayMoney(rt.grossInterestSaved, currency, hideBalances, compact = true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                    if (rt.totalFees > 0.0) {
+                                        Text(
+                                            text = "Fees: -${MoneyUtils.displayMoney(rt.totalFees, currency, hideBalances, compact = true)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.danger
+                                        )
+                                    }
+                                    Text(
+                                        text = "Net: ${MoneyUtils.displayMoney(rt.netSavings, currency, hideBalances)}",
+                                        style = MoneyTextStyles.rowAmount.copy(fontSize = 14.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (rt.netSavings >= 0.0) mc.income else mc.danger
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = mc.cardBackground,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Reduce EMI",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "New EMI ${MoneyUtils.displayMoney(re.newEmi, currency, hideBalances, compact = true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "-${MoneyUtils.displayMoney(re.monthlyEmiReduction, currency, hideBalances, compact = true)}/mo · ${re.newMonths} mo",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                    HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.5f))
+                                    Text(
+                                        text = "Gross saved: ${MoneyUtils.displayMoney(re.grossInterestSaved, currency, hideBalances, compact = true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.mutedText
+                                    )
+                                    if (re.totalFees > 0.0) {
+                                        Text(
+                                            text = "Fees: -${MoneyUtils.displayMoney(re.totalFees, currency, hideBalances, compact = true)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.danger
+                                        )
+                                    }
+                                    Text(
+                                        text = "Net: ${MoneyUtils.displayMoney(re.netSavings, currency, hideBalances)}",
+                                        style = MoneyTextStyles.rowAmount.copy(fontSize = 14.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (re.netSavings >= 0.0) MaterialTheme.colorScheme.primary else mc.danger
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Interest Rate History Card
+        Surface(
+            modifier = Modifier.fillMaxWidth().testTag("loan_rate_history_card"),
+            shape = RoundedCornerShape(22.dp),
+            color = mc.surfacePill,
+            border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.6f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Floating Rate History",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = OutfitDisplay,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Text(
+                            text = "Active rate: $effectiveRate% p.a. (base ${loan.interestRate}%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mc.mutedText
+                        )
+                    }
+                    TextButton(
+                        onClick = { showAddRateForm = !showAddRateForm },
+                        modifier = Modifier.testTag("toggle_add_rate_change_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (showAddRateForm) Icons.Rounded.Close else Icons.Rounded.Add,
+                            contentDescription = "Add rate change",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (showAddRateForm) "Close" else "Add change")
+                    }
+                }
+                if (showAddRateForm) {
+                    DatePickerField(
+                        dateYmd = rateChangeDate,
+                        onDateSelected = { rateChangeDate = it; rateChangeErr = "" },
+                        label = "Effective date",
+                        placeholder = "DD-MM-YYYY"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MoneyTextField(
+                            value = rateChangeValue,
+                            onValueChange = { rateChangeValue = it; rateChangeErr = "" },
+                            label = "New rate % p.a.",
+                            placeholder = "8.75",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f).testTag("rate_change_value_input")
+                        )
+                        MoneyTextField(
+                            value = rateChangeNote,
+                            onValueChange = { rateChangeNote = it },
+                            label = "Note (optional)",
+                            placeholder = "Repo cut",
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    }
+                    if (rateChangeErr.isNotBlank()) {
+                        Text(rateChangeErr, style = MaterialTheme.typography.labelSmall, color = mc.danger)
+                    }
+                    Button(
+                        onClick = {
+                            val parsedRate = MoneyUtils.parseDecimalInput(rateChangeValue)
+                            if (parsedRate == null || parsedRate < 0.0 || parsedRate > 100.0) {
+                                rateChangeErr = "Enter a valid rate between 0% and 100%."
+                            } else {
+                                onAddRateChange(rateChangeDate.ifBlank { MoneyUtils.todayYmd() }, parsedRate, rateChangeNote.trim())
+                                showAddRateForm = false
+                                rateChangeNote = ""
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().testTag("save_rate_change_btn")
+                    ) {
+                        Text("Save Rate Change (Recomputes Future Only)")
+                    }
+                }
+                if (loanRateChanges.isEmpty()) {
+                    Text(
+                        text = "No floating rate changes logged. Past EMI transactions are never modified when rates change.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.mutedText
+                    )
+                } else {
+                    loanRateChanges.forEach { rc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(mc.cardBackground.copy(alpha = 0.6f))
+                                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "You save ${MoneyUtils.displayMoney(prepayImpact.interestSaved, currency, hideBalances)} in interest!",
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontFamily = OutfitDisplay,
-                                        fontWeight = FontWeight.ExtraBold
-                                    ),
-                                    color = mc.income
-                                )
-                                Text(
-                                    text = "${prepayImpact.monthsSaved} ${if (prepayImpact.monthsSaved == 1) "month" else "months"} cut off · New payoff: ${prepayImpact.newPayoffDateLabel}",
+                                    text = "${rc.newAnnualRatePct}% p.a. from ${MoneyUtils.formatDisplayDate(rc.effectiveDateYmd)}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (rc.note.isNotBlank()) {
+                                    Text(rc.note, style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                }
+                            }
+                            IconButton(
+                                onClick = { onDeleteRateChange(rc.id) },
+                                modifier = Modifier.testTag("delete_rate_change_${rc.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete rate change",
+                                    tint = mc.mutedText,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -707,10 +984,19 @@ fun LoanDetailSheetContent(
             }
         }
 
-        // Upcoming 6-Month EMI Amortization Schedule (Strictly Right-Aligned Numeric Columns)
-        if (breakdown.upcomingSchedule.isNotEmpty()) {
+        // Amortization View: Planned Schedule Overlaid with Actual Payments (Current Month Highlighted)
+        if (overlaySchedule.isNotEmpty()) {
+            val displayRows = remember(overlaySchedule, showFullAmortization) {
+                if (showFullAmortization) overlaySchedule
+                else {
+                    val curIdx = overlaySchedule.indexOfFirst { it.isCurrentMonth }.coerceAtLeast(0)
+                    val from = (curIdx - 3).coerceAtLeast(0)
+                    val to = (from + 12).coerceAtMost(overlaySchedule.size)
+                    overlaySchedule.subList(from, to)
+                }
+            }
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("loan_amortization_overlay_card"),
                 shape = RoundedCornerShape(22.dp),
                 color = mc.surfacePill,
                 border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.6f))
@@ -719,14 +1005,32 @@ fun LoanDetailSheetContent(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Upcoming EMI schedule (next ${breakdown.upcomingSchedule.size} months)",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = OutfitDisplay,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Amortization (Planned vs Actual)",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = OutfitDisplay,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Current month highlighted · Actual EMIs overlaid",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.mutedText
+                            )
+                        }
+                        if (overlaySchedule.size > 12) {
+                            TextButton(onClick = { showFullAmortization = !showFullAmortization }) {
+                                Text(if (showFullAmortization) "Compact" else "All (${overlaySchedule.size})")
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(
                         modifier = Modifier
@@ -739,7 +1043,7 @@ fun LoanDetailSheetContent(
                             style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
                             color = mc.mutedText,
                             textAlign = TextAlign.Start,
-                            modifier = Modifier.weight(0.95f)
+                            modifier = Modifier.weight(1.05f)
                         )
                         Text(
                             text = "PRINCIPAL",
@@ -760,53 +1064,95 @@ fun LoanDetailSheetContent(
                             style = MoneyTextStyles.sectionOverline.copy(fontSize = 9.5.sp),
                             color = mc.mutedText,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1.1f)
+                            modifier = Modifier.weight(1.05f)
                         )
                     }
                     HorizontalDivider(color = mc.dividerLine, thickness = 0.8.dp)
-                    breakdown.upcomingSchedule.forEachIndexed { idx, row ->
-                        val rowBg = if (idx % 2 == 0) mc.cardBackground.copy(alpha = 0.55f) else Color.Transparent
-                        Row(
+                    displayRows.forEachIndexed { idx, row ->
+                        val hasActual = row.actualPayment != null
+                        val prinDisplay = row.actualPrincipal ?: row.plannedPrincipal
+                        val intDisplay = row.actualInterest ?: row.plannedInterest
+                        val rowBg = when {
+                            row.isCurrentMonth -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            hasActual -> mc.income.copy(alpha = 0.08f)
+                            idx % 2 == 0 -> mc.cardBackground.copy(alpha = 0.55f)
+                            else -> Color.Transparent
+                        }
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(rowBg)
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .then(
+                                    if (row.isCurrentMonth) Modifier.testTag("amortization_current_month_row") else Modifier
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = rowBg,
+                            border = if (row.isCurrentMonth) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null
                         ) {
-                            Text(
-                                text = row.monthLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Start,
-                                maxLines = 1,
-                                modifier = Modifier.weight(0.95f)
-                            )
-                            Text(
-                                text = MoneyUtils.displayMoney(row.principalPart, currency, hideBalances, compact = true),
-                                style = MoneyTextStyles.loanTableNumber,
-                                color = mc.income,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = MoneyUtils.displayMoney(row.interestPart, currency, hideBalances, compact = true),
-                                style = MoneyTextStyles.loanTableNumber,
-                                color = warmAmber,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = MoneyUtils.displayMoney(row.endingBalance, currency, hideBalances, compact = true),
-                                style = MoneyTextStyles.loanTableNumber.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1.1f)
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1.05f)) {
+                                        Text(
+                                            text = row.monthLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (row.isCurrentMonth) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (row.isCurrentMonth) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        val tagText = when {
+                                            row.isCurrentMonth && hasActual -> "NOW · PAID"
+                                            row.isCurrentMonth -> "CURRENT"
+                                            hasActual -> "PAID"
+                                            else -> "${row.appliedRatePct}%"
+                                        }
+                                        Text(
+                                            text = tagText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = when {
+                                                row.isCurrentMonth -> MaterialTheme.colorScheme.primary
+                                                hasActual -> mc.income
+                                                else -> mc.mutedText
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        text = MoneyUtils.displayMoney(prinDisplay, currency, hideBalances, compact = true),
+                                        style = MoneyTextStyles.loanTableNumber,
+                                        color = mc.income,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = MoneyUtils.displayMoney(intDisplay, currency, hideBalances, compact = true),
+                                        style = MoneyTextStyles.loanTableNumber,
+                                        color = warmAmber,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = MoneyUtils.displayMoney(row.plannedEndingBalance, currency, hideBalances, compact = true),
+                                        style = MoneyTextStyles.loanTableNumber.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1.05f)
+                                    )
+                                }
+                                if (hasActual) {
+                                    Text(
+                                        text = "Actual paid ${MoneyUtils.displayMoney(row.actualPayment!!, currency, hideBalances)} on ${MoneyUtils.formatDisplayDate(row.actualDateYmd ?: "")}${if (row.actualIsEstimated) " (est. split)" else ""}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = mc.mutedText
+                                    )
+                                }
+                            }
                         }
                     }
                 }

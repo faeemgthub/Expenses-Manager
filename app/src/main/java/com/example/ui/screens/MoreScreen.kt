@@ -16,16 +16,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.BackupPreviewSummary
 import com.example.data.TransferEntity
 import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.BiometricAuthHelper
+import com.example.domain.CrashLogManager
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
@@ -55,6 +58,8 @@ fun MoreScreen(
     onSaveCategory: (String?, String, String, String) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onSetCategoryBudget: (String, Double) -> Unit,
+    onSetCategoryBudgetDetailed: (String, Double, Boolean?, String?) -> Unit = { name, lim, _, _ -> onSetCategoryBudget(name, lim) },
+    onApplyStarter503020Budgets: (com.example.domain.StarterBudget503020Suggestion) -> Unit = {},
     onAddRecurring: (String, Double, String, Int, Boolean, Boolean) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     onScanReceipt: () -> Unit = {},
@@ -81,13 +86,31 @@ fun MoreScreen(
     resumeCounter: Int,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onAddHomeWidget: () -> Unit,
+    onAddUpcomingDuesWidget: () -> Unit = {},
     onSetRecurringRemindersEnabled: (Boolean) -> Unit,
     onSetRecurringReminderHour: (Int) -> Unit,
     onTestRecurringReminder: () -> Unit,
+    onSaveItemReminderConfig: (com.example.domain.ItemReminderConfig) -> Unit = {},
+    onSetBudgetAlertsEnabled: (Boolean) -> Unit = {},
+    onSetDailySummaryEnabled: (Boolean) -> Unit = {},
+    onSetDailySummaryHour: (Int) -> Unit = {},
+    onRescheduleAllReminders: () -> Unit = {},
     onOpenFamilyVault: () -> Unit = {},
     onOpenFinancialTools: () -> Unit = {},
     onEditTransfer: (TransferEntity) -> Unit = {},
     onVerifyBackup: ((String, String, (Result<BackupPreviewSummary>) -> Unit) -> Unit)? = null,
+    onSaveImportProfile: (com.example.data.ImportProfileEntity) -> Unit = {},
+    onDeleteImportProfile: (Long) -> Unit = {},
+    onCommitStatementImportBatch: (
+        List<com.example.domain.StatementRowCandidate>,
+        String,
+        String,
+        String,
+        String,
+        Boolean,
+        () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUndoImportBatch: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val mc = LocalMoneyColors.current
@@ -128,6 +151,7 @@ fun MoreScreen(
         else -> "System"
     }
     val hasUpdate = uiState.updateInfo?.hasUpdate == true
+    val crashLogCount = remember(resumeCounter, sheet) { CrashLogManager.readEntries(context).size }
     val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
         val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
         raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
@@ -443,11 +467,37 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.Widgets,
-                    title = "Home Screen Widget",
-                    subtitle = "Pin today's spend & quick add",
+                    title = stringResource(R.string.more_widget_overview_title),
+                    subtitle = stringResource(R.string.more_widget_overview_subtitle),
                     iconTint = mc.income,
                     onClick = onAddHomeWidget,
                     modifier = Modifier.testTag("more_row_widget")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.EventNote,
+                    title = stringResource(R.string.more_widget_dues_title),
+                    subtitle = stringResource(R.string.more_widget_dues_subtitle),
+                    iconTint = mc.warning,
+                    onClick = onAddUpcomingDuesWidget,
+                    modifier = Modifier.testTag("more_row_dues_widget")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.Translate,
+                    title = stringResource(R.string.more_language_title),
+                    subtitle = stringResource(R.string.more_language_subtitle),
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val intent = android.content.Intent(
+                                android.provider.Settings.ACTION_APP_LOCALE_SETTINGS,
+                                android.net.Uri.fromParts("package", context.packageName, null)
+                            )
+                            runCatching { context.startActivity(intent) }
+                        }
+                    },
+                    modifier = Modifier.testTag("more_row_language")
                 )
             }
         }
@@ -466,6 +516,26 @@ fun MoreScreen(
                     badgeColor = if (hasUpdate) MaterialTheme.colorScheme.primary else mc.income,
                     onClick = { sheet = MoreSheetState.AppUpdates },
                     modifier = Modifier.testTag("more_row_updates")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.NewReleases,
+                    title = "What's New & Release Notes",
+                    subtitle = "Version highlights, build info, and signing fingerprint",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { sheet = MoreSheetState.ReleaseNotes },
+                    modifier = Modifier.testTag("more_row_release_notes")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.BugReport,
+                    title = "Crash Logs & Diagnostics",
+                    subtitle = "Offline sanitized crash history with sensitive data redacted",
+                    iconTint = if (crashLogCount > 0) mc.warning else mc.income,
+                    badgeText = if (crashLogCount > 0) "$crashLogCount logged" else "Clean",
+                    badgeColor = if (crashLogCount > 0) mc.warning else mc.income,
+                    onClick = { sheet = MoreSheetState.CrashLogs },
+                    modifier = Modifier.testTag("more_row_crash_logs")
                 )
                 FintechHairlineDivider()
                 Row(
@@ -517,6 +587,8 @@ fun MoreScreen(
         onSaveCategory = onSaveCategory,
         onDeleteCategory = onDeleteCategory,
         onSetCategoryBudget = onSetCategoryBudget,
+        onSetCategoryBudgetDetailed = onSetCategoryBudgetDetailed,
+        onApplyStarter503020Budgets = onApplyStarter503020Budgets,
         onAddRecurring = onAddRecurring,
         onDeleteRecurring = onDeleteRecurring,
         onPickCsvFile = onPickCsvFile,
@@ -541,6 +613,16 @@ fun MoreScreen(
         onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
         onSetRecurringRemindersEnabled = onSetRecurringRemindersEnabled,
         onSetRecurringReminderHour = onSetRecurringReminderHour,
-        onTestRecurringReminder = onTestRecurringReminder
+        onTestRecurringReminder = onTestRecurringReminder,
+        onSaveItemReminderConfig = onSaveItemReminderConfig,
+        onSetBudgetAlertsEnabled = onSetBudgetAlertsEnabled,
+        onSetDailySummaryEnabled = onSetDailySummaryEnabled,
+        onSetDailySummaryHour = onSetDailySummaryHour,
+        onRescheduleAllReminders = onRescheduleAllReminders,
+        onScanReceipt = onScanReceipt,
+        onSaveImportProfile = onSaveImportProfile,
+        onDeleteImportProfile = onDeleteImportProfile,
+        onCommitStatementImportBatch = onCommitStatementImportBatch,
+        onUndoImportBatch = onUndoImportBatch
     )
 }

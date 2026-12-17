@@ -2,14 +2,28 @@
     <string name="app_name">Expense Manager</string>
     <string name="nav_title_money">Money</string>
     <string name="tab_spend">Spend</string>
+    <string name="tab_activity">Activity</string>
     <string name="tab_debts">Debts</string>
     <string name="tab_insights">Insights</string>
     <string name="tab_more">More</string>
     <string name="action_add">Add</string>
+    <string name="action_close">Close</string>
+    <string name="nav_back">Back</string>
     <string name="search_hint">Search note, category, mode or #tag</string>
     <string name="spent_this_month">Spent this month</string>
     <string name="privacy_notice">Data stays on this device. No ads, no tracking.</string>
     <string name="pdf_footer">Generated offline by Expense Manager · 100% Private Local Data</string>
+
+    <!-- App Shortcuts & Quick Settings Tile -->
+    <string name="shortcut_add_expense_short">Add Expense</string>
+    <string name="shortcut_add_expense_long">Add a new expense</string>
+    <string name="shortcut_add_income_short">Add Income</string>
+    <string name="shortcut_add_income_long">Add a new income</string>
+    <string name="shortcut_scan_receipt_short">Scan Receipt</string>
+    <string name="shortcut_scan_receipt_long">Scan receipt via OCR</string>
+    <string name="tile_quick_add_label">Add Expense</string>
+
+    <!-- Money Overview Widget -->
     <string name="widget_today_spend_label">Money Overview</string>
     <string name="widget_today_spend_desc">Interactive Money Overview with Available, Bank &amp; Cash balances, Income, Expenses, Dues, Today\'s Spending, privacy toggle, and quick actions.</string>
     <string name="widget_cd_available_balance">Open Home financial overview</string>
@@ -24,4 +38,21 @@
     <string name="widget_cd_add_card">Add Credit Card</string>
     <string name="widget_cd_refresh">Refresh widget data</string>
     <string name="widget_cd_toggle_visibility">Toggle hide or show balances</string>
+
+    <!-- Upcoming Dues Widget -->
+    <string name="widget_upcoming_dues_label">Upcoming Dues</string>
+    <string name="widget_upcoming_dues_desc">Track upcoming EMIs, credit card bills, insurance renewals, and recurring bills directly from your home screen.</string>
+    <string name="widget_upcoming_dues_header">UPCOMING DUES</string>
+    <string name="widget_upcoming_dues_all_caught_up">All dues settled for this month</string>
+    <string name="widget_upcoming_dues_view_all">Commitments</string>
+    <string name="widget_upcoming_dues_quick_add">Quick Add</string>
+
+    <!-- More / Settings & Widget Pinning -->
+    <string name="more_title">More</string>
+    <string name="more_widget_overview_title">Money Overview Widget</string>
+    <string name="more_widget_overview_subtitle">Pin today\'s spend &amp; quick add</string>
+    <string name="more_widget_dues_title">Upcoming Dues Widget</string>
+    <string name="more_widget_dues_subtitle">Pin upcoming EMIs, card bills &amp; renewals</string>
+    <string name="more_language_title">App Language</string>
+    <string name="more_language_subtitle">English / हिन्दी · Follow system or choose per app</string>
 </resources>

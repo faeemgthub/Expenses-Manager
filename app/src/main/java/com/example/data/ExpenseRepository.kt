@@ -47,6 +47,12 @@ class ExpenseRepository(
     val reconciliations: Flow<List<AccountReconciliationEntity>> = dao.observeReconciliations()
     val netWorthSnapshots: Flow<List<NetWorthSnapshotEntity>> = dao.observeNetWorthSnapshots()
     val assets: Flow<List<AssetEntity>> = dao.observeAssets()
+    val loanRateChanges: Flow<List<LoanRateChangeEntity>> = dao.observeLoanRateChanges()
+    val splitGroups: Flow<List<SplitGroupEntity>> = dao.observeSplitGroups()
+    val splitExpenses: Flow<List<SplitExpenseEntity>> = dao.observeSplitExpenses()
+    val splitShares: Flow<List<SplitShareEntity>> = dao.observeSplitShares()
+    val importProfiles: Flow<List<ImportProfileEntity>> = dao.observeImportProfiles()
+    val importBatches: Flow<List<ImportBatchEntity>> = dao.observeImportBatches()
     val preferences: Flow<AppPreferences> = prefs.preferencesFlow
 
     suspend fun initializeAndRunRecurring() = withContext(Dispatchers.IO) {
@@ -495,6 +501,94 @@ class ExpenseRepository(
         added
     }
 
+    suspend fun saveImportProfile(profile: ImportProfileEntity): Long = withContext(Dispatchers.IO) {
+        val targetId = if (profile.id > 0L) profile.id else IdGenerator.nextId()
+        dao.upsertImportProfile(
+            profile.copy(
+                id = targetId,
+                name = profile.name.trim().ifBlank { "Bank Profile" },
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        targetId
+    }
+
+    suspend fun deleteImportProfile(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteImportProfile(id)
+    }
+
+    /**
+     * Atomically commits a confirmed Statement Import batch:
+     * - Stamps [batchId] on every imported transaction for exact one-tap batch reversal
+     * - Optionally updates the target account/card balance when [applyToAccountBalance] is enabled
+     * - Records an [ImportBatchEntity] audit summary
+     */
+    suspend fun commitImportBatch(
+        candidates: List<com.example.domain.StatementRowCandidate>,
+        accountKey: String,
+        profileName: String,
+        sourceType: String,
+        fileName: String,
+        applyToAccountBalance: Boolean
+    ): ImportBatchEntity? = withContext(Dispatchers.IO) {
+        val selected = candidates.filter { it.selected && it.amount > 0.005 }
+        if (selected.isEmpty()) return@withContext null
+
+        val batchId = IdGenerator.nextId()
+        val now = System.currentTimeMillis()
+        val txs = com.example.domain.StatementImportEngine.buildTransactionsForImport(
+            candidates = selected,
+            accountKey = accountKey,
+            batchId = batchId
+        )
+        val batchTotal = MoneyUtils.round2(txs.sumOf { it.amount })
+        val batch = ImportBatchEntity(
+            id = batchId,
+            profileName = profileName.trim().ifBlank { "Default" },
+            sourceType = sourceType,
+            fileName = fileName.trim().ifBlank { "Statement" },
+            accountKey = accountKey,
+            rowCount = txs.size,
+            totalAmount = batchTotal,
+            appliedToAccountBalance = applyToAccountBalance && accountKey.isNotBlank(),
+            importedAt = now
+        )
+
+        runAtomic {
+            val cats = dao.getAllCategories().map { it.name }.toSet()
+            val cleanTxs = txs.map { tx ->
+                val validCat = if (tx.isIncome) "Income" else if (tx.category in cats) tx.category else "Other"
+                tx.copy(category = validCat)
+            }
+            dao.upsertTransactions(cleanTxs)
+            if (batch.appliedToAccountBalance) {
+                cleanTxs.forEach { tx -> applyTxBalanceEffect(tx, 1) }
+            }
+            dao.upsertImportBatch(batch)
+        }
+        batch
+    }
+
+    /**
+     * Reverses an entire committed statement import batch atomically:
+     * removes all transactions belonging to [batchId], reverses any account/card balance impact,
+     * and deletes the batch metadata record.
+     */
+    suspend fun undoImportBatch(batchId: Long): Int = withContext(Dispatchers.IO) {
+        var removedCount = 0
+        runAtomic {
+            val batch = dao.getImportBatchById(batchId)
+            val txs = dao.getTransactionsByImportBatch(batchId)
+            removedCount = txs.size
+            if (batch?.appliedToAccountBalance == true) {
+                txs.forEach { tx -> applyTxBalanceEffect(tx, -1) }
+            }
+            dao.deleteTransactionsByImportBatch(batchId)
+            dao.deleteImportBatch(batchId)
+        }
+        removedCount
+    }
+
     suspend fun recordSplit(
         note: String,
         date: String,
@@ -686,7 +780,24 @@ class ExpenseRepository(
     }
 
     suspend fun deleteLoan(id: Long) = withContext(Dispatchers.IO) {
-        dao.deleteLoan(id)
+        runAtomic {
+            dao.deleteRateChangesForLoan(id)
+            dao.deleteLoan(id)
+        }
+    }
+
+    suspend fun saveLoanRateChange(change: LoanRateChangeEntity) = withContext(Dispatchers.IO) {
+        val cleaned = change.copy(
+            id = if (change.id > 0L) change.id else IdGenerator.nextId(),
+            effectiveDateYmd = change.effectiveDateYmd.trim().take(10).ifBlank { MoneyUtils.todayYmd() },
+            newAnnualRatePct = MoneyUtils.round2(max(0.0, change.newAnnualRatePct)),
+            note = change.note.trim()
+        )
+        dao.upsertLoanRateChange(cleaned)
+    }
+
+    suspend fun deleteLoanRateChange(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteLoanRateChange(id)
     }
 
     suspend fun saveInsurance(insurance: InsuranceEntity) = withContext(Dispatchers.IO) {
@@ -764,9 +875,14 @@ class ExpenseRepository(
                 return@runAtomic
             }
 
+            val activeRatePct = com.example.domain.LoanStrategyEngine.resolveEffectiveRatePct(
+                loan = freshLoan,
+                rateChanges = dao.getRateChangesForLoan(freshLoan.id),
+                asOfYmd = txDate
+            )
             val split = BalanceLedgerCalculator.computeLoanEmiSplit(
                 balanceBefore = freshLoan.outstanding,
-                annualRate = freshLoan.interestRate,
+                annualRate = activeRatePct,
                 emiAmount = safeEmi,
                 manualInterestOverride = manualInterestAmount
             )
@@ -798,7 +914,7 @@ class ExpenseRepository(
                 category = "Bills",
                 isIncome = false,
                 note = "EMI – ${freshLoan.name}",
-                tags = "emi,loan:${freshLoan.id},bal_before:$balanceBefore,bal_after:$balanceAfterEmi,rate:${freshLoan.interestRate},$interestSourceTag",
+                tags = "emi,loan:${freshLoan.id},bal_before:$balanceBefore,bal_after:$balanceAfterEmi,rate:$activeRatePct,$interestSourceTag",
                 date = txDate,
                 paymentMode = resolvedPm.ifBlank { "Bank" },
                 txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
@@ -969,6 +1085,296 @@ class ExpenseRepository(
         }
     }
 
+    // ============================================================
+    // TRIP & HOUSEHOLD SPLITS
+    // ============================================================
+
+    suspend fun saveSplitGroup(
+        id: Long? = null,
+        name: String,
+        groupType: String,
+        members: List<String>,
+        selfMemberName: String = "Me"
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Group name cannot be empty" }
+        val existing = id?.let { dao.getSplitGroupById(it) }
+        val targetId = existing?.id ?: IdGenerator.nextId()
+        val selfClean = selfMemberName.trim().ifBlank { "Me" }
+        val csv = com.example.domain.SplitGroupEngine.formatMembersCsv(members, selfClean)
+        dao.upsertSplitGroup(
+            SplitGroupEntity(
+                id = targetId,
+                name = cleanName,
+                groupType = com.example.domain.SplitGroupType.fromCode(groupType).code,
+                selfMemberName = selfClean,
+                membersCsv = csv,
+                isArchived = existing?.isArchived ?: false,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+        )
+        targetId
+    }
+
+    suspend fun deleteSplitGroup(groupId: Long) = withContext(Dispatchers.IO) {
+        runAtomic {
+            val allTxsById = dao.getAllTransactions().associateBy { it.id }
+            val expenses = dao.getSplitExpensesForGroup(groupId)
+            expenses.forEach { exp ->
+                exp.linkedTxIdsCsv.split(",")
+                    .mapNotNull { it.trim().toLongOrNull() }
+                    .forEach { txId ->
+                        allTxsById[txId]?.let { tx ->
+                            applyTxBalanceEffect(tx, -1)
+                            dao.deleteTransaction(tx.id)
+                        }
+                    }
+            }
+            dao.deleteSplitSharesForGroup(groupId)
+            dao.deleteSplitExpensesForGroup(groupId)
+            dao.deleteSplitGroup(groupId)
+        }
+    }
+
+    /**
+     * Records a group split expense and, when [paidByMember] is the local user ([group.selfMemberName])
+     * with a chosen [accountKey], atomically writes separate ledger transactions so ONLY my share
+     * counts as consumption spending while friends' share is recorded as a reimbursement receivable.
+     */
+    suspend fun addSplitExpense(
+        group: SplitGroupEntity,
+        title: String,
+        totalAmount: Double,
+        category: String,
+        dateYmd: String,
+        paidByMember: String,
+        splitMode: com.example.domain.SplitMode,
+        shares: List<com.example.domain.ComputedSplitShare>,
+        accountKey: String = ""
+    ): Long = withContext(Dispatchers.IO) {
+        val safeTotal = MoneyUtils.round2(totalAmount)
+        require(safeTotal > 0.0) { "Amount must be positive" }
+        require(shares.isNotEmpty()) { "At least one split share is required" }
+
+        val cleanTitle = title.trim().ifBlank { "Shared expense" }
+        val cleanDate = dateYmd.trim().take(10).ifBlank { MoneyUtils.todayYmd() }
+        val selfName = group.selfMemberName.trim().ifBlank { "Me" }
+        val myShare = MoneyUtils.round2(
+            shares.filter { it.memberName.equals(selfName, ignoreCase = true) }
+                .fold(0.0) { acc, s -> MoneyUtils.addMoney(acc, s.shareAmount) }
+                .coerceIn(0.0, safeTotal)
+        )
+        val friendsShare = MoneyUtils.round2(max(0.0, MoneyUtils.subMoney(safeTotal, myShare)))
+
+        val expId = IdGenerator.nextId()
+        val now = System.currentTimeMillis()
+        val linkedTxIds = mutableListOf<Long>()
+
+        runAtomic {
+            val freshGroup = dao.getSplitGroupById(group.id) ?: group
+            // Ensure all share members exist in group CSV
+            val updatedCsv = com.example.domain.SplitGroupEngine.formatMembersCsv(
+                com.example.domain.SplitGroupEngine.parseMembersCsv(freshGroup.membersCsv, selfName) +
+                    listOf(paidByMember) + shares.map { it.memberName },
+                selfName
+            )
+            if (updatedCsv != freshGroup.membersCsv) {
+                dao.upsertSplitGroup(freshGroup.copy(membersCsv = updatedCsv))
+            }
+
+            if (paidByMember.trim().equals(selfName, ignoreCase = true) && accountKey.isNotBlank()) {
+                if (myShare > 0.005) {
+                    val myTxId = IdGenerator.nextId()
+                    val myTx = TransactionEntity(
+                        id = myTxId,
+                        amount = myShare,
+                        category = category.ifBlank { "Other" },
+                        isIncome = false,
+                        note = "$cleanTitle (${freshGroup.name})",
+                        tags = "split,split-group:${freshGroup.id},split-exp:$expId,split-my-share",
+                        date = cleanDate,
+                        paymentMode = accountKey,
+                        txKind = TransactionKind.CONSUMPTION_EXPENSE.name,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    dao.upsertTransaction(myTx)
+                    applyTxBalanceEffect(myTx, 1)
+                    linkedTxIds.add(myTxId)
+                }
+                if (friendsShare > 0.005) {
+                    val friendsTxId = IdGenerator.nextId()
+                    val friendsTx = TransactionEntity(
+                        id = friendsTxId,
+                        amount = friendsShare,
+                        category = category.ifBlank { "Other" },
+                        isIncome = false,
+                        note = "$cleanTitle (${freshGroup.name} – friends' share)",
+                        tags = "split,split-group:${freshGroup.id},split-exp:$expId,split-friends-share,reimbursement",
+                        date = cleanDate,
+                        paymentMode = accountKey,
+                        txKind = TransactionKind.REIMBURSEMENT.name,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    dao.upsertTransaction(friendsTx)
+                    applyTxBalanceEffect(friendsTx, 1)
+                    linkedTxIds.add(friendsTxId)
+                }
+            }
+
+            dao.upsertSplitExpense(
+                SplitExpenseEntity(
+                    id = expId,
+                    groupId = freshGroup.id,
+                    title = cleanTitle,
+                    totalAmount = safeTotal,
+                    category = category.ifBlank { "Other" },
+                    dateYmd = cleanDate,
+                    paidByMember = paidByMember.trim(),
+                    splitMode = splitMode.code,
+                    myShareAmount = myShare,
+                    accountKey = if (paidByMember.trim().equals(selfName, ignoreCase = true)) accountKey else "",
+                    linkedTxIdsCsv = linkedTxIds.joinToString(","),
+                    createdAt = now
+                )
+            )
+            dao.upsertSplitShares(
+                shares.map { sh ->
+                    SplitShareEntity(
+                        id = IdGenerator.nextId(),
+                        expenseId = expId,
+                        groupId = freshGroup.id,
+                        memberName = sh.memberName.trim(),
+                        shareAmount = MoneyUtils.round2(sh.shareAmount),
+                        sharePercent = MoneyUtils.round2(sh.sharePercent),
+                        itemLabel = sh.itemLabel.trim()
+                    )
+                }
+            )
+        }
+        expId
+    }
+
+    /**
+     * Records a one-tap settlement between [fromMember] and [toMember].
+     * When involving [group.selfMemberName] and a non-blank [accountKey], atomically updates
+     * the chosen account/card balance while preserving clean consumption vs reimbursement separation.
+     */
+    suspend fun recordSplitSettlement(
+        group: SplitGroupEntity,
+        fromMember: String,
+        toMember: String,
+        amount: Double,
+        dateYmd: String = MoneyUtils.todayYmd(),
+        accountKey: String = ""
+    ): Long = withContext(Dispatchers.IO) {
+        val safeAmt = MoneyUtils.round2(amount)
+        require(safeAmt > 0.0) { "Settlement amount must be positive" }
+        val fromClean = fromMember.trim()
+        val toClean = toMember.trim()
+        require(fromClean.isNotEmpty() && toClean.isNotEmpty() && !fromClean.equals(toClean, ignoreCase = true)) {
+            "Payer and recipient must differ"
+        }
+        val cleanDate = dateYmd.trim().take(10).ifBlank { MoneyUtils.todayYmd() }
+        val selfName = group.selfMemberName.trim().ifBlank { "Me" }
+        val expId = IdGenerator.nextId()
+        val now = System.currentTimeMillis()
+        val linkedTxIds = mutableListOf<Long>()
+
+        runAtomic {
+            if (accountKey.isNotBlank()) {
+                when {
+                    toClean.equals(selfName, ignoreCase = true) -> {
+                        val txId = IdGenerator.nextId()
+                        val tx = TransactionEntity(
+                            id = txId,
+                            amount = safeAmt,
+                            category = "Other",
+                            isIncome = true,
+                            note = "Settled by $fromClean (${group.name})",
+                            tags = "split,split-settlement,split-group:${group.id},split-exp:$expId,reimbursement",
+                            date = cleanDate,
+                            paymentMode = accountKey,
+                            txKind = TransactionKind.REIMBURSEMENT.name,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                        dao.upsertTransaction(tx)
+                        applyTxBalanceEffect(tx, 1)
+                        linkedTxIds.add(txId)
+                    }
+                    fromClean.equals(selfName, ignoreCase = true) -> {
+                        val txId = IdGenerator.nextId()
+                        val tx = TransactionEntity(
+                            id = txId,
+                            amount = safeAmt,
+                            category = "Other",
+                            isIncome = false,
+                            note = "Settle up to $toClean (${group.name})",
+                            tags = "split,split-settlement,split-group:${group.id},split-exp:$expId",
+                            date = cleanDate,
+                            paymentMode = accountKey,
+                            txKind = TransactionKind.CONSUMPTION_EXPENSE.name,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                        dao.upsertTransaction(tx)
+                        applyTxBalanceEffect(tx, 1)
+                        linkedTxIds.add(txId)
+                    }
+                }
+            }
+
+            dao.upsertSplitExpense(
+                SplitExpenseEntity(
+                    id = expId,
+                    groupId = group.id,
+                    title = "Settlement: $fromClean -> $toClean",
+                    totalAmount = safeAmt,
+                    category = "Other",
+                    dateYmd = cleanDate,
+                    paidByMember = fromClean,
+                    splitMode = com.example.domain.SplitMode.SETTLEMENT.code,
+                    myShareAmount = if (fromClean.equals(selfName, ignoreCase = true)) safeAmt else 0.0,
+                    accountKey = accountKey,
+                    linkedTxIdsCsv = linkedTxIds.joinToString(","),
+                    createdAt = now
+                )
+            )
+            dao.upsertSplitShares(
+                listOf(
+                    SplitShareEntity(
+                        id = IdGenerator.nextId(),
+                        expenseId = expId,
+                        groupId = group.id,
+                        memberName = toClean,
+                        shareAmount = safeAmt,
+                        sharePercent = 100.0,
+                        itemLabel = "Settlement"
+                    )
+                )
+            )
+        }
+        expId
+    }
+
+    suspend fun deleteSplitExpense(expense: SplitExpenseEntity) = withContext(Dispatchers.IO) {
+        runAtomic {
+            val allTxsById = dao.getAllTransactions().associateBy { it.id }
+            expense.linkedTxIdsCsv.split(",")
+                .mapNotNull { it.trim().toLongOrNull() }
+                .forEach { txId ->
+                    allTxsById[txId]?.let { tx ->
+                        applyTxBalanceEffect(tx, -1)
+                        dao.deleteTransaction(tx.id)
+                    }
+                }
+            dao.deleteSplitSharesForExpense(expense.id)
+            dao.deleteSplitExpense(expense.id)
+        }
+    }
+
     suspend fun createGoal(name: String, target: Double, targetDate: String) = withContext(Dispatchers.IO) {
         dao.upsertGoal(
             SavingsGoalEntity(
@@ -1002,7 +1408,13 @@ class ExpenseRepository(
             if (oldName != null && oldName != newCat.name) {
                 val oldEntity = dao.getAllCategories().firstOrNull { it.name == oldName }
                 dao.deleteCategory(oldName)
-                dao.upsertCategory(newCat.copy(budgetLimit = oldEntity?.budgetLimit ?: newCat.budgetLimit))
+                dao.upsertCategory(
+                    newCat.copy(
+                        budgetLimit = oldEntity?.budgetLimit ?: newCat.budgetLimit,
+                        rolloverEnabled = oldEntity?.rolloverEnabled ?: newCat.rolloverEnabled,
+                        budgetPeriod = oldEntity?.budgetPeriod ?: newCat.budgetPeriod
+                    )
+                )
                 dao.renameTransactionCategory(oldName, newCat.name)
                 dao.renameRecurringCategory(oldName, newCat.name)
                 dao.renameRuleCategory(oldName, newCat.name)
@@ -1012,9 +1424,39 @@ class ExpenseRepository(
         }
     }
 
-    suspend fun setCategoryBudget(name: String, limit: Double) = withContext(Dispatchers.IO) {
+    suspend fun setCategoryBudget(
+        name: String,
+        limit: Double,
+        rolloverEnabled: Boolean? = null,
+        budgetPeriod: String? = null
+    ) = withContext(Dispatchers.IO) {
         val cat = dao.getAllCategories().firstOrNull { it.name == name } ?: return@withContext
-        dao.upsertCategory(cat.copy(budgetLimit = limit.coerceAtLeast(0.0)))
+        val normalizedPeriod = budgetPeriod?.let { com.example.domain.BudgetPeriod.fromCode(it).code } ?: cat.budgetPeriod
+        dao.upsertCategory(
+            cat.copy(
+                budgetLimit = MoneyUtils.round2(limit.coerceAtLeast(0.0)),
+                rolloverEnabled = rolloverEnabled ?: cat.rolloverEnabled,
+                budgetPeriod = normalizedPeriod
+            )
+        )
+    }
+
+    suspend fun applyStarter503020Budgets(
+        suggestions: List<com.example.domain.StarterBudgetCategorySuggestion>
+    ) = withContext(Dispatchers.IO) {
+        if (suggestions.isEmpty()) return@withContext
+        runAtomic {
+            val all = dao.getAllCategories().associateBy { it.name }
+            suggestions.forEach { s ->
+                val cat = all[s.categoryName] ?: return@forEach
+                dao.upsertCategory(
+                    cat.copy(
+                        budgetLimit = MoneyUtils.round2(s.suggestedLimit.coerceAtLeast(0.0)),
+                        budgetPeriod = com.example.domain.BudgetPeriod.MONTHLY.code
+                    )
+                )
+            }
+        }
     }
 
     suspend fun deleteCategory(name: String) = withContext(Dispatchers.IO) {
@@ -1197,7 +1639,7 @@ class ExpenseRepository(
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
-        root.put("schemaVersion", 9)
+        root.put("schemaVersion", 13)
         root.put("lpm", p.lastPaymentMode)
         root.put("ui", JSONObject().apply {
             put("pal", p.paletteKey)
@@ -1223,18 +1665,27 @@ class ExpenseRepository(
                 if (tx.receiptUri.isNotEmpty()) put("rcpt", tx.receiptUri)
                 if (tx.createdAt > 0L) put("catTs", tx.createdAt)
                 if (tx.updatedAt > 0L) put("updTs", tx.updatedAt)
+                if (tx.importBatchId > 0L) put("batchId", tx.importBatchId)
             })
         }
         root.put("items", itemsArr)
 
         val clArr = JSONArray()
         val budObj = JSONObject()
+        val catCfgObj = JSONObject()
         dao.getAllCategories().forEach { c ->
             clArr.put(JSONArray().apply { put(c.name); put(c.emoji); put(c.colorHex) })
             if (c.budgetLimit > 0) budObj.put(c.name, c.budgetLimit)
+            if (c.rolloverEnabled || c.budgetPeriod != "MONTHLY") {
+                catCfgObj.put(c.name, JSONObject().apply {
+                    put("rollover", c.rolloverEnabled)
+                    put("period", c.budgetPeriod)
+                })
+            }
         }
         root.put("cl", clArr)
         root.put("bud", budObj)
+        if (catCfgObj.length() > 0) root.put("catCfg", catCfgObj)
 
         val accArr = JSONArray()
         dao.getAllAccounts().forEach { a ->
@@ -1252,6 +1703,8 @@ class ExpenseRepository(
                 put("id", l.id); put("name", l.name); put("orig", l.originalAmount)
                 put("out", l.outstanding); put("emi", l.emi); put("rate", l.interestRate); put("day", l.dueDay)
                 put("start", l.startDate); put("mat", l.maturityDate); put("lender", l.lender); put("insName", l.loanInsuranceName)
+                if (l.foreclosureChargePct > 0.0) put("fcPct", l.foreclosureChargePct)
+                if (l.processingFee > 0.0) put("procFee", l.processingFee)
             })
         }
         root.put("loans", loansArr)
@@ -1353,6 +1806,70 @@ class ExpenseRepository(
         }
         root.put("assets", assetsArr)
 
+        val rateChangesArr = JSONArray()
+        dao.getAllLoanRateChanges().forEach { rc ->
+            rateChangesArr.put(JSONObject().apply {
+                put("id", rc.id); put("loanId", rc.loanId); put("date", rc.effectiveDateYmd)
+                put("rate", rc.newAnnualRatePct); put("note", rc.note); put("ts", rc.createdAt)
+            })
+        }
+        root.put("loanRateChanges", rateChangesArr)
+
+        val splitGroupsArr = JSONArray()
+        dao.getAllSplitGroups().forEach { sg ->
+            splitGroupsArr.put(JSONObject().apply {
+                put("id", sg.id); put("name", sg.name); put("type", sg.groupType)
+                put("self", sg.selfMemberName); put("members", sg.membersCsv)
+                put("arch", sg.isArchived); put("ts", sg.createdAt)
+            })
+        }
+        root.put("splitGroups", splitGroupsArr)
+
+        val splitExpArr = JSONArray()
+        dao.getAllSplitExpenses().forEach { se ->
+            splitExpArr.put(JSONObject().apply {
+                put("id", se.id); put("groupId", se.groupId); put("title", se.title)
+                put("amt", se.totalAmount); put("cat", se.category); put("date", se.dateYmd)
+                put("paidBy", se.paidByMember); put("mode", se.splitMode)
+                put("myShare", se.myShareAmount); put("acc", se.accountKey)
+                put("txIds", se.linkedTxIdsCsv); put("ts", se.createdAt)
+            })
+        }
+        root.put("splitExpenses", splitExpArr)
+
+        val splitShareArr = JSONArray()
+        dao.getAllSplitShares().forEach { sh ->
+            splitShareArr.put(JSONObject().apply {
+                put("id", sh.id); put("expId", sh.expenseId); put("groupId", sh.groupId)
+                put("member", sh.memberName); put("amt", sh.shareAmount)
+                put("pct", sh.sharePercent); put("item", sh.itemLabel)
+            })
+        }
+        root.put("splitShares", splitShareArr)
+
+        val importProfilesArr = JSONArray()
+        dao.getAllImportProfiles().forEach { ip ->
+            importProfilesArr.put(JSONObject().apply {
+                put("id", ip.id); put("name", ip.name); put("acc", ip.accountKey)
+                put("dCol", ip.dateColIndex); put("descCol", ip.descColIndex)
+                put("drCol", ip.debitColIndex); put("crCol", ip.creditColIndex)
+                put("amtCol", ip.amountColIndex); put("typeCol", ip.typeColIndex)
+                put("hdr", ip.hasHeaderRow); put("delim", ip.delimiter); put("ts", ip.updatedAt)
+            })
+        }
+        root.put("importProfiles", importProfilesArr)
+
+        val importBatchesArr = JSONArray()
+        dao.getAllImportBatches().forEach { ib ->
+            importBatchesArr.put(JSONObject().apply {
+                put("id", ib.id); put("prof", ib.profileName); put("src", ib.sourceType)
+                put("file", ib.fileName); put("acc", ib.accountKey)
+                put("rows", ib.rowCount); put("total", ib.totalAmount)
+                put("bal", ib.appliedToAccountBalance); put("ts", ib.importedAt)
+            })
+        }
+        root.put("importBatches", importBatchesArr)
+
         root.toString()
     }
 
@@ -1399,6 +1916,7 @@ class ExpenseRepository(
         val mode = ui?.optString("mode", "dark")?.ifBlank { "dark" } ?: "dark"
 
         val budObj = root.optJSONObject("bud") ?: JSONObject()
+        val catCfgObj = root.optJSONObject("catCfg")
         val clArr = root.optJSONArray("cl")
         val cats = mutableListOf<CategoryEntity>()
         if (clArr != null && clArr.length() > 0) {
@@ -1406,19 +1924,29 @@ class ExpenseRepository(
                 val arr = clArr.optJSONArray(i) ?: continue
                 val name = arr.optString(0)
                 if (name.isBlank()) continue
+                val cfgObj = catCfgObj?.optJSONObject(name)
                 cats.add(
                     CategoryEntity(
                         name = name,
                         emoji = arr.optString(1, "🏷️"),
                         colorHex = arr.optString(2, "#64748B"),
                         budgetLimit = budObj.optDouble(name, 0.0),
-                        sortOrder = i
+                        sortOrder = i,
+                        rolloverEnabled = cfgObj?.optBoolean("rollover", false) ?: false,
+                        budgetPeriod = cfgObj?.optString("period", "MONTHLY")?.ifBlank { "MONTHLY" } ?: "MONTHLY"
                     )
                 )
             }
         } else {
             MoneyUtils.DEFAULT_CATEGORIES.forEach {
-                cats.add(it.copy(budgetLimit = budObj.optDouble(it.name, 0.0)))
+                val cfgObj = catCfgObj?.optJSONObject(it.name)
+                cats.add(
+                    it.copy(
+                        budgetLimit = budObj.optDouble(it.name, 0.0),
+                        rolloverEnabled = cfgObj?.optBoolean("rollover", false) ?: false,
+                        budgetPeriod = cfgObj?.optString("period", "MONTHLY")?.ifBlank { "MONTHLY" } ?: "MONTHLY"
+                    )
+                )
             }
         }
 
@@ -1453,7 +1981,8 @@ class ExpenseRepository(
                     chargesPart = o.optDouble("chg", 0.0),
                     receiptUri = o.optString("rcpt", ""),
                     createdAt = o.optLong("catTs", 0L),
-                    updatedAt = o.optLong("updTs", 0L)
+                    updatedAt = o.optLong("updTs", 0L),
+                    importBatchId = o.optLong("batchId", 0L)
                 )
             )
         }
@@ -1496,7 +2025,9 @@ class ExpenseRepository(
                     startDate = o.optString("start", ""),
                     maturityDate = o.optString("mat", ""),
                     lender = o.optString("lender", ""),
-                    loanInsuranceName = o.optString("insName", "")
+                    loanInsuranceName = o.optString("insName", ""),
+                    foreclosureChargePct = o.optDouble("fcPct", 0.0),
+                    processingFee = o.optDouble("procFee", 0.0)
                 )
             )
         }
@@ -1668,11 +2199,125 @@ class ExpenseRepository(
             )
         }
 
+        val rateChangesList = mutableListOf<LoanRateChangeEntity>()
+        val rcArr = root.optJSONArray("loanRateChanges") ?: JSONArray()
+        for (i in 0 until rcArr.length()) {
+            val o = rcArr.optJSONObject(i) ?: continue
+            rateChangesList.add(
+                LoanRateChangeEntity(
+                    id = restoredId(o),
+                    loanId = o.optLong("loanId", 0L),
+                    effectiveDateYmd = o.optString("date", MoneyUtils.todayYmd()),
+                    newAnnualRatePct = o.optDouble("rate", 0.0),
+                    note = o.optString("note", ""),
+                    createdAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val splitGroupsList = mutableListOf<SplitGroupEntity>()
+        val sgArr = root.optJSONArray("splitGroups") ?: JSONArray()
+        for (i in 0 until sgArr.length()) {
+            val o = sgArr.optJSONObject(i) ?: continue
+            splitGroupsList.add(
+                SplitGroupEntity(
+                    id = restoredId(o),
+                    name = o.optString("name", "Group"),
+                    groupType = o.optString("type", "TRIP"),
+                    selfMemberName = o.optString("self", "Me"),
+                    membersCsv = o.optString("members", "Me"),
+                    isArchived = o.optBoolean("arch", false),
+                    createdAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val splitExpList = mutableListOf<SplitExpenseEntity>()
+        val seArr = root.optJSONArray("splitExpenses") ?: JSONArray()
+        for (i in 0 until seArr.length()) {
+            val o = seArr.optJSONObject(i) ?: continue
+            splitExpList.add(
+                SplitExpenseEntity(
+                    id = restoredId(o),
+                    groupId = o.optLong("groupId", 0L),
+                    title = o.optString("title", "Expense"),
+                    totalAmount = o.optDouble("amt", 0.0),
+                    category = o.optString("cat", "Other"),
+                    dateYmd = o.optString("date", MoneyUtils.todayYmd()),
+                    paidByMember = o.optString("paidBy", "Me"),
+                    splitMode = o.optString("mode", "EQUAL"),
+                    myShareAmount = o.optDouble("myShare", 0.0),
+                    accountKey = o.optString("acc", ""),
+                    linkedTxIdsCsv = o.optString("txIds", ""),
+                    createdAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val splitShareList = mutableListOf<SplitShareEntity>()
+        val ssArr = root.optJSONArray("splitShares") ?: JSONArray()
+        for (i in 0 until ssArr.length()) {
+            val o = ssArr.optJSONObject(i) ?: continue
+            splitShareList.add(
+                SplitShareEntity(
+                    id = restoredId(o),
+                    expenseId = o.optLong("expId", 0L),
+                    groupId = o.optLong("groupId", 0L),
+                    memberName = o.optString("member", "Me"),
+                    shareAmount = o.optDouble("amt", 0.0),
+                    sharePercent = o.optDouble("pct", 0.0),
+                    itemLabel = o.optString("item", "")
+                )
+            )
+        }
+
+        val importProfilesList = mutableListOf<ImportProfileEntity>()
+        val ipArr = root.optJSONArray("importProfiles") ?: JSONArray()
+        for (i in 0 until ipArr.length()) {
+            val o = ipArr.optJSONObject(i) ?: continue
+            importProfilesList.add(
+                ImportProfileEntity(
+                    id = restoredId(o),
+                    name = o.optString("name", "Bank Profile"),
+                    accountKey = o.optString("acc", ""),
+                    dateColIndex = o.optInt("dCol", 0),
+                    descColIndex = o.optInt("descCol", 1),
+                    debitColIndex = o.optInt("drCol", -1),
+                    creditColIndex = o.optInt("crCol", -1),
+                    amountColIndex = o.optInt("amtCol", 2),
+                    typeColIndex = o.optInt("typeCol", -1),
+                    hasHeaderRow = o.optBoolean("hdr", true),
+                    delimiter = o.optString("delim", ","),
+                    updatedAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val importBatchesList = mutableListOf<ImportBatchEntity>()
+        val ibArr = root.optJSONArray("importBatches") ?: JSONArray()
+        for (i in 0 until ibArr.length()) {
+            val o = ibArr.optJSONObject(i) ?: continue
+            importBatchesList.add(
+                ImportBatchEntity(
+                    id = restoredId(o),
+                    profileName = o.optString("prof", "Default"),
+                    sourceType = o.optString("src", "CSV"),
+                    fileName = o.optString("file", "Statement"),
+                    accountKey = o.optString("acc", ""),
+                    rowCount = o.optInt("rows", 0),
+                    totalAmount = o.optDouble("total", 0.0),
+                    appliedToAccountBalance = o.optBoolean("bal", false),
+                    importedAt = o.optLong("ts", System.currentTimeMillis())
+                )
+            )
+        }
+
         runAtomic {
             dao.clearTransactions()
             dao.clearCategories()
             dao.clearAccounts()
             dao.clearLoans()
+            dao.clearLoanRateChanges()
             dao.clearCards()
             dao.clearTransfers()
             dao.clearIous()
@@ -1683,11 +2328,17 @@ class ExpenseRepository(
             dao.clearReconciliations()
             dao.clearNetWorthSnapshots()
             dao.clearAssets()
+            dao.clearSplitShares()
+            dao.clearSplitExpenses()
+            dao.clearSplitGroups()
+            dao.clearImportProfiles()
+            dao.clearImportBatches()
 
             dao.upsertCategories(cats)
             dao.upsertAccounts(accounts)
             dao.upsertTransactions(items)
             dao.upsertLoans(loans)
+            if (rateChangesList.isNotEmpty()) dao.upsertLoanRateChanges(rateChangesList)
             dao.upsertCards(cards)
             dao.upsertTransfers(transfers)
             dao.upsertIous(ious)
@@ -1698,6 +2349,11 @@ class ExpenseRepository(
             if (reconciliationsList.isNotEmpty()) dao.upsertReconciliations(reconciliationsList)
             if (nwList.isNotEmpty()) dao.upsertNetWorthSnapshots(nwList)
             if (assetsList.isNotEmpty()) dao.upsertAssets(assetsList)
+            if (splitGroupsList.isNotEmpty()) dao.upsertSplitGroups(splitGroupsList)
+            if (splitExpList.isNotEmpty()) dao.upsertSplitExpenses(splitExpList)
+            if (splitShareList.isNotEmpty()) dao.upsertSplitShares(splitShareList)
+            if (importProfilesList.isNotEmpty()) dao.upsertImportProfiles(importProfilesList)
+            if (importBatchesList.isNotEmpty()) dao.upsertImportBatches(importBatchesList)
         }
 
         prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)

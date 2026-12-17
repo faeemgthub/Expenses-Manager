@@ -38,8 +38,11 @@ import com.example.data.CreditCardEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
+import com.example.domain.AskDataAnswer
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.SavedSearchPreset
+import com.example.domain.SearchAndInsightsEngine
 import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -123,6 +126,8 @@ fun TransactionsScreen(
     onEnterEmiInterest: (TransactionEntity, Double) -> Unit = { _, _ -> },
     onEstimateEmiInterest: (TransactionEntity, LoanEntity?) -> Unit = { _, _ -> },
     onClearEmiSplit: (TransactionEntity) -> Unit = {},
+    onSaveSearchPreset: (SavedSearchPreset) -> Unit = {},
+    onDeleteSearchPreset: (String) -> Unit = {},
     todayFilterTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -138,6 +143,11 @@ fun TransactionsScreen(
     var toDateFilter by remember { mutableStateOf("") }
     var minAmtFilter by remember { mutableStateOf("") }
     var maxAmtFilter by remember { mutableStateOf("") }
+    var activePreset by remember { mutableStateOf<SavedSearchPreset?>(null) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showAskDataPanel by remember { mutableStateOf(false) }
+    var askQuestionText by remember { mutableStateOf("") }
+    var askMatchedTxIds by remember { mutableStateOf<Set<Long>?>(null) }
     var detailTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var pendingChangeTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var pendingLinkLoanTx by remember { mutableStateOf<TransactionEntity?>(null) }
@@ -146,6 +156,13 @@ fun TransactionsScreen(
     var selectedAccountKey by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     val isMultiSelect = selectedIds.isNotEmpty()
+    var visibleTxDayGroups by remember(
+        scope, activeTab, query, selectedCategory, selectedAccountKey,
+        sortBy, activePreset, askMatchedTxIds, fromDateFilter, toDateFilter, minAmtFilter, maxAmtFilter
+    ) { mutableIntStateOf(40) }
+    var visibleTransferDayGroups by remember(
+        scope, query, selectedAccountKey, fromDateFilter, toDateFilter
+    ) { mutableIntStateOf(40) }
 
     LaunchedEffect(todayFilterTrigger) {
         if (todayFilterTrigger > 0) {
@@ -154,7 +171,47 @@ fun TransactionsScreen(
             query = ""
             selectedCategory = null
             selectedAccountKey = null
+            activePreset = null
+            askMatchedTxIds = null
         }
+    }
+
+    val allPresets = remember(uiState.prefs.savedSearchPresets) {
+        SearchAndInsightsEngine.BUILT_IN_PRESETS + uiState.prefs.savedSearchPresets
+    }
+
+    val askAnswer: AskDataAnswer? = remember(
+        showAskDataPanel,
+        askQuestionText,
+        uiState.transactions,
+        uiState.transfers,
+        uiState.accounts,
+        uiState.loans,
+        uiState.categories,
+        uiState.recurring,
+        uiState.cards,
+        uiState.insurances,
+        uiState.currency,
+        uiState.hideBalances,
+        uiState.viewYear,
+        uiState.viewMonth
+    ) {
+        if (!showAskDataPanel || askQuestionText.isBlank()) null
+        else SearchAndInsightsEngine.answerQuery(
+            rawQuery = askQuestionText,
+            transactions = uiState.transactions,
+            transfers = uiState.transfers,
+            accounts = uiState.accounts,
+            loans = uiState.loans,
+            categories = uiState.categories,
+            recurring = uiState.recurring,
+            cards = uiState.cards,
+            insurances = uiState.insurances,
+            currency = uiState.currency,
+            hideBalances = uiState.hideBalances,
+            referenceYear = uiState.viewYear,
+            referenceMonth = uiState.viewMonth
+        )
     }
 
     BackHandler(enabled = isMultiSelect) {
@@ -186,13 +243,18 @@ fun TransactionsScreen(
         minAmtFilter,
         maxAmtFilter,
         sortBy,
+        activePreset,
+        askMatchedTxIds,
         uiState.accounts,
-        uiState.cards
+        uiState.cards,
+        uiState.currency
     ) {
         if (activeTab == LedgerTab.TRANSFERS) emptyList()
         else {
             val minAmt = MoneyUtils.parseDecimalInput(minAmtFilter)
             val maxAmt = MoneyUtils.parseDecimalInput(maxAmtFilter)
+            val presetRef = activePreset
+            val askIds = askMatchedTxIds
             val filtered = scopedTransactions.filter { tx ->
                 val tabOk = when (activeTab) {
                     LedgerTab.ALL -> true
@@ -208,7 +270,15 @@ fun TransactionsScreen(
                 val minOk = minAmt == null || tx.amount >= minAmt
                 val maxOk = maxAmt == null || tx.amount <= maxAmt
                 val qOk = uiState.matchesSearch(tx, query)
-                tabOk && catOk && accOk && fromOk && toOk && minOk && maxOk && qOk
+                val presetOk = presetRef == null || SearchAndInsightsEngine.matchesPreset(
+                    tx = tx,
+                    preset = presetRef,
+                    accounts = uiState.accounts,
+                    cards = uiState.cards,
+                    currency = uiState.currency
+                )
+                val askOk = askIds == null || tx.id in askIds
+                tabOk && catOk && accOk && fromOk && toOk && minOk && maxOk && qOk && presetOk && askOk
             }
             when (sortBy) {
                 LedgerSort.NEWEST -> filtered.sortedWith(compareByDescending<TransactionEntity> { it.date.trim().take(10) }.thenByDescending { it.id })
@@ -263,8 +333,14 @@ fun TransactionsScreen(
             LedgerSort.HIGHEST -> listOf("HIGHEST" to filteredTransactions)
         }
     }
+    val pagedGroupedTransactions = remember(groupedTransactions, visibleTxDayGroups) {
+        groupedTransactions.take(visibleTxDayGroups)
+    }
     val groupedTransfers = remember(filteredTransfers) {
         groupTransfersByDate(filteredTransfers)
+    }
+    val pagedGroupedTransfers = remember(groupedTransfers, visibleTransferDayGroups) {
+        groupedTransfers.take(visibleTransferDayGroups)
     }
 
     val activitySummary = remember(filteredTransactions, filteredTransfers, uiState.accounts, uiState.loans) {
@@ -512,53 +588,259 @@ fun TransactionsScreen(
             }
 
             // ============================================================
-            // B. FULL-WIDTH SEARCH BAR
+            // B. FULL-WIDTH SEARCH BAR + ASK YOUR DATA + FILTER PRESETS
             // ============================================================
             item(key = "activity_search") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = mc.cardBackground,
-                    border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    TextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = {
-                            Text(
-                                text = "Search transactions",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = mc.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = mc.cardBackground,
+                            border = BorderStroke(1.dp, mc.dividerLine.copy(alpha = 0.8f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            TextField(
+                                value = query,
+                                onValueChange = {
+                                    query = it
+                                    if (askMatchedTxIds != null) askMatchedTxIds = null
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = "Search transactions",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = mc.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Search,
+                                        contentDescription = "Search",
+                                        tint = mc.mutedText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                trailingIcon = if (query.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { query = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = mc.mutedText)
+                                        }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ledger_search_input")
                             )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.Search,
-                                contentDescription = "Search",
-                                tint = mc.mutedText,
-                                modifier = Modifier.size(20.dp)
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { showAskDataPanel = !showAskDataPanel }
+                                .testTag("ask_data_toggle_btn"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (showAskDataPanel) MaterialTheme.colorScheme.primary else mc.cardBackground,
+                            border = BorderStroke(
+                                1.dp,
+                                if (showAskDataPanel) MaterialTheme.colorScheme.primary else mc.dividerLine.copy(alpha = 0.8f)
                             )
-                        },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = mc.mutedText)
-                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Ask your data",
+                                    tint = if (showAskDataPanel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Ask",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (showAskDataPanel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
                             }
-                        } else null,
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent
-                        ),
+                        }
+                    }
+
+                    // Saved & Built-in Filter Presets strip
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("ledger_search_input")
-                    )
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        allPresets.forEach { preset ->
+                            val selected = activePreset?.id == preset.id
+                            FilterPillChip(
+                                label = preset.name,
+                                selected = selected,
+                                onClick = {
+                                    if (selected) {
+                                        activePreset = null
+                                    } else {
+                                        activePreset = preset
+                                        askMatchedTxIds = null
+                                        scope = LedgerScope.ALL_TIME
+                                        activeTab = when (preset.tab) {
+                                            "EXPENSES" -> LedgerTab.EXPENSES
+                                            "INCOME" -> LedgerTab.INCOME
+                                            else -> LedgerTab.ALL
+                                        }
+                                        if (preset.query.isNotBlank()) query = preset.query
+                                        selectedCategory = preset.category
+                                        selectedAccountKey = preset.accountKey
+                                        fromDateFilter = preset.fromDate
+                                        toDateFilter = preset.toDate
+                                        minAmtFilter = preset.minAmount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
+                                        maxAmtFilter = preset.maxAmount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
+                                    }
+                                }
+                            )
+                        }
+                        if (query.isNotBlank() || selectedCategory != null || selectedAccountKey != null ||
+                            fromDateFilter.isNotBlank() || toDateFilter.isNotBlank() ||
+                            minAmtFilter.isNotBlank() || maxAmtFilter.isNotBlank()
+                        ) {
+                            FilterPillChip(
+                                label = "+ Save filter",
+                                selected = false,
+                                onClick = { showSavePresetDialog = true }
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAskDataPanel) {
+                        FintechCard(
+                            contentPadding = 14.dp,
+                            cornerRadius = 18.dp,
+                            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            modifier = Modifier.testTag("ask_data_panel")
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Ask your data (On-device)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (askMatchedTxIds != null) {
+                                        TextButton(
+                                            onClick = { askMatchedTxIds = null },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Reset list filter", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = askQuestionText,
+                                    onValueChange = { askQuestionText = it },
+                                    placeholder = { Text("e.g. how much on food last month") },
+                                    singleLine = true,
+                                    trailingIcon = if (askQuestionText.isNotBlank()) {
+                                        {
+                                            IconButton(onClick = {
+                                                askQuestionText = ""
+                                                askMatchedTxIds = null
+                                            }) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Clear question")
+                                            }
+                                        }
+                                    } else null,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("ask_data_input")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "how much on food last month",
+                                        "total emi interest this year",
+                                        "biggest expense this month",
+                                        "savings rate last month",
+                                        "subscriptions total"
+                                    ).forEach { sample ->
+                                        FilterPillChip(
+                                            label = sample,
+                                            selected = askQuestionText.equals(sample, ignoreCase = true),
+                                            onClick = { askQuestionText = sample }
+                                        )
+                                    }
+                                }
+                                askAnswer?.let { ans ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = mc.surfacePill,
+                                        modifier = Modifier.fillMaxWidth().testTag("ask_data_answer_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = ans.headline,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (ans.understood) MaterialTheme.colorScheme.primary else mc.warning
+                                            )
+                                            Text(
+                                                text = ans.detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = mc.mutedText
+                                            )
+                                            ans.warningNote?.let { warn ->
+                                                Text(
+                                                    text = warn,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.warning
+                                                )
+                                            }
+                                            if (ans.matchingTxIds.isNotEmpty()) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        askMatchedTxIds = ans.matchingTxIds.toSet()
+                                                        scope = LedgerScope.ALL_TIME
+                                                        activeTab = LedgerTab.ALL
+                                                        activePreset = null
+                                                    },
+                                                    shape = CircleShape,
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("ask_data_view_matches_btn")
+                                                ) {
+                                                    Text("Filter list to ${ans.matchingTxIds.size} matching entries", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -655,7 +937,7 @@ fun TransactionsScreen(
                                     onClick = { collapseRepeatedMerchants = !collapseRepeatedMerchants }
                                 )
                             }
-                            if (selectedCategory != null || selectedAccountKey != null || hasAdvanced) {
+                            if (selectedCategory != null || selectedAccountKey != null || hasAdvanced || activePreset != null || askMatchedTxIds != null) {
                                 FilterPillChip(
                                     label = "Clear all",
                                     selected = true,
@@ -666,6 +948,8 @@ fun TransactionsScreen(
                                         toDateFilter = ""
                                         minAmtFilter = ""
                                         maxAmtFilter = ""
+                                        activePreset = null
+                                        askMatchedTxIds = null
                                     }
                                 )
                             }
@@ -837,7 +1121,7 @@ fun TransactionsScreen(
                         }
                     }
                 } else {
-                    items(groupedTransfers, key = { "tr_day_${it.first}" }) { (dateStr, dayTransfers) ->
+                    items(pagedGroupedTransfers, key = { "tr_day_${it.first}" }) { (dateStr, dayTransfers) ->
                         Column(
                             modifier = Modifier.animateItem(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -879,6 +1163,24 @@ fun TransactionsScreen(
                             }
                         }
                     }
+                    if (groupedTransfers.size > pagedGroupedTransfers.size) {
+                        item(key = "transfers_show_more") {
+                            val remainingDays = groupedTransfers.size - pagedGroupedTransfers.size
+                            OutlinedButton(
+                                onClick = { visibleTransferDayGroups += 40 },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("activity_show_more_transfers_btn")
+                            ) {
+                                Text(
+                                    text = "Show more days ($remainingDays remaining)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 if (groupedTransactions.isEmpty()) {
@@ -892,7 +1194,7 @@ fun TransactionsScreen(
                         }
                     }
                 } else {
-                    items(groupedTransactions, key = { "tx_day_${it.first}" }) { (dateStr, dayItems) ->
+                    items(pagedGroupedTransactions, key = { "tx_day_${it.first}" }) { (dateStr, dayItems) ->
                         val dayNet = dayItems.sumOf { if (it.isIncome) it.amount else -it.amount }
                         val dayNetStr = if (uiState.hideBalances) {
                             "${uiState.currency}••••"
@@ -1060,6 +1362,24 @@ fun TransactionsScreen(
                             }
                         }
                     }
+                    if (groupedTransactions.size > pagedGroupedTransactions.size) {
+                        item(key = "txs_show_more") {
+                            val remainingDays = groupedTransactions.size - pagedGroupedTransactions.size
+                            OutlinedButton(
+                                onClick = { visibleTxDayGroups += 40 },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("activity_show_more_btn")
+                            ) {
+                                Text(
+                                    text = "Show more days ($remainingDays remaining)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1171,6 +1491,73 @@ fun TransactionsScreen(
                 onLinkTransactionToCard(targetTx, card, adjustBalance)
             },
             onDismiss = { pendingLinkCardTx = null }
+        )
+    }
+
+    if (showSavePresetDialog) {
+        var presetName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            containerColor = mc.cardBackground,
+            title = { Text("Save Filter Preset", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Save your current search query and active filters for 1-tap reuse.", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                    OutlinedTextField(
+                        value = presetName,
+                        onValueChange = { presetName = it },
+                        label = { Text("Preset name") },
+                        placeholder = { Text("e.g. Dining this year") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (uiState.prefs.savedSearchPresets.isNotEmpty()) {
+                        Text("Existing presets:", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                        uiState.prefs.savedSearchPresets.forEach { existing ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(existing.name, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { onDeleteSearchPreset(existing.id) }) {
+                                    Text("Delete", color = mc.danger, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = presetName.isNotBlank(),
+                    onClick = {
+                        val preset = SavedSearchPreset(
+                            id = "preset_${System.currentTimeMillis()}",
+                            name = presetName.trim(),
+                            query = query.trim(),
+                            tab = activeTab.name,
+                            category = selectedCategory,
+                            accountKey = selectedAccountKey,
+                            fromDate = fromDateFilter,
+                            toDate = toDateFilter,
+                            minAmount = MoneyUtils.parseDecimalInput(minAmtFilter),
+                            maxAmount = MoneyUtils.parseDecimalInput(maxAmtFilter),
+                            isBuiltIn = false
+                        )
+                        onSaveSearchPreset(preset)
+                        activePreset = preset
+                        showSavePresetDialog = false
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSavePresetDialog = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

@@ -56,9 +56,15 @@ import com.example.vault.data.VaultTrustedContactEntity
         VaultNomineeEntity::class,
         AccountReconciliationEntity::class,
         NetWorthSnapshotEntity::class,
-        AssetEntity::class
+        AssetEntity::class,
+        LoanRateChangeEntity::class,
+        SplitGroupEntity::class,
+        SplitExpenseEntity::class,
+        SplitShareEntity::class,
+        ImportProfileEntity::class,
+        ImportBatchEntity::class
     ],
-    version = 9,
+    version = 13,
     exportSchema = true
 )
 abstract class ExpenseDatabase : RoomDatabase() {
@@ -557,6 +563,135 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `loans` ADD COLUMN `foreclosureChargePct` REAL NOT NULL DEFAULT 0.0",
+            "ALTER TABLE `loans` ADD COLUMN `processingFee` REAL NOT NULL DEFAULT 0.0",
+            """
+            CREATE TABLE IF NOT EXISTS `loan_rate_changes` (
+                `id` INTEGER NOT NULL,
+                `loanId` INTEGER NOT NULL,
+                `effectiveDateYmd` TEXT NOT NULL,
+                `newAnnualRatePct` REAL NOT NULL,
+                `note` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_loan_rate_changes_loanId` ON `loan_rate_changes` (`loanId`)"
+        )
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_9_10_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
+        val MIGRATION_10_11_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `categories` ADD COLUMN `rolloverEnabled` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `categories` ADD COLUMN `budgetPeriod` TEXT NOT NULL DEFAULT 'MONTHLY'"
+        )
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_10_11_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
+        val MIGRATION_11_12_STATEMENTS: List<String> = listOf(
+            """
+            CREATE TABLE IF NOT EXISTS `split_groups` (
+                `id` INTEGER NOT NULL,
+                `name` TEXT NOT NULL,
+                `groupType` TEXT NOT NULL,
+                `selfMemberName` TEXT NOT NULL,
+                `membersCsv` TEXT NOT NULL,
+                `isArchived` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS `split_expenses` (
+                `id` INTEGER NOT NULL,
+                `groupId` INTEGER NOT NULL,
+                `title` TEXT NOT NULL,
+                `totalAmount` REAL NOT NULL,
+                `category` TEXT NOT NULL,
+                `dateYmd` TEXT NOT NULL,
+                `paidByMember` TEXT NOT NULL,
+                `splitMode` TEXT NOT NULL,
+                `myShareAmount` REAL NOT NULL,
+                `accountKey` TEXT NOT NULL,
+                `linkedTxIdsCsv` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_split_expenses_groupId` ON `split_expenses` (`groupId`)",
+            """
+            CREATE TABLE IF NOT EXISTS `split_shares` (
+                `id` INTEGER NOT NULL,
+                `expenseId` INTEGER NOT NULL,
+                `groupId` INTEGER NOT NULL,
+                `memberName` TEXT NOT NULL,
+                `shareAmount` REAL NOT NULL,
+                `sharePercent` REAL NOT NULL,
+                `itemLabel` TEXT NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_split_shares_expenseId` ON `split_shares` (`expenseId`)",
+            "CREATE INDEX IF NOT EXISTS `index_split_shares_groupId` ON `split_shares` (`groupId`)"
+        )
+
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_11_12_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
+        val MIGRATION_12_13_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `transactions` ADD COLUMN `importBatchId` INTEGER NOT NULL DEFAULT 0",
+            "CREATE INDEX IF NOT EXISTS `index_transactions_importBatchId` ON `transactions` (`importBatchId`)",
+            """
+            CREATE TABLE IF NOT EXISTS `import_profiles` (
+                `id` INTEGER NOT NULL,
+                `name` TEXT NOT NULL,
+                `accountKey` TEXT NOT NULL,
+                `dateColIndex` INTEGER NOT NULL,
+                `descColIndex` INTEGER NOT NULL,
+                `debitColIndex` INTEGER NOT NULL,
+                `creditColIndex` INTEGER NOT NULL,
+                `amountColIndex` INTEGER NOT NULL,
+                `typeColIndex` INTEGER NOT NULL,
+                `hasHeaderRow` INTEGER NOT NULL,
+                `delimiter` TEXT NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS `import_batches` (
+                `id` INTEGER NOT NULL,
+                `profileName` TEXT NOT NULL,
+                `sourceType` TEXT NOT NULL,
+                `fileName` TEXT NOT NULL,
+                `accountKey` TEXT NOT NULL,
+                `rowCount` INTEGER NOT NULL,
+                `totalAmount` REAL NOT NULL,
+                `appliedToAccountBalance` INTEGER NOT NULL,
+                `importedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_12_13_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -565,7 +700,11 @@ abstract class ExpenseDatabase : RoomDatabase() {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13
         )
 
         /**
@@ -575,7 +714,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
         fun createPreUpgradeBackupIfNeeded(
             context: Context,
             dbName: String = "expense_manager.db",
-            targetVersion: Int = 9
+            targetVersion: Int = 13
         ): File? {
             val dbFile = context.getDatabasePath(dbName)
             if (!dbFile.exists() || dbFile.length() < 64L) return null

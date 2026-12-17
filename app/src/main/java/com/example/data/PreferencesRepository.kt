@@ -11,6 +11,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.domain.ItemReminderConfig
+import com.example.domain.ReminderPlannerEngine
+import com.example.domain.SavedSearchPreset
+import com.example.domain.SearchAndInsightsEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -41,6 +45,14 @@ data class AppPreferences(
     val recurringReminderHour: Int = 9,
     val skippedRecurringKeys: Set<String> = emptySet(),   // "<recId>:<ym>"
     val notifiedRecurringKeys: Set<String> = emptySet(),  // "<recId>:<yyyy-MM-dd>"
+    val itemReminderConfigs: Map<String, ItemReminderConfig> = emptyMap(),
+    val budgetAlertsEnabled: Boolean = true,
+    val notifiedBudgetKeys: Set<String> = emptySet(),
+    val dailySummaryEnabled: Boolean = false,
+    val dailySummaryHour: Int = 20,
+    val lastDailySummaryYmd: String = "",
+    val lastReminderCheckAtMs: Long = 0L,
+    val nextReminderAlarmAtMs: Long = 0L,
     val vaultPasscodeHash: String? = null,
     val vaultPasscodeSalt: String? = null,
     val vaultFailedAttempts: Int = 0,
@@ -55,7 +67,8 @@ data class AppPreferences(
     val insuranceReviewMonths: Int = 6,
     val nomineeReviewMonths: Int = 12,
     val propertyReviewMonths: Int = 24,
-    val contactReviewMonths: Int = 6
+    val contactReviewMonths: Int = 6,
+    val savedSearchPresets: List<SavedSearchPreset> = emptyList()
 ) {
     /**
      * Screen-capture protection (`FLAG_SECURE`): active by default whenever a PIN lock is configured,
@@ -89,6 +102,14 @@ class PreferencesRepository(private val context: Context) {
         val RECURRING_REMINDER_HOUR = intPreferencesKey("recurring_reminder_hour")
         val SKIPPED_RECURRING_CSV = stringPreferencesKey("skipped_recurring_csv")
         val NOTIFIED_RECURRING_CSV = stringPreferencesKey("notified_recurring_csv")
+        val ITEM_REMINDER_CONFIGS_JSON = stringPreferencesKey("item_reminder_configs_json")
+        val BUDGET_ALERTS_ENABLED = booleanPreferencesKey("budget_alerts_enabled")
+        val NOTIFIED_BUDGET_ALERTS_CSV = stringPreferencesKey("notified_budget_alerts_csv")
+        val DAILY_SUMMARY_ENABLED = booleanPreferencesKey("daily_summary_enabled")
+        val DAILY_SUMMARY_HOUR = intPreferencesKey("daily_summary_hour")
+        val LAST_DAILY_SUMMARY_YMD = stringPreferencesKey("last_daily_summary_ymd")
+        val LAST_REMINDER_CHECK_AT_MS = longPreferencesKey("last_reminder_check_at_ms")
+        val NEXT_REMINDER_ALARM_AT_MS = longPreferencesKey("next_reminder_alarm_at_ms")
         val VAULT_PASSCODE_HASH = stringPreferencesKey("vault_passcode_hash")
         val VAULT_PASSCODE_SALT = stringPreferencesKey("vault_passcode_salt")
         val VAULT_FAILED_ATTEMPTS = intPreferencesKey("vault_failed_attempts")
@@ -104,6 +125,7 @@ class PreferencesRepository(private val context: Context) {
         val NOMINEE_REVIEW_MONTHS = intPreferencesKey("readiness_nominee_review_months")
         val PROPERTY_REVIEW_MONTHS = intPreferencesKey("readiness_property_review_months")
         val CONTACT_REVIEW_MONTHS = intPreferencesKey("readiness_contact_review_months")
+        val SAVED_SEARCH_PRESETS_JSON = stringPreferencesKey("saved_search_presets_json")
     }
 
     private fun parseCsvSet(raw: String?): Set<String> =
@@ -135,6 +157,14 @@ class PreferencesRepository(private val context: Context) {
             recurringReminderHour = (prefs[Keys.RECURRING_REMINDER_HOUR] ?: 9).coerceIn(6, 22),
             skippedRecurringKeys = parseCsvSet(prefs[Keys.SKIPPED_RECURRING_CSV]),
             notifiedRecurringKeys = parseCsvSet(prefs[Keys.NOTIFIED_RECURRING_CSV]),
+            itemReminderConfigs = ReminderPlannerEngine.decodeConfigsJson(prefs[Keys.ITEM_REMINDER_CONFIGS_JSON]),
+            budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
+            notifiedBudgetKeys = parseCsvSet(prefs[Keys.NOTIFIED_BUDGET_ALERTS_CSV]),
+            dailySummaryEnabled = prefs[Keys.DAILY_SUMMARY_ENABLED] ?: false,
+            dailySummaryHour = (prefs[Keys.DAILY_SUMMARY_HOUR] ?: 20).coerceIn(6, 22),
+            lastDailySummaryYmd = prefs[Keys.LAST_DAILY_SUMMARY_YMD] ?: "",
+            lastReminderCheckAtMs = (prefs[Keys.LAST_REMINDER_CHECK_AT_MS] ?: 0L).coerceAtLeast(0L),
+            nextReminderAlarmAtMs = (prefs[Keys.NEXT_REMINDER_ALARM_AT_MS] ?: 0L).coerceAtLeast(0L),
             vaultPasscodeHash = prefs[Keys.VAULT_PASSCODE_HASH],
             vaultPasscodeSalt = prefs[Keys.VAULT_PASSCODE_SALT],
             vaultFailedAttempts = (prefs[Keys.VAULT_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
@@ -149,7 +179,8 @@ class PreferencesRepository(private val context: Context) {
             insuranceReviewMonths = (prefs[Keys.INSURANCE_REVIEW_MONTHS] ?: 6).coerceIn(3, 24),
             nomineeReviewMonths = (prefs[Keys.NOMINEE_REVIEW_MONTHS] ?: 12).coerceIn(3, 36),
             propertyReviewMonths = (prefs[Keys.PROPERTY_REVIEW_MONTHS] ?: 24).coerceIn(6, 60),
-            contactReviewMonths = (prefs[Keys.CONTACT_REVIEW_MONTHS] ?: 6).coerceIn(3, 24)
+            contactReviewMonths = (prefs[Keys.CONTACT_REVIEW_MONTHS] ?: 6).coerceIn(3, 24),
+            savedSearchPresets = SearchAndInsightsEngine.decodeSavedPresetsJson(prefs[Keys.SAVED_SEARCH_PRESETS_JSON])
         )
     }
 
@@ -307,6 +338,54 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setItemReminderConfig(config: ItemReminderConfig) {
+        context.settingsDataStore.edit {
+            val map = ReminderPlannerEngine.decodeConfigsJson(it[Keys.ITEM_REMINDER_CONFIGS_JSON]).toMutableMap()
+            map[config.itemKey] = config
+            it[Keys.ITEM_REMINDER_CONFIGS_JSON] = ReminderPlannerEngine.encodeConfigsJson(map)
+        }
+    }
+
+    suspend fun snoozeItemReminder(itemKey: String, snoozedUntilYmd: String) {
+        context.settingsDataStore.edit {
+            val map = ReminderPlannerEngine.decodeConfigsJson(it[Keys.ITEM_REMINDER_CONFIGS_JSON]).toMutableMap()
+            val prev = map[itemKey] ?: ItemReminderConfig(itemKey = itemKey)
+            map[itemKey] = prev.copy(snoozedUntilYmd = snoozedUntilYmd)
+            it[Keys.ITEM_REMINDER_CONFIGS_JSON] = ReminderPlannerEngine.encodeConfigsJson(map)
+        }
+    }
+
+    suspend fun setBudgetAlertsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BUDGET_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun markBudgetAlertNotified(alertKey: String) {
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.NOTIFIED_BUDGET_ALERTS_CSV]).toMutableSet()
+            set.add(alertKey)
+            it[Keys.NOTIFIED_BUDGET_ALERTS_CSV] = set.toList().takeLast(150).joinToString(",")
+        }
+    }
+
+    suspend fun setDailySummaryEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DAILY_SUMMARY_ENABLED] = enabled }
+    }
+
+    suspend fun setDailySummaryHour(hour: Int) {
+        context.settingsDataStore.edit { it[Keys.DAILY_SUMMARY_HOUR] = hour.coerceIn(6, 22) }
+    }
+
+    suspend fun markDailySummarySent(ymd: String) {
+        context.settingsDataStore.edit { it[Keys.LAST_DAILY_SUMMARY_YMD] = ymd }
+    }
+
+    suspend fun recordReminderScheduleHealth(checkedAtMs: Long? = null, nextAlarmAtMs: Long? = null) {
+        context.settingsDataStore.edit {
+            if (checkedAtMs != null) it[Keys.LAST_REMINDER_CHECK_AT_MS] = checkedAtMs
+            if (nextAlarmAtMs != null) it[Keys.NEXT_REMINDER_ALARM_AT_MS] = nextAlarmAtMs
+        }
+    }
+
     suspend fun setLastSelection(category: String, paymentMode: String) {
         context.settingsDataStore.edit {
             it[Keys.LAST_CATEGORY] = category
@@ -365,6 +444,23 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.THEME_MODE] = themeMode
             it[Keys.LAST_CATEGORY] = lastCategory
             it[Keys.LAST_PAYMENT_MODE] = lastPaymentMode
+        }
+    }
+
+    suspend fun saveSearchPreset(preset: SavedSearchPreset) {
+        context.settingsDataStore.edit {
+            val current = SearchAndInsightsEngine.decodeSavedPresetsJson(it[Keys.SAVED_SEARCH_PRESETS_JSON])
+                .filterNot { existing -> existing.id == preset.id || existing.name.equals(preset.name, ignoreCase = true) }
+            val updated = (listOf(preset.copy(isBuiltIn = false)) + current).take(20)
+            it[Keys.SAVED_SEARCH_PRESETS_JSON] = SearchAndInsightsEngine.encodeSavedPresetsJson(updated)
+        }
+    }
+
+    suspend fun deleteSearchPreset(presetId: String) {
+        context.settingsDataStore.edit {
+            val current = SearchAndInsightsEngine.decodeSavedPresetsJson(it[Keys.SAVED_SEARCH_PRESETS_JSON])
+                .filterNot { existing -> existing.id == presetId }
+            it[Keys.SAVED_SEARCH_PRESETS_JSON] = SearchAndInsightsEngine.encodeSavedPresetsJson(current)
         }
     }
 }

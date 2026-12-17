@@ -602,9 +602,9 @@ class SecurityAndFinancialHardeningTest {
     // =========================================================================
 
     @Test
-    fun databaseMigrationsFormContiguousNonDestructiveChainFromV1ToV9() {
+    fun databaseMigrationsFormContiguousNonDestructiveChainFromV1ToV13() {
         val migrations = ExpenseDatabase.ALL_MIGRATIONS
-        assertEquals(8, migrations.size)
+        assertEquals(12, migrations.size)
         for (idx in migrations.indices) {
             assertEquals(idx + 1, migrations[idx].startVersion)
             assertEquals(idx + 2, migrations[idx].endVersion)
@@ -621,6 +621,47 @@ class SecurityAndFinancialHardeningTest {
         assertEquals(2, v9Stmts.size)
         assertTrue(v9Stmts.all { it.startsWith("CREATE TABLE IF NOT EXISTS ") || it.startsWith("CREATE INDEX IF NOT EXISTS ") })
         assertFalse(v9Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
+
+        // Verify v9 -> v10 statements are strictly additive ALTER/CREATE TABLE/INDEX IF NOT EXISTS
+        val v10Stmts = ExpenseDatabase.MIGRATION_9_10_STATEMENTS
+        assertEquals(4, v10Stmts.size)
+        assertTrue(
+            v10Stmts.all {
+                it.startsWith("ALTER TABLE ") ||
+                    it.startsWith("CREATE TABLE IF NOT EXISTS ") ||
+                    it.startsWith("CREATE INDEX IF NOT EXISTS ")
+            }
+        )
+        assertFalse(v10Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
+
+        // Verify v10 -> v11 statements are strictly additive ALTER TABLE
+        val v11Stmts = ExpenseDatabase.MIGRATION_10_11_STATEMENTS
+        assertEquals(2, v11Stmts.size)
+        assertTrue(v11Stmts.all { it.startsWith("ALTER TABLE ") })
+        assertFalse(v11Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
+
+        // Verify v11 -> v12 statements are strictly additive CREATE TABLE/INDEX IF NOT EXISTS
+        val v12Stmts = ExpenseDatabase.MIGRATION_11_12_STATEMENTS
+        assertEquals(6, v12Stmts.size)
+        assertTrue(
+            v12Stmts.all {
+                it.startsWith("CREATE TABLE IF NOT EXISTS ") ||
+                    it.startsWith("CREATE INDEX IF NOT EXISTS ")
+            }
+        )
+        assertFalse(v12Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
+
+        // Verify v12 -> v13 statements are strictly additive ALTER/CREATE TABLE/INDEX IF NOT EXISTS
+        val v13Stmts = ExpenseDatabase.MIGRATION_12_13_STATEMENTS
+        assertEquals(4, v13Stmts.size)
+        assertTrue(
+            v13Stmts.all {
+                it.startsWith("ALTER TABLE ") ||
+                    it.startsWith("CREATE TABLE IF NOT EXISTS ") ||
+                    it.startsWith("CREATE INDEX IF NOT EXISTS ")
+            }
+        )
+        assertFalse(v13Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
     }
 
     // Helper

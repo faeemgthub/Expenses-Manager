@@ -55,6 +55,7 @@ import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
 import com.example.domain.AppUpdateManager
 import com.example.domain.BatteryOptimizationHelper
+import com.example.domain.CrashLogManager
 import com.example.domain.FinancialReportType
 import com.example.domain.MoneyUtils
 import com.example.domain.PdfStatementGenerator
@@ -72,6 +73,7 @@ import com.example.ui.sheets.AddSheetMode
 import com.example.ui.sheets.AdjustBalancesSheetContent
 import com.example.ui.sheets.ConfirmRecurringSheetContent
 import com.example.ui.sheets.MonthlyBudgetSheetContent
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.ExpenseManagerTheme
@@ -79,6 +81,7 @@ import com.example.ui.theme.LocalMoneyColors
 import com.example.vault.ui.FamilyVaultScreen
 import com.example.vault.ui.VaultViewModel
 import com.example.widget.TodaySpendWidgetProvider
+import com.example.widget.UpcomingDuesWidgetProvider
 import com.example.widget.WidgetRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,10 +107,12 @@ class MainActivity : ComponentActivity() {
     private val pendingConfirmRecurringId = mutableStateOf<Long?>(null)
     private val pendingPayLoanId = mutableStateOf<Long?>(null)
     private val pendingPayCardId = mutableStateOf<Long?>(null)
+    private val pendingPayInsuranceId = mutableStateOf<Long?>(null)
     private val resumeCounter = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLogManager.install(applicationContext)
         AppUpdateManager.ensureNotificationChannel(this)
         RecurringReminderManager.ensureNotificationChannel(this)
         handleIncomingIntent(intent)
@@ -154,6 +159,8 @@ class MainActivity : ComponentActivity() {
                     onConsumePayLoanId = { pendingPayLoanId.value = null },
                     payCardIdFromNotification = pendingPayCardId.value,
                     onConsumePayCardId = { pendingPayCardId.value = null },
+                    payInsuranceIdFromNotification = pendingPayInsuranceId.value,
+                    onConsumePayInsuranceId = { pendingPayInsuranceId.value = null },
                     resumeCounter = resumeCounter.intValue
                 )
             }
@@ -209,6 +216,10 @@ class MainActivity : ComponentActivity() {
         if (payCardId > 0L) {
             pendingPayCardId.value = payCardId
         }
+        val payInsuranceId = intent?.getLongExtra(RecurringReminderManager.EXTRA_PAY_INSURANCE_ID, -1L) ?: -1L
+        if (payInsuranceId > 0L) {
+            pendingPayInsuranceId.value = payInsuranceId
+        }
     }
 }
 
@@ -231,6 +242,8 @@ private fun ExpenseManagerApp(
     onConsumePayLoanId: () -> Unit,
     payCardIdFromNotification: Long?,
     onConsumePayCardId: () -> Unit,
+    payInsuranceIdFromNotification: Long?,
+    onConsumePayInsuranceId: () -> Unit,
     resumeCounter: Int
 ) {
     val context = LocalContext.current
@@ -475,6 +488,10 @@ private fun ExpenseManagerApp(
                     viewModel.selectTab(MainTab.SPEND)
                     showBudgetSheet = true
                 }
+                WidgetRoute.SCAN_RECEIPT -> {
+                    viewModel.selectTab(MainTab.SPEND)
+                    launchReceiptScanner()
+                }
             }
             onConsumeWidgetRoute()
         }
@@ -526,6 +543,18 @@ private fun ExpenseManagerApp(
                 viewModel.selectTab(MainTab.DEBTS)
                 debtSheet = DebtSheetState.PayCard(found)
                 onConsumePayCardId()
+            }
+        }
+    }
+
+    // Open Pay Insurance Sheet when user taps an Insurance renewal notification
+    LaunchedEffect(payInsuranceIdFromNotification, uiState.insurances) {
+        if (payInsuranceIdFromNotification != null && uiState.insurances.isNotEmpty()) {
+            val found = uiState.insurances.firstOrNull { it.id == payInsuranceIdFromNotification }
+            if (found != null) {
+                viewModel.selectTab(MainTab.DEBTS)
+                debtSheet = DebtSheetState.PayInsurance(found)
+                onConsumePayInsuranceId()
             }
         }
     }
@@ -655,9 +684,23 @@ private fun ExpenseManagerApp(
         MainTab.MORE -> Icons.Rounded.Tune
     }
 
+    @Composable
+    fun tabLabel(tab: MainTab): String = when (tab) {
+        MainTab.SPEND -> stringResource(R.string.tab_spend)
+        MainTab.TRANSACTIONS -> stringResource(R.string.tab_activity)
+        MainTab.DEBTS -> stringResource(R.string.tab_debts)
+        MainTab.INSIGHTS -> stringResource(R.string.tab_insights)
+        MainTab.MORE -> stringResource(R.string.tab_more)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isExpanded = maxWidth >= 840.dp
+            val isExpanded = maxWidth >= 600.dp
+            val maxContentWidth = when {
+                maxWidth >= 840.dp -> 960.dp
+                maxWidth >= 600.dp -> 720.dp
+                else -> 600.dp
+            }
 
             Row(
                 modifier = Modifier
@@ -671,18 +714,20 @@ private fun ExpenseManagerApp(
                     ) {
                         Spacer(modifier = Modifier.height(16.dp))
                         MainTab.entries.forEach { tab ->
+                            val title = tabLabel(tab)
                             NavigationRailItem(
                                 selected = uiState.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
-                                icon = { Icon(tabIcon(tab), contentDescription = tab.title) },
-                                label = { Text(tab.title, maxLines = 1) },
+                                icon = { Icon(tabIcon(tab), contentDescription = title) },
+                                label = { Text(title, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = mc.navIndicator,
                                     selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     selectedTextColor = MaterialTheme.colorScheme.onBackground,
                                     unselectedIconColor = mc.mutedText,
                                     unselectedTextColor = mc.mutedText
-                                )
+                                ),
+                                modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
                             )
                         }
                     }
@@ -724,19 +769,20 @@ private fun ExpenseManagerApp(
                                     ) {
                                         MainTab.entries.forEach { tab ->
                                             val selected = uiState.selectedTab == tab
+                                            val title = tabLabel(tab)
                                             NavigationBarItem(
                                                 selected = selected,
                                                 onClick = { viewModel.selectTab(tab) },
                                                 icon = {
                                                     Icon(
                                                         imageVector = tabIcon(tab),
-                                                        contentDescription = tab.title,
+                                                        contentDescription = title,
                                                         modifier = Modifier.size(22.dp)
                                                     )
                                                 },
                                                 label = {
                                                     Text(
-                                                        text = tab.title,
+                                                        text = title,
                                                         fontSize = 10.sp,
                                                         maxLines = 1,
                                                         softWrap = false,
@@ -813,7 +859,7 @@ private fun ExpenseManagerApp(
                         Column(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .widthIn(max = 600.dp)
+                                .widthIn(max = maxContentWidth)
                                 .fillMaxWidth()
                         ) {
                             // Each of the 5 fintech screens owns its own minimal top header & controls.
@@ -929,6 +975,8 @@ private fun ExpenseManagerApp(
                                         onEnterEmiInterest = viewModel::enterEmiStatementInterest,
                                         onEstimateEmiInterest = viewModel::estimateEmiInterestFromLoan,
                                         onClearEmiSplit = viewModel::clearEmiInterestSplit,
+                                        onSaveSearchPreset = viewModel::saveSearchPreset,
+                                        onDeleteSearchPreset = viewModel::deleteSearchPreset,
                                         todayFilterTrigger = todayFilterTrigger
                                     )
                                     MainTab.DEBTS -> DebtsScreen(
@@ -970,6 +1018,28 @@ private fun ExpenseManagerApp(
                                         onPayInsurancePremium = viewModel::payInsurancePremium,
                                         onSaveAsset = viewModel::saveAsset,
                                         onDeleteAsset = viewModel::deleteAsset,
+                                        onSaveLoanRateChange = viewModel::saveLoanRateChange,
+                                        onDeleteLoanRateChange = viewModel::deleteLoanRateChange,
+                                        onSaveSplitGroup = viewModel::saveSplitGroup,
+                                        onDeleteSplitGroup = viewModel::deleteSplitGroup,
+                                        onAddSplitExpense = viewModel::addSplitExpense,
+                                        onRecordSplitSettlement = viewModel::recordSplitSettlement,
+                                        onDeleteSplitExpense = viewModel::deleteSplitExpense,
+                                        onExportSplitSettlementPdf = { group ->
+                                            val sum = com.example.domain.SplitGroupEngine.summarizeGroup(
+                                                group,
+                                                uiState.splitExpenses,
+                                                uiState.splitShares
+                                            )
+                                            val pdfFile = com.example.domain.SplitSettlementPdfGenerator.generateSettlementPdf(
+                                                context = context,
+                                                summary = sum,
+                                                expenses = uiState.splitExpenses,
+                                                shares = uiState.splitShares,
+                                                currency = uiState.currency
+                                            )
+                                            shareBinaryFile(context, pdfFile, "application/pdf")
+                                        },
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         focusedAccountGroup = focusedAccountGroup,
                                         onClearAccountGroupFocus = { focusedAccountGroup = null }
@@ -1009,6 +1079,19 @@ private fun ExpenseManagerApp(
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.EditAsset(null)
                                         },
+                                        onSetCategoryBudget = viewModel::setCategoryBudget,
+                                        onApplyStarter503020Budgets = viewModel::applyStarter503020Budgets,
+                                        onEditTransaction = { tx ->
+                                            clearOcrPrefills()
+                                            editingTx = tx
+                                            addSheetInitialMode = if (tx.isIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                                            addSheetInitialPm = tx.paymentMode
+                                            showAddTxSheet = true
+                                        },
+                                        onOpenYearlyPdf = { targetYear ->
+                                            pendingPdfConfig = Triple(FinancialReportType.YEARLY_FINANCIAL, "$targetYear-01-01", "$targetYear-12-31")
+                                            pdfReportTarget = targetYear to 0
+                                        },
                                         widgetReportFilter = widgetReportFilter
                                     )
                                     MainTab.MORE -> MoreScreen(
@@ -1022,13 +1105,19 @@ private fun ExpenseManagerApp(
                                         onDeleteTransfer = viewModel::deleteTransfer,
                                         onSaveCategory = viewModel::saveCategory,
                                         onDeleteCategory = viewModel::deleteCategory,
-                                        onSetCategoryBudget = viewModel::setCategoryBudget,
+                                        onSetCategoryBudget = { name, lim -> viewModel.setCategoryBudget(name, lim) },
+                                        onSetCategoryBudgetDetailed = viewModel::setCategoryBudget,
+                                        onApplyStarter503020Budgets = viewModel::applyStarter503020Budgets,
                                         onAddRecurring = viewModel::addRecurring,
                                         onDeleteRecurring = viewModel::deleteRecurring,
                                         onScanReceipt = { launchReceiptScanner() },
                                         onPickCsvFile = {
                                             csvPickerLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                                         },
+                                        onSaveImportProfile = viewModel::saveImportProfile,
+                                        onDeleteImportProfile = viewModel::deleteImportProfile,
+                                        onCommitStatementImportBatch = viewModel::commitStatementImportBatch,
+                                        onUndoImportBatch = viewModel::undoImportBatch,
                                         onExportAllCsv = {
                                             exportPayload = ExportPayload(
                                                 title = "Export CSV",
@@ -1078,6 +1167,11 @@ private fun ExpenseManagerApp(
                                                 viewModel.showToast("Long-press your home screen → Widgets → Expense Manager")
                                             }
                                         },
+                                        onAddUpcomingDuesWidget = {
+                                            if (!UpcomingDuesWidgetProvider.requestPinWidget(context)) {
+                                                viewModel.showToast("Long-press your home screen → Widgets → Upcoming Dues")
+                                            }
+                                        },
                                         onSetRecurringRemindersEnabled = { enabled ->
                                             if (enabled) requestNotificationsIfNeeded()
                                             viewModel.setRecurringRemindersEnabled(enabled)
@@ -1087,6 +1181,20 @@ private fun ExpenseManagerApp(
                                             requestNotificationsIfNeeded()
                                             viewModel.triggerTestRecurringReminder()
                                         },
+                                        onSaveItemReminderConfig = { cfg ->
+                                            if (cfg.enabled) requestNotificationsIfNeeded()
+                                            viewModel.saveItemReminderConfig(cfg)
+                                        },
+                                        onSetBudgetAlertsEnabled = { enabled ->
+                                            if (enabled) requestNotificationsIfNeeded()
+                                            viewModel.setBudgetAlertsEnabled(enabled)
+                                        },
+                                        onSetDailySummaryEnabled = { enabled ->
+                                            if (enabled) requestNotificationsIfNeeded()
+                                            viewModel.setDailySummaryEnabled(enabled)
+                                        },
+                                        onSetDailySummaryHour = viewModel::setDailySummaryHour,
+                                        onRescheduleAllReminders = viewModel::rescheduleAllReminders,
                                         onOpenFamilyVault = { showFamilyVault = true },
                                         onOpenFinancialTools = { showFinancialTools = true },
                                         onEditTransfer = { tr ->
@@ -1304,6 +1412,17 @@ private fun ExpenseManagerApp(
                     pendingPdfConfig = Triple(FinancialReportType.YEARLY_FINANCIAL, "$targetYear-01-01", "$targetYear-12-31")
                     pdfReportTarget = targetYear to 0
                 },
+                onTrackDetectedSubscription = { det ->
+                    val dueDay = det.lastDateYmd.takeLast(2).toIntOrNull()?.coerceIn(1, 28) ?: 1
+                    viewModel.addRecurring(
+                        name = det.displayName,
+                        amount = det.latestAmount,
+                        category = det.category,
+                        dayOfMonth = dueDay,
+                        alreadyPaidThisMonth = true,
+                        logHistoryWithoutBalanceChange = true
+                    )
+                },
                 onClose = { showFinancialTools = false }
             )
         }
@@ -1327,7 +1446,7 @@ private fun ExpenseManagerApp(
                         onBack = { showFamilyVault = false },
                         modifier = Modifier
                             .fillMaxHeight()
-                            .widthIn(max = 600.dp)
+                            .widthIn(max = 840.dp)
                             .fillMaxWidth()
                     )
                 }
