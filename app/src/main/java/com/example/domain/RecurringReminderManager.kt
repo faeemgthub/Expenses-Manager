@@ -8,7 +8,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -26,6 +28,8 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.min
 
+enum class AlarmSchedulingMode { EXACT, INEXACT }
+
 data class ReminderChannelStatus(
     val id: String,
     val label: String,
@@ -38,13 +42,16 @@ data class ReminderHealthReport(
     val channels: List<ReminderChannelStatus>,
     val nextAlarmAtMs: Long,
     val lastCheckAtMs: Long,
-    val activeItemReminderCount: Int
+    val activeItemReminderCount: Int,
+    val exactAlarmPreferred: Boolean = false,
+    val exactAlarmGranted: Boolean = false,
+    val exactAlarmActive: Boolean = false
 )
 
 /**
  * Schedules reliable background checks for EMIs, credit card dues, insurance premiums,
  * recurring bills, budget alerts (80%/100%), and optional daily summaries using
- * non-exact alarms and explicit, non-exported PendingIntents.
+ * inexact alarms by default, or user-opted-in exact alarms when permitted, with explicit non-exported PendingIntents.
  */
 object RecurringReminderManager {
     const val CHANNEL_DUE_SOON = "due_soon"
@@ -118,6 +125,56 @@ object RecurringReminderManager {
         } else true
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+            am.canScheduleExactAlarms()
+        } else true
+    }
+
+    fun resolveAlarmSchedulingMode(exactAlarmPreferred: Boolean, canScheduleExact: Boolean): AlarmSchedulingMode =
+        if (exactAlarmPreferred && canScheduleExact) AlarmSchedulingMode.EXACT else AlarmSchedulingMode.INEXACT
+
+    fun openExactAlarmSettings(context: Context): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openNotificationChannelSettings(context: Context): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getReminderHealthReport(
         context: Context,
         prefs: com.example.data.AppPreferences
@@ -125,6 +182,7 @@ object RecurringReminderManager {
         ensureNotificationChannel(context)
         val granted = hasNotificationPermission(context)
         val batteryOk = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+        val exactGranted = canScheduleExactAlarms(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val channels = listOf(
             CHANNEL_DUE_SOON to "Due soon",
@@ -146,11 +204,14 @@ object RecurringReminderManager {
             channels = channels,
             nextAlarmAtMs = prefs.nextReminderAlarmAtMs,
             lastCheckAtMs = prefs.lastReminderCheckAtMs,
-            activeItemReminderCount = activeConfigsCount
+            activeItemReminderCount = activeConfigsCount,
+            exactAlarmPreferred = prefs.exactAlarmPreferred,
+            exactAlarmGranted = exactGranted,
+            exactAlarmActive = resolveAlarmSchedulingMode(prefs.exactAlarmPreferred, exactGranted) == AlarmSchedulingMode.EXACT
         )
     }
 
-    fun scheduleNextDailyCheck(context: Context, hourOfDay: Int = 9) {
+    fun scheduleNextDailyCheck(context: Context, hourOfDay: Int = 9, exactAlarmPreferred: Boolean = false) {
         val appContext = context.applicationContext
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pi = alarmPendingIntent(appContext)
@@ -159,7 +220,13 @@ object RecurringReminderManager {
             nowMillis = System.currentTimeMillis(),
             targetHours24 = setOf(clampedHour)
         )
-        setInexactWakeupAlarm(am, nextAtMs, pi)
+        scheduleWakeupAlarm(
+            am = am,
+            triggerAtMs = nextAtMs,
+            pi = pi,
+            exactAlarmPreferred = exactAlarmPreferred,
+            canScheduleExact = canScheduleExactAlarms(appContext)
+        )
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { PreferencesRepository(appContext).recordReminderScheduleHealth(nextAlarmAtMs = nextAtMs) }
         }
@@ -187,10 +254,40 @@ object RecurringReminderManager {
         val nextAtMs = ReminderPlannerEngine.nextAlarmTriggerMillis(System.currentTimeMillis(), hours)
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         if (am != null) {
-            setInexactWakeupAlarm(am, nextAtMs, alarmPendingIntent(appContext))
+            scheduleWakeupAlarm(
+                am = am,
+                triggerAtMs = nextAtMs,
+                pi = alarmPendingIntent(appContext),
+                exactAlarmPreferred = prefs.exactAlarmPreferred,
+                canScheduleExact = canScheduleExactAlarms(appContext)
+            )
         }
         prefsRepo.recordReminderScheduleHealth(nextAlarmAtMs = nextAtMs)
         nextAtMs
+    }
+
+    fun scheduleWakeupAlarm(
+        am: AlarmManager,
+        triggerAtMs: Long,
+        pi: PendingIntent,
+        exactAlarmPreferred: Boolean,
+        canScheduleExact: Boolean
+    ): AlarmSchedulingMode {
+        val mode = resolveAlarmSchedulingMode(exactAlarmPreferred, canScheduleExact)
+        if (mode == AlarmSchedulingMode.EXACT) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                } else {
+                    am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                }
+                return AlarmSchedulingMode.EXACT
+            } catch (_: SecurityException) {
+                // Fall back to inexact alarm if exact alarm permission was revoked
+            }
+        }
+        setInexactWakeupAlarm(am, triggerAtMs, pi)
+        return AlarmSchedulingMode.INEXACT
     }
 
     private fun setInexactWakeupAlarm(am: AlarmManager, triggerAtMs: Long, pi: PendingIntent) {

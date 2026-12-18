@@ -64,7 +64,7 @@ import com.example.vault.data.VaultTrustedContactEntity
         ImportProfileEntity::class,
         ImportBatchEntity::class
     ],
-    version = 13,
+    version = ExpenseDatabase.SCHEMA_VERSION,
     exportSchema = true
 )
 abstract class ExpenseDatabase : RoomDatabase() {
@@ -72,6 +72,8 @@ abstract class ExpenseDatabase : RoomDatabase() {
     abstract fun vaultDao(): VaultDao
 
     companion object {
+        const val SCHEMA_VERSION = 14
+
         @Volatile
         private var INSTANCE: ExpenseDatabase? = null
 
@@ -692,6 +694,18 @@ abstract class ExpenseDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14_STATEMENTS: List<String> = listOf(
+            "CREATE INDEX IF NOT EXISTS `index_transactions_date_isIncome` ON `transactions` (`date`, `isIncome`)",
+            "CREATE INDEX IF NOT EXISTS `index_transactions_category_date` ON `transactions` (`category`, `date`)",
+            "CREATE INDEX IF NOT EXISTS `index_transactions_paymentMode_date` ON `transactions` (`paymentMode`, `date`)"
+        )
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_13_14_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -704,7 +718,8 @@ abstract class ExpenseDatabase : RoomDatabase() {
             MIGRATION_9_10,
             MIGRATION_10_11,
             MIGRATION_11_12,
-            MIGRATION_12_13
+            MIGRATION_12_13,
+            MIGRATION_13_14
         )
 
         /**
@@ -714,7 +729,7 @@ abstract class ExpenseDatabase : RoomDatabase() {
         fun createPreUpgradeBackupIfNeeded(
             context: Context,
             dbName: String = "expense_manager.db",
-            targetVersion: Int = 13
+            targetVersion: Int = SCHEMA_VERSION
         ): File? {
             val dbFile = context.getDatabasePath(dbName)
             if (!dbFile.exists() || dbFile.length() < 64L) return null

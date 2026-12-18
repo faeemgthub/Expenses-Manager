@@ -20,6 +20,15 @@ interface ExpenseDao {
     @Query("SELECT * FROM transactions ORDER BY date DESC, id DESC LIMIT :limit OFFSET :offset")
     suspend fun getTransactionsPaged(limit: Int, offset: Int): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions WHERE date BETWEEN :startDate AND :endDate AND isIncome = :isIncome ORDER BY date DESC, id DESC")
+    suspend fun getTransactionsInDateRange(startDate: String, endDate: String, isIncome: Boolean): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE category = :category AND date BETWEEN :startDate AND :endDate ORDER BY date DESC, id DESC")
+    suspend fun getTransactionsByCategoryInDateRange(category: String, startDate: String, endDate: String): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE paymentMode = :paymentMode AND date BETWEEN :startDate AND :endDate ORDER BY date DESC, id DESC")
+    suspend fun getTransactionsByAccountInDateRange(paymentMode: String, startDate: String, endDate: String): List<TransactionEntity>
+
     @Query("SELECT COUNT(*) FROM transactions")
     suspend fun getTransactionCount(): Int
 

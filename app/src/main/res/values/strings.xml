@@ -8,11 +8,105 @@
     <string name="tab_more">More</string>
     <string name="action_add">Add</string>
     <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_view_all">View all</string>
     <string name="nav_back">Back</string>
     <string name="search_hint">Search note, category, mode or #tag</string>
     <string name="spent_this_month">Spent this month</string>
     <string name="privacy_notice">Data stays on this device. No ads, no tracking.</string>
     <string name="pdf_footer">Generated offline by Expense Manager · 100% Private Local Data</string>
+
+    <!-- Greetings & Home -->
+    <string name="greeting_morning">Good morning</string>
+    <string name="greeting_afternoon">Good afternoon</string>
+    <string name="greeting_evening">Good evening</string>
+    <string name="cd_profile_settings">Profile and Settings</string>
+    <string name="accounts_count_one">%d account</string>
+    <string name="accounts_count_many">%d accounts</string>
+    <string name="cd_prev_month">Previous month</string>
+    <string name="cd_next_month">Next month</string>
+    <string name="cd_notifications_alerts">Notifications and alerts</string>
+    <string name="cd_ask_your_data">Ask your data</string>
+    <string name="ask_data_short">Ask</string>
+    <string name="home_available_balance">Available Balance</string>
+    <string name="cd_show_balances">Show balances</string>
+    <string name="cd_hide_balances">Hide balances</string>
+    <string name="home_net_in_month">Net in %1$s: %2$s</string>
+    <string name="label_bank">Bank</string>
+    <string name="label_cash">Cash</string>
+    <string name="label_net_worth">Net Worth</string>
+    <string name="home_add_assets_prompt">Add assets for accurate net worth</string>
+    <string name="kpi_income">Income</string>
+    <string name="kpi_expenses">Expenses</string>
+    <string name="kpi_real_expenses">Real Expenses</string>
+    <string name="kpi_net_savings">Net Savings</string>
+    <string name="kpi_net_deficit">Net Deficit</string>
+    <string name="quick_expense">Expense</string>
+    <string name="quick_income">Income</string>
+    <string name="quick_transfer">Transfer</string>
+    <string name="quick_recurring">Recurring</string>
+    <string name="home_monthly_spending">Monthly Spending</string>
+    <string name="home_upcoming_commitments">Upcoming Commitments</string>
+    <string name="home_all_commitments_paid">All settled for %s</string>
+    <string name="home_financial_health">Financial Health</string>
+    <string name="home_financial_health_tap">Tap to inspect your 5 health checks</string>
+    <string name="home_needs_review_inbox">Needs Review Inbox</string>
+    <string name="home_needs_review_one">%d entry needs classification or interest review</string>
+    <string name="home_needs_review_many">%d entries need classification or interest review</string>
+    <string name="home_data_quality_ready">%d ledger quality check(s) ready to review</string>
+    <string name="home_recent_activity">Recent Activity</string>
+
+    <!-- Activity & Transaction Detail -->
+    <string name="activity_title">Activity</string>
+    <string name="activity_search_placeholder">Search transactions</string>
+    <string name="activity_today">Today</string>
+    <string name="activity_month">Month</string>
+    <string name="activity_all_time">All Time</string>
+    <string name="activity_all">All</string>
+    <string name="activity_expenses">Expenses</string>
+    <string name="activity_income">Income</string>
+    <string name="activity_transfers">Transfers</string>
+    <string name="ask_data_title_on_device">Ask your data (On-device)</string>
+    <string name="ask_data_hint">e.g. how much on food last month</string>
+    <string name="tx_detail_how_counted">How this is counted</string>
+    <string name="tx_bucket_monthly_income">Monthly Income</string>
+    <string name="tx_bucket_spent">Spent</string>
+    <string name="tx_bucket_debt_repaid">Debt repaid</string>
+    <string name="tx_bucket_loan_interest">Loan interest</string>
+    <string name="tx_bucket_saved_invested">Saved / Invested</string>
+    <string name="tx_bucket_insurance">Insurance</string>
+    <string name="tx_bucket_cash_out">Cash out</string>
+    <string name="tx_emi_split_missing">EMI interest split missing</string>
+    <string name="tx_emi_split_missing_desc">Add the interest from your lender statement or estimate it from the loan rate and balance at that date.</string>
+
+    <!-- Accounts & Debts -->
+    <string name="accounts_title">Accounts</string>
+    <string name="accounts_reconcile">Reconcile</string>
+    <string name="accounts_net_worth_overline">NET WORTH</string>
+    <string name="accounts_liabilities_overline">LIABILITIES SUMMARY</string>
+    <string name="accounts_assets">Assets</string>
+    <string name="accounts_liabilities">Liabilities</string>
+    <string name="how_numbers_calculated">How numbers are calculated</string>
+    <string name="accounts_bank_accounts">Bank Accounts</string>
+    <string name="accounts_cash_accounts">Cash Accounts</string>
+    <string name="accounts_savings_goals">Savings Goals</string>
+    <string name="accounts_tracked_assets">Tracked Assets</string>
+    <string name="accounts_loans">Loans</string>
+    <string name="accounts_insurances">Insurances</string>
+    <string name="accounts_credit_cards">Credit Cards</string>
+    <string name="accounts_ious">IOUs</string>
+    <string name="accounts_split_groups">Trip &amp; Household Splits</string>
+
+    <!-- Reports / Insights -->
+    <string name="reports_title">Reports</string>
+    <string name="reports_export">Export</string>
+    <string name="reports_and_export">Reports &amp; Export</string>
+    <string name="reports_spending_flow">Spending Flow Diagram</string>
+    <string name="reports_pdf_statement">PDF Financial Statement</string>
+    <string name="reports_export_excel">Export Excel Workbook (.xls)</string>
+    <string name="reports_export_csv">Export CSV Transactions</string>
+    <string name="reports_overview_suffix">%s OVERVIEW</string>
+    <string name="reports_net_worth_trend">Net Worth &amp; Trend</string>
 
     <!-- App Shortcuts & Quick Settings Tile -->
     <string name="shortcut_add_expense_short">Add Expense</string>
@@ -47,12 +141,75 @@
     <string name="widget_upcoming_dues_view_all">Commitments</string>
     <string name="widget_upcoming_dues_quick_add">Quick Add</string>
 
-    <!-- More / Settings & Widget Pinning -->
+    <!-- More / Settings & Security -->
     <string name="more_title">More</string>
+    <string name="more_family_vault_title">Family Legacy Vault</string>
+    <string name="more_family_vault_subtitle">Everything your family needs to know, securely organised for the future.</string>
+    <string name="more_section_manage">Manage</string>
+    <string name="more_section_smart_tools">Smart Tools</string>
+    <string name="more_section_data">Data</string>
+    <string name="more_section_security">Security</string>
+    <string name="more_section_appearance">Appearance</string>
+    <string name="more_section_about">About</string>
+    <string name="more_categories_title">Categories &amp; Budgets</string>
+    <string name="more_accounts_title">Accounts &amp; Transfers</string>
+    <string name="more_recurring_title">Recurring &amp; Reminders</string>
+    <string name="more_reminders_health_title">Reminders Health</string>
+    <string name="more_reminders_health_subtitle">Notification permissions, channels, battery &amp; exact alarms</string>
+    <string name="more_planning_tools_title">Planning Tools &amp; Data Quality</string>
+    <string name="more_planning_tools_subtitle">Duplicates, calendar, debt-free, emergency fund &amp; net worth</string>
+    <string name="more_how_calc_subtitle">Live worked examples for Spent, Debt repaid, Saved, Cash out &amp; Net worth</string>
+    <string name="more_ocr_title">Receipt Scanner (OCR)</string>
+    <string name="more_ocr_subtitle">On-device scan · OCR may send anonymous usage metrics to Google</string>
+    <string name="more_rules_title">Auto-Categorization Rules</string>
+    <string name="more_drive_title">Google Drive Sync</string>
+    <string name="more_backup_title">Encrypted Backup &amp; Restore</string>
+    <string name="more_backup_subtitle">AES-256 passphrase archive</string>
+    <string name="more_import_export_title">Import &amp; Export</string>
+    <string name="more_import_export_subtitle">CSV, Excel (.xls), PDF statement</string>
+    <string name="more_biometric_title">Biometric Lock</string>
+    <string name="more_pin_title">App PIN Lock</string>
+    <string name="more_flag_secure_title">Screen Capture Protection</string>
+    <string name="more_db_encryption_title">At-Rest Ledger Encryption (AES-256)</string>
+    <string name="more_permissions_title">Permissions</string>
+    <string name="more_appearance_title">Appearance &amp; Theme</string>
     <string name="more_widget_overview_title">Money Overview Widget</string>
     <string name="more_widget_overview_subtitle">Pin today\'s spend &amp; quick add</string>
     <string name="more_widget_dues_title">Upcoming Dues Widget</string>
     <string name="more_widget_dues_subtitle">Pin upcoming EMIs, card bills &amp; renewals</string>
     <string name="more_language_title">App Language</string>
     <string name="more_language_subtitle">English / हिन्दी · Follow system or choose per app</string>
+    <string name="more_updates_title">App Version &amp; Updates</string>
+    <string name="more_release_notes_title">What\'s New &amp; Release Notes</string>
+    <string name="more_crash_logs_title">Crash Logs &amp; Diagnostics</string>
+    <string name="more_privacy_title">Privacy &amp; OCR Telemetry</string>
+    <string name="more_privacy_subtitle">Your database and PIN preferences stay on-device and are excluded from cloud backup. Receipt OCR runs on-device, but ML Kit may send anonymous usage metrics to Google.</string>
+
+    <!-- PIN Lock & Export Encryption -->
+    <string name="pin_enter_title">Enter PIN</string>
+    <string name="pin_unlock_btn">Unlock</string>
+    <string name="pin_use_biometrics">Use Biometrics</string>
+    <string name="pin_forgot_reset">Forgot PIN? Reset safely</string>
+    <string name="export_protection_title">Export Protection</string>
+    <string name="export_protect_aes">Password-protect (AES-256)</string>
+    <string name="export_unencrypted">Unencrypted</string>
+    <string name="export_unencrypted_warning">Warning: Unencrypted export. Anyone who accesses this file can read all included transactions and balances.</string>
+    <string name="pdf_share_title">Share PDF Statement</string>
+    <string name="pdf_save_title">Save PDF Statement</string>
+    <string name="pdf_protect_aes">Password (AES-256)</string>
+    <string name="pdf_unencrypted_warning">Warning: Anyone who opens an unencrypted PDF can read your financial statement.</string>
+
+    <!-- In-App Privacy & Data Handling Sheet -->
+    <string name="privacy_sheet_title">Privacy &amp; Data Handling</string>
+    <string name="privacy_sheet_subtitle">How Expense Manager stores, protects, and minimizes your financial data.</string>
+    <string name="privacy_local_title">On-Device Ledger &amp; Keystore Protection</string>
+    <string name="privacy_local_body">All transactions, accounts, loans, cards, assets, and Family Vault records stay in an on-device Room SQLite database. At-rest encryption protects your ledger with AES-256-GCM keys backed by Android Keystore, and encrypted backups use PBKDF2-HMAC-SHA256 + AES-256-GCM with per-export salts.</string>
+    <string name="privacy_backup_excl_title">Cloud Auto-Backup Exclusion</string>
+    <string name="privacy_backup_excl_body">Android Auto Backup and unencrypted device-to-device transfer explicitly exclude the database, DataStore PIN preferences, SharedPreferences, and Family Vault document directories. Passphrase-protected export bundles are the only portable backup format.</string>
+    <string name="privacy_sync_ocr_title">Opt-In Google Drive Sync &amp; Receipt OCR</string>
+    <string name="privacy_sync_ocr_body">Google Drive Sync only runs after you connect your account and trigger sync. Receipt OCR parses image text locally on-device with ML Kit; no receipt image or ledger record is uploaded by us, though the bundled ML Kit SDK may send anonymous library diagnostics to Google.</string>
+    <string name="privacy_permissions_title">Strict Permission Minimization &amp; Safe Diagnostics</string>
+    <string name="privacy_permissions_body">No SMS reading (READ_SMS), no notification-listener spying, and no broad external storage permissions are requested — photos and CSV/PDF files use the system picker. PINs, passphrases, CVVs, and keys are redacted from crash logs and never transmitted.</string>
+    <string name="privacy_updates_title">Verified App Updates</string>
+    <string name="privacy_updates_body">The optional in-app updater queries only the pinned GitHub repository over HTTPS and verifies both the APK file SHA-256 digest and the signing certificate SHA-256 fingerprint before installation.</string>
 </resources>

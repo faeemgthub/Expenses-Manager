@@ -89,16 +89,37 @@ object PdfStatementGenerator {
         month: Int,
         reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
         customStartYmd: String = "",
-        customEndYmd: String = ""
+        customEndYmd: String = "",
+        password: String? = null
     ): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val slug = reportType.name.lowercase(Locale.US).replace("_", "-")
         val suffix = if (reportType == FinancialReportType.YEARLY_FINANCIAL) "$year" else MoneyUtils.yearMonthKey(year, month)
         val file = File(dir, "Report-$slug-$suffix.pdf")
-        val doc = buildPdfDocument(state, year, month, reportType, customStartYmd, customEndYmd)
-        FileOutputStream(file).use { out -> doc.writeTo(out) }
-        doc.close()
+        val bytes = generatePdfBytes(state, year, month, reportType, customStartYmd, customEndYmd, password)
+        FileOutputStream(file).use { out -> out.write(bytes) }
         return file
+    }
+
+    fun generatePdfBytes(
+        state: ExpenseUiState,
+        year: Int,
+        month: Int,
+        reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
+        customStartYmd: String = "",
+        customEndYmd: String = "",
+        password: String? = null
+    ): ByteArray {
+        val doc = buildPdfDocument(state, year, month, reportType, customStartYmd, customEndYmd)
+        val baos = java.io.ByteArrayOutputStream()
+        doc.writeTo(baos)
+        doc.close()
+        val raw = baos.toByteArray()
+        return if (!password.isNullOrBlank()) {
+            ExportEncryptionManager.encryptPdfExport(raw, password)
+        } else {
+            raw
+        }
     }
 
     fun writePdfToStream(
@@ -109,11 +130,11 @@ object PdfStatementGenerator {
         output: FileOutputStream,
         reportType: FinancialReportType = FinancialReportType.MONTHLY_SUMMARY,
         customStartYmd: String = "",
-        customEndYmd: String = ""
+        customEndYmd: String = "",
+        password: String? = null
     ) {
-        val doc = buildPdfDocument(state, year, month, reportType, customStartYmd, customEndYmd)
-        doc.writeTo(output)
-        doc.close()
+        val bytes = generatePdfBytes(state, year, month, reportType, customStartYmd, customEndYmd, password)
+        output.write(bytes)
     }
 
     fun printStatement(

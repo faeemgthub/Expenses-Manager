@@ -269,6 +269,27 @@ data class CashFlowForecastReport(
     val basisSummary: String
 )
 
+enum class HealthTrafficLight { GREEN, AMBER, RED }
+
+data class FinancialHealthMeasure(
+    val key: String,
+    val title: String,
+    val valueLabel: String,
+    val statusLabel: String,
+    val light: HealthTrafficLight,
+    val whatThisMeans: String,
+    val whatToDo: String
+)
+
+data class NumberCalculationGuide(
+    val key: String,
+    val title: String,
+    val formula: String,
+    val liveResult: String,
+    val liveWorkedExample: String,
+    val plainExplanation: String
+)
+
 data class FinancialHealthDashboard(
     val overallScore: Int,
     val ratingLabel: String,
@@ -281,7 +302,9 @@ data class FinancialHealthDashboard(
     val creditCardUtilizationPercent: Double?,
     val activeInsuranceCount: Int,
     val dataQualityIssues: Int,
-    val observations: List<String>
+    val observations: List<String>,
+    val onTimePaymentsPercent: Double? = null,
+    val measures: List<FinancialHealthMeasure> = emptyList()
 )
 
 /**
@@ -2188,7 +2211,13 @@ object FinancialAnalyticsEngine {
         cards: List<CreditCardEntity>,
         insurances: List<InsuranceEntity>,
         transactions: List<TransactionEntity>,
-        dataQuality: DataQualityReport
+        dataQuality: DataQualityReport,
+        recurring: List<RecurringEntity> = emptyList(),
+        skippedRecurringKeys: Set<String> = emptySet(),
+        year: Int = Calendar.getInstance().get(Calendar.YEAR),
+        monthZeroBased: Int = Calendar.getInstance().get(Calendar.MONTH),
+        todayYmd: String = MoneyUtils.todayYmd(),
+        currency: String = "₹"
     ): FinancialHealthDashboard {
         val uniqueTxs = transactions.distinctBy { it.id }
         val hasEnoughData = uniqueTxs.isNotEmpty() || accounts.isNotEmpty() || loans.isNotEmpty() || cards.isNotEmpty()
@@ -2205,11 +2234,85 @@ object FinancialAnalyticsEngine {
             MoneyUtils.round2((totalCardOut / totalLimit) * 100.0)
         } else null
 
+        // On-Time Payments calculation from current period calendar events + settled card bills
+        val ymIndex = year * 12 + monthZeroBased
+        val ymPrefix = MoneyUtils.yearMonthKey(year, monthZeroBased)
+        val calEvents = computeFinancialCalendarEvents(
+            loans = loans,
+            cards = cards,
+            recurring = recurring,
+            insurances = insurances,
+            transactions = uniqueTxs,
+            year = year,
+            month = monthZeroBased
+        ).filterNot { ev ->
+            ev.id.startsWith("rec_") && "${ev.id.removePrefix("rec_")}:$ymIndex" in skippedRecurringKeys
+        }
+        val settledCardIds = uniqueTxs
+            .filter { it.date.startsWith(ymPrefix) && MoneyUtils.isCardBillPayment(it) }
+            .mapNotNull { MoneyUtils.extractCardIdFromTags(it.tags) }
+            .toSet()
+        val extraPaidCards = settledCardIds.count { cid -> calEvents.none { it.id == "card_$cid" } }
+        val dueEventsSoFar = calEvents.filter { it.dateYmd <= todayYmd || it.isPaid }
+        val totalDueCommitments = dueEventsSoFar.size + extraPaidCards
+        val paidOnTimeCount = dueEventsSoFar.count { it.isPaid } + extraPaidCards
+        val overdueCount = dueEventsSoFar.count { !it.isPaid && it.dateYmd < todayYmd }
+        val onTimePct = if (totalDueCommitments > 0) {
+            MoneyUtils.round2((paidOnTimeCount.toDouble() / totalDueCommitments) * 100.0)
+        } else null
+
         val observations = mutableListOf<String>()
         var score = 0
 
         if (!hasEnoughData) {
             observations.add("Add accounts or record transactions to compute your live financial health indicators.")
+            val emptyMeasures = listOf(
+                FinancialHealthMeasure(
+                    key = "savings_rate",
+                    title = "Savings Rate",
+                    valueLabel = "No data yet",
+                    statusLabel = "Needs data",
+                    light = HealthTrafficLight.AMBER,
+                    whatThisMeans = "Shows how much of your monthly income remains after real living expenses, loan interest, and insurance.",
+                    whatToDo = "Log your income and expenses for this month to see your savings rate."
+                ),
+                FinancialHealthMeasure(
+                    key = "dti",
+                    title = "Debt-to-Income Ratio",
+                    valueLabel = "No data yet",
+                    statusLabel = "Needs data",
+                    light = HealthTrafficLight.AMBER,
+                    whatThisMeans = "Measures how much of your monthly income goes toward scheduled loan EMIs.",
+                    whatToDo = "Add your active loans and income to check whether debt repayments fit comfortably."
+                ),
+                FinancialHealthMeasure(
+                    key = "emergency_fund",
+                    title = "Emergency Fund Months",
+                    valueLabel = "0.0 months",
+                    statusLabel = "Needs data",
+                    light = HealthTrafficLight.AMBER,
+                    whatThisMeans = "Estimates how many months of essential living expenses your liquid cash and bank balances can cover.",
+                    whatToDo = "Add your bank and cash accounts so we can track your safety buffer."
+                ),
+                FinancialHealthMeasure(
+                    key = "card_utilisation",
+                    title = "Credit Card Utilisation",
+                    valueLabel = "No cards",
+                    statusLabel = "Neutral",
+                    light = HealthTrafficLight.GREEN,
+                    whatThisMeans = "Compares your current credit card balance against your total credit limit.",
+                    whatToDo = "Add credit cards if you use them; keeping usage below 30% protects your credit score."
+                ),
+                FinancialHealthMeasure(
+                    key = "on_time_payments",
+                    title = "On-Time Payments",
+                    valueLabel = "No dues yet",
+                    statusLabel = "Neutral",
+                    light = HealthTrafficLight.GREEN,
+                    whatThisMeans = "Tracks whether recurring bills, EMIs, card dues, and insurance renewals due so far are paid on time.",
+                    whatToDo = "Add recurring bills or EMIs to monitor on-time consistency."
+                )
+            )
             return FinancialHealthDashboard(
                 overallScore = 0,
                 ratingLabel = "No Data Yet",
@@ -2222,12 +2325,15 @@ object FinancialAnalyticsEngine {
                 creditCardUtilizationPercent = null,
                 activeInsuranceCount = insurances.size,
                 dataQualityIssues = dataQuality.totalIssues,
-                observations = observations
+                observations = observations,
+                onTimePaymentsPercent = null,
+                measures = emptyMeasures
             )
         }
 
         // 1. Savings Rate (up to 30 pts)
         val sr = summary.savingsRatePercent
+        val savingsTrust = formatSavingsRateTrust(summary)
         when {
             sr == null -> {
                 score += 10
@@ -2235,7 +2341,13 @@ object FinancialAnalyticsEngine {
             }
             sr >= 25.0 -> {
                 score += 30
-                observations.add("Strong savings rate (${sr.roundToInt()}%) this period.")
+                observations.add(
+                    if (savingsTrust.isAmberWarning) {
+                        "Savings rate is up to ${sr.roundToInt()}% (${summary.missingInterestEmiCount} EMI missing interest)."
+                    } else {
+                        "Strong savings rate (${sr.roundToInt()}%) this period."
+                    }
+                )
             }
             sr >= 10.0 -> {
                 score += 20
@@ -2296,9 +2408,10 @@ object FinancialAnalyticsEngine {
             }
         }
 
-        // 5. Data Hygiene & Insurance (up to 10 pts)
-        if (insurances.isNotEmpty()) score += 5
-        else observations.add("No insurance policies recorded in Accounts.")
+        // 5. On-Time Consistency & Hygiene (up to 10 pts)
+        if (onTimePct == null || onTimePct >= 99.9) score += 5
+        else if (onTimePct >= 75.0) score += 3
+        else observations.add("$overdueCount overdue commitment(s) need payment.")
         if (dataQuality.totalIssues == 0) score += 5
         else observations.add("${dataQuality.totalIssues} data quality item(s) waiting for review.")
 
@@ -2308,6 +2421,195 @@ object FinancialAnalyticsEngine {
             clampedScore >= 60 -> "Healthy"
             clampedScore >= 40 -> "Fair"
             else -> "Needs Attention"
+        }
+
+        val savingsMeasure = run {
+            val light = when {
+                sr == null -> HealthTrafficLight.AMBER
+                sr < 0.0 -> HealthTrafficLight.RED
+                savingsTrust.isAmberWarning -> HealthTrafficLight.AMBER
+                sr >= 20.0 -> HealthTrafficLight.GREEN
+                else -> HealthTrafficLight.AMBER
+            }
+            val valueLbl = when {
+                sr == null -> "No income"
+                savingsTrust.isAmberWarning -> "up to ${sr.roundToInt()}%"
+                else -> "${sr.roundToInt()}%"
+            }
+            val statusLbl = when {
+                sr == null -> "Income needed"
+                sr < 0.0 -> "Overspent"
+                savingsTrust.isAmberWarning -> "Verify EMI interest"
+                sr >= 20.0 -> "Healthy (20%+ target)"
+                else -> "Moderate (<20%)"
+            }
+            val means = when {
+                sr == null -> "No income was recorded for this period, so your true savings share cannot be computed."
+                savingsTrust.isAmberWarning ->
+                    "${summary.missingInterestEmiCount} EMI payment(s) in this period have no stored interest split yet. Because loan interest hasn't been subtracted, ${sr.roundToInt()}% is only an upper bound."
+                sr < 0.0 ->
+                    "Your real expenses exceeded earned income this period by ${MoneyUtils.formatMoney(abs(summary.savingsAmount), currency)}."
+                else ->
+                    "You kept ${sr.roundToInt()}% (${MoneyUtils.formatMoney(summary.savingsAmount, currency)}) of your income after living expenses, loan interest, and insurance."
+            }
+            val todo = when {
+                savingsTrust.isAmberWarning -> "Open any unsplit Loan EMI and tap 'Enter interest' or 'Estimate from loan' for an exact rate."
+                sr == null -> "Record salary or income credits for this month."
+                sr < 20.0 -> "Trim top discretionary spending categories or boost income to reach a 20%+ monthly savings rate."
+                else -> "Keep directing surplus into emergency reserves, investments, or high-interest debt prepayments."
+            }
+            FinancialHealthMeasure(
+                key = "savings_rate",
+                title = "Savings Rate",
+                valueLabel = valueLbl,
+                statusLabel = statusLbl,
+                light = light,
+                whatThisMeans = means,
+                whatToDo = todo
+            )
+        }
+
+        val dtiMeasure = run {
+            val light = when {
+                monthlyEmi <= 0.01 -> HealthTrafficLight.GREEN
+                emiToIncome == null -> HealthTrafficLight.AMBER
+                emiToIncome <= 25.0 -> HealthTrafficLight.GREEN
+                emiToIncome <= 40.0 -> HealthTrafficLight.AMBER
+                else -> HealthTrafficLight.RED
+            }
+            val valueLbl = when {
+                monthlyEmi <= 0.01 -> "0%"
+                emiToIncome == null -> "${MoneyUtils.formatMoney(monthlyEmi, currency)}/mo"
+                else -> "${emiToIncome.roundToInt()}%"
+            }
+            val statusLbl = when {
+                monthlyEmi <= 0.01 -> "Debt-free"
+                emiToIncome == null -> "Income needed"
+                emiToIncome <= 25.0 -> "Comfortable (≤25%)"
+                emiToIncome <= 40.0 -> "Moderate (26–40%)"
+                else -> "Heavy (>40%)"
+            }
+            val means = when {
+                monthlyEmi <= 0.01 -> "You have zero active monthly loan EMI obligations."
+                emiToIncome == null -> "You have ${MoneyUtils.formatMoney(monthlyEmi, currency)} in monthly EMIs, but no income is logged this period."
+                else -> "${emiToIncome.roundToInt()}% of this period's income goes toward scheduled EMIs (${MoneyUtils.formatMoney(monthlyEmi, currency)}/mo)."
+            }
+            val todo = when {
+                monthlyEmi <= 0.01 -> "Maintain your zero-debt freedom and keep building investments."
+                emiToIncome != null && emiToIncome > 25.0 -> "Avoid new EMIs and use Debt Tools -> Prepay Next to clear your highest-interest loan faster."
+                else -> "EMI load is healthy; keep paying on time and prepay extra when surplus allows."
+            }
+            FinancialHealthMeasure(
+                key = "dti",
+                title = "Debt-to-Income Ratio",
+                valueLabel = valueLbl,
+                statusLabel = statusLbl,
+                light = light,
+                whatThisMeans = means,
+                whatToDo = todo
+            )
+        }
+
+        val emergencyMeasure = run {
+            val light = when {
+                emergency.averageMonthlyEssentialBurn <= 0.01 && emergency.liquidCash > 0.0 -> HealthTrafficLight.GREEN
+                emergency.monthsCovered >= 6.0 -> HealthTrafficLight.GREEN
+                emergency.monthsCovered >= 3.0 -> HealthTrafficLight.AMBER
+                else -> HealthTrafficLight.RED
+            }
+            val valueLbl = String.format(Locale.US, "%.1f mo", emergency.monthsCovered)
+            val statusLbl = when (light) {
+                HealthTrafficLight.GREEN -> if (emergency.averageMonthlyEssentialBurn <= 0.01) "Cash ready" else "Strong (6+ mo)"
+                HealthTrafficLight.AMBER -> "Building (3–6 mo)"
+                HealthTrafficLight.RED -> "Low (<3 mo)"
+            }
+            val means = if (emergency.averageMonthlyEssentialBurn > 0.01) {
+                "Your ${MoneyUtils.formatMoney(emergency.liquidCash, currency)} in liquid cash & bank accounts covers ${String.format(Locale.US, "%.1f", emergency.monthsCovered)} months of essentials (~${MoneyUtils.formatMoney(emergency.averageMonthlyEssentialBurn, currency)}/mo)."
+            } else {
+                "Your liquid cash & bank balances total ${MoneyUtils.formatMoney(emergency.liquidCash, currency)}. Log monthly essentials to measure months covered."
+            }
+            val todo = when (light) {
+                HealthTrafficLight.GREEN -> "Your safety cushion meets the 6-month target. Keep it in instant-access savings."
+                HealthTrafficLight.AMBER -> "Save ${MoneyUtils.formatMoney(emergency.shortfall, currency)} more in liquid accounts to reach 6 months of safety."
+                HealthTrafficLight.RED -> "Prioritize building at least 3–6 months (${MoneyUtils.formatMoney(emergency.targetAmount, currency)}) in bank/liquid cash."
+            }
+            FinancialHealthMeasure(
+                key = "emergency_fund",
+                title = "Emergency Fund Months",
+                valueLabel = valueLbl,
+                statusLabel = statusLbl,
+                light = light,
+                whatThisMeans = means,
+                whatToDo = todo
+            )
+        }
+
+        val cardMeasure = run {
+            val light = when {
+                cardUtil == null || cardUtil <= 30.0 -> HealthTrafficLight.GREEN
+                cardUtil <= 60.0 -> HealthTrafficLight.AMBER
+                else -> HealthTrafficLight.RED
+            }
+            val valueLbl = cardUtil?.let { "${it.roundToInt()}%" } ?: "No cards"
+            val statusLbl = when {
+                cardUtil == null -> "No card debt"
+                cardUtil <= 30.0 -> "Healthy (≤30%)"
+                cardUtil <= 60.0 -> "Watch (31–60%)"
+                else -> "High (>60%)"
+            }
+            val means = if (cardUtil == null) {
+                "No credit cards with credit limits are carrying balances."
+            } else {
+                "You are using ${cardUtil.roundToInt()}% (${MoneyUtils.formatMoney(totalCardOut, currency)}) of your ${MoneyUtils.formatMoney(totalLimit, currency)} total credit limit."
+            }
+            val todo = when (light) {
+                HealthTrafficLight.GREEN -> "Keeping utilisation under 30% preserves credit health and keeps interest zero if paid in full."
+                HealthTrafficLight.AMBER -> "Pay down card balances mid-cycle before statement generation to drop below 30%."
+                HealthTrafficLight.RED -> "Pay off high-APR card balances immediately and pause discretionary card charges."
+            }
+            FinancialHealthMeasure(
+                key = "card_utilisation",
+                title = "Credit Card Utilisation",
+                valueLabel = valueLbl,
+                statusLabel = statusLbl,
+                light = light,
+                whatThisMeans = means,
+                whatToDo = todo
+            )
+        }
+
+        val onTimeMeasure = run {
+            val light = when {
+                onTimePct == null || (overdueCount == 0 && onTimePct >= 99.9) -> HealthTrafficLight.GREEN
+                onTimePct >= 75.0 -> HealthTrafficLight.AMBER
+                else -> HealthTrafficLight.RED
+            }
+            val valueLbl = onTimePct?.let { "${it.roundToInt()}% ($paidOnTimeCount/$totalDueCommitments)" } ?: "All clear"
+            val statusLbl = when {
+                onTimePct == null -> "No dues so far"
+                overdueCount == 0 && onTimePct >= 99.9 -> "On track"
+                overdueCount > 0 -> "$overdueCount overdue"
+                else -> "Due today"
+            }
+            val means = if (totalDueCommitments == 0) {
+                "No EMIs, credit card dues, recurring bills, or renewals have fallen due so far this period."
+            } else {
+                "$paidOnTimeCount of $totalDueCommitments due commitment(s) this period are marked paid ($overdueCount past due)."
+            }
+            val todo = when {
+                overdueCount > 0 -> "Review Accounts or Commitments on Home to pay and record the $overdueCount overdue item(s)."
+                totalDueCommitments > paidOnTimeCount -> "Complete today's due payments and check Reminders Health to stay alerted."
+                else -> "Every due bill and EMI so far is paid on time — great consistency."
+            }
+            FinancialHealthMeasure(
+                key = "on_time_payments",
+                title = "On-Time Payments",
+                valueLabel = valueLbl,
+                statusLabel = statusLbl,
+                light = light,
+                whatThisMeans = means,
+                whatToDo = todo
+            )
         }
 
         return FinancialHealthDashboard(
@@ -2322,7 +2624,218 @@ object FinancialAnalyticsEngine {
             creditCardUtilizationPercent = cardUtil,
             activeInsuranceCount = insurances.size,
             dataQualityIssues = dataQuality.totalIssues,
-            observations = observations
+            observations = observations,
+            onTimePaymentsPercent = onTimePct,
+            measures = listOf(savingsMeasure, dtiMeasure, emergencyMeasure, cardMeasure, onTimeMeasure)
+        )
+    }
+
+    /**
+     * Builds worked, live-number explanations for the five core metrics shown across Home, Accounts, and Reports:
+     * Spent, Debt repaid, Saved, Cash out, and Net worth.
+     */
+    fun computeHowNumbersAreCalculatedExamples(
+        summary: PeriodFinancialSummary,
+        netWorthBreakdown: NetWorthBreakdown,
+        currency: String = "₹",
+        hideBalances: Boolean = false
+    ): List<NumberCalculationGuide> {
+        fun fmt(v: Double) = MoneyUtils.displayMoney(v, currency, hideBalances)
+        val positiveNwAssets = netWorthBreakdown.totalAssets
+        val totalLiab = netWorthBreakdown.totalLiabilities
+        val realExpensesPlusSavingsNote = if (summary.missingInterestEmiCount > 0) {
+            " (${summary.missingInterestEmiCount} EMI missing interest)"
+        } else ""
+
+        return listOf(
+            NumberCalculationGuide(
+                key = "spent",
+                title = "Spent (Real Expenses)",
+                formula = "Consumption + Loan Interest & Charges + Insurance − Refunds",
+                liveResult = fmt(summary.totalRealExpenses),
+                liveWorkedExample = "${fmt(summary.consumptionExpenses)} consumption + ${fmt(summary.loanInterestPaid + summary.loanChargesPaid)} loan interest/fees + ${fmt(summary.insurancePremiums)} insurance = ${fmt(summary.totalRealExpenses)}$realExpensesPlusSavingsNote",
+                plainExplanation = "Counts what you actually consumed or paid as financing cost. Loan principal, credit card bill payments, transfers, and investments are excluded so nothing is counted twice."
+            ),
+            NumberCalculationGuide(
+                key = "debt_repaid",
+                title = "Debt Repaid",
+                formula = "Loan Principal Paid + Credit Card Bill Payments",
+                liveResult = fmt(MoneyUtils.addMoney(summary.loanPrincipalPaid, summary.creditCardPayments)),
+                liveWorkedExample = "${fmt(summary.loanPrincipalPaid)} loan principal (from ${fmt(summary.totalLoanRepayments)} total EMIs) + ${fmt(summary.creditCardPayments)} card bills = ${fmt(MoneyUtils.addMoney(summary.loanPrincipalPaid, summary.creditCardPayments))}",
+                plainExplanation = "Paying down loan principal or a credit card bill shrinks what you owe instead of creating new spending — your card purchases were already counted when you swiped."
+            ),
+            NumberCalculationGuide(
+                key = "saved",
+                title = "Saved (Monthly Surplus)",
+                formula = "Earned Income − Real Expenses",
+                liveResult = fmt(summary.savingsAmount),
+                liveWorkedExample = "${fmt(summary.totalIncome)} income − ${fmt(summary.totalRealExpenses)} real expenses = ${fmt(summary.savingsAmount)} (${fmt(summary.investmentContributions)} moved into investments)",
+                plainExplanation = "Investments and loan principal payments are part of what you kept or used to build wealth — only true consumption, interest, fees, and insurance reduce Saved."
+            ),
+            NumberCalculationGuide(
+                key = "cash_out",
+                title = "Cash Out (Bank & Cash Outflow)",
+                formula = "Cash/Bank Consumption + Total EMIs + Card Bills + Investments + Insurance − Cash Refunds",
+                liveResult = fmt(summary.totalCashOutflow),
+                liveWorkedExample = "${fmt(summary.totalIncome)} cash in − ${fmt(summary.totalCashOutflow)} cash out = ${fmt(summary.netCashFlow)} net cash movement",
+                plainExplanation = "Tracks actual money leaving your bank accounts and cash wallet. Swiping a credit card is excluded from Cash Out until you pay the card bill."
+            ),
+            NumberCalculationGuide(
+                key = "net_worth",
+                title = "Net Worth",
+                formula = "(Bank & Cash + Assets + Goals + Money to Receive) − (Loans + Cards + Money to Pay)",
+                liveResult = fmt(netWorthBreakdown.netWorth),
+                liveWorkedExample = "(${fmt(netWorthBreakdown.liquidAssets)} cash + ${fmt(netWorthBreakdown.recordedAssets)} assets + ${fmt(netWorthBreakdown.goalsAssets)} goals + ${fmt(netWorthBreakdown.receivables)} to receive = ${fmt(positiveNwAssets)}) − ${fmt(totalLiab)} liabilities = ${fmt(netWorthBreakdown.netWorth)}",
+                plainExplanation = "Everything you own and are owed minus everything you owe. Transferring between your own accounts or repaying loan principal keeps Net Worth unchanged."
+            )
+        )
+    }
+
+    data class TransactionCountingBreakdown(
+        val classificationLabel: String,
+        val isAutoSuggested: Boolean,
+        val affectsIncome: Double,
+        val affectsSpending: Double,
+        val affectsDebtRepaid: Double,
+        val affectsInterest: Double,
+        val affectsSavingsInvestments: Double,
+        val affectsInsurance: Double,
+        val affectsCashOutflow: Double,
+        val affectsNetWorth: Double,
+        val explanationLines: List<String>
+    )
+
+    /**
+     * Explains in exact rupee amounts how a single transaction is treated across every report
+     * and KPI ("Spent", "Debt repaid", "Saved", "Cash out", "Net worth").
+     */
+    fun explainTransactionCounting(
+        tx: TransactionEntity,
+        loans: List<LoanEntity> = emptyList(),
+        cards: List<CreditCardEntity> = emptyList()
+    ): TransactionCountingBreakdown {
+        val info = inspectClassification(tx, loans, cards)
+        val kind = info.kind
+        val onCard = isCreditCardMode(tx.paymentMode)
+        val noBalance = BalanceLedgerCalculator.hasNoBalanceTag(tx.tags)
+        val amt = MoneyUtils.round2(tx.amount)
+
+        var income = 0.0
+        var spending = 0.0
+        var debtRepaid = 0.0
+        var interest = 0.0
+        var investments = 0.0
+        var insurance = 0.0
+        var cashOut = 0.0
+        var netWorth = 0.0
+        val lines = mutableListOf<String>()
+
+        when (kind) {
+            TransactionKind.INCOME -> {
+                income = amt
+                if (!noBalance) {
+                    netWorth = amt
+                    lines.add("Counted in Monthly Income and adds to your account balance & Net Worth.")
+                } else {
+                    lines.add("Counted in Monthly Income (marked no-bal, so opening balance was not shifted).")
+                }
+            }
+            TransactionKind.CONSUMPTION_EXPENSE -> {
+                spending = amt
+                if (onCard) {
+                    lines.add("Counted immediately in Consumption Spending & Category budgets.")
+                    lines.add("Paid by credit card: increases Card Outstanding now; Cash Outflow happens only when you pay the card bill.")
+                    if (!noBalance) netWorth = -amt
+                } else {
+                    if (!noBalance) {
+                        cashOut = amt
+                        netWorth = -amt
+                    }
+                    lines.add("Counted once in Consumption Spending, Category budgets, and Cash Outflow.")
+                }
+            }
+            TransactionKind.LOAN_EMI_REPAYMENT -> {
+                val hasSplit = hasStoredEmiSplit(tx)
+                if (hasSplit) {
+                    debtRepaid = MoneyUtils.round2(tx.principalPart)
+                    interest = MoneyUtils.round2(tx.interestPart + tx.chargesPart)
+                    if (!noBalance) {
+                        cashOut = amt
+                        // Repaying principal reduces both bank cash and loan liability (net zero on principal; interest + charges reduce net worth)
+                        netWorth = -interest
+                    }
+                    lines.add("Excluded from Consumption Spending so you are not double-charged for items bought on loan.")
+                    lines.add("Split: ${MoneyUtils.round2(tx.principalPart)} Principal reduces Loan Outstanding (Debt Repaid); ${MoneyUtils.round2(tx.interestPart)} Interest is financing cost.")
+                } else {
+                    debtRepaid = amt
+                    if (!noBalance) cashOut = amt
+                    lines.add("Excluded from Consumption Spending and counted as Debt Repaid.")
+                    lines.add("No stored principal/interest split yet: savings rate shows 'up to' caution until you add or estimate the interest.")
+                }
+            }
+            TransactionKind.CREDIT_CARD_PAYMENT -> {
+                debtRepaid = amt
+                if (!onCard && !noBalance) cashOut = amt
+                lines.add("Excluded from Consumption Spending to prevent double-counting purchases already logged on the card.")
+                lines.add("Counts toward Cash Outflow & Debt Repaid; shifts cash to lower your credit card liability (Net Worth neutral except overpayments).")
+            }
+            TransactionKind.INVESTMENT_CONTRIBUTION -> {
+                investments = amt
+                if (!onCard && !noBalance) cashOut = amt
+                lines.add("Excluded from Consumption Spending: moves money into wealth/investments rather than spending it.")
+                lines.add("Tracked separately under Investment Contributions and Financial Savings.")
+            }
+            TransactionKind.INSURANCE_PREMIUM -> {
+                insurance = amt
+                if (!onCard && !noBalance) {
+                    cashOut = amt
+                    netWorth = -amt
+                }
+                lines.add("Tracked under Insurance Premiums & Financial Commitments rather than discretionary shopping.")
+            }
+            TransactionKind.INTERNAL_TRANSFER -> {
+                lines.add("Excluded from Income, Consumption Spending, and Cash Outflow.")
+                lines.add("Moves funds between your own accounts with zero impact on Net Worth.")
+            }
+            TransactionKind.REFUND -> {
+                spending = -amt
+                if (!onCard && !noBalance) {
+                    cashOut = -amt
+                    netWorth = amt
+                } else if (onCard && !noBalance) {
+                    netWorth = amt
+                }
+                lines.add("Reduces Consumption Spending and offsets Cash Outflow / Card Outstanding instead of inflating Income.")
+            }
+            TransactionKind.REIMBURSEMENT -> {
+                spending = -amt
+                if (!onCard && !noBalance) {
+                    cashOut = -amt
+                    netWorth = amt
+                } else if (onCard && !noBalance) {
+                    netWorth = amt
+                }
+                lines.add("Offsets shared Consumption Spending so your personal spend report reflects only your share.")
+            }
+        }
+
+        if (info.isAutoSuggested) {
+            lines.add("Auto-detected from keywords; tap Confirm below to lock this classification.")
+        }
+
+        return TransactionCountingBreakdown(
+            classificationLabel = info.kind.label,
+            isAutoSuggested = info.isAutoSuggested,
+            affectsIncome = income,
+            affectsSpending = spending,
+            affectsDebtRepaid = debtRepaid,
+            affectsInterest = interest,
+            affectsSavingsInvestments = investments,
+            affectsInsurance = insurance,
+            affectsCashOutflow = cashOut,
+            affectsNetWorth = netWorth,
+            explanationLines = lines
         )
     }
 }
+

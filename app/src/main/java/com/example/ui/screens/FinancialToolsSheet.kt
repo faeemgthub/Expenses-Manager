@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,8 +28,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TransactionEntity
+import com.example.domain.DataHealthFinding
+import com.example.domain.DataHealthSeverity
 import com.example.domain.DetectedRecurringSubscription
 import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.HealthTrafficLight
 import com.example.domain.LoanStrategyEngine
 import com.example.domain.MoneyUtils
 import com.example.domain.SearchAndInsightsEngine
@@ -77,6 +81,10 @@ fun FinancialToolsSheet(
     onRecordNetWorthSnapshot: () -> Unit,
     onOpenYearlyPdf: (Int) -> Unit,
     onTrackDetectedSubscription: (DetectedRecurringSubscription) -> Unit = {},
+    onRunHealthCheck: () -> Unit = {},
+    onApplyHealthFix: (DataHealthFinding) -> Unit = {},
+    onUndoHealthFix: () -> Unit = {},
+    onDismissHealthFinding: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -91,15 +99,27 @@ fun FinancialToolsSheet(
     var selectedYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var calendarFilterType by remember { mutableStateOf<String?>(null) }
     var pendingRemoveDuplicate by remember { mutableStateOf<TransactionEntity?>(null) }
+    var pendingHealthFix by remember { mutableStateOf<DataHealthFinding?>(null) }
 
     val dataQuality = remember(uiState.transactions, uiState.accounts, uiState.loans, uiState.dismissedDuplicateKeys) {
         val raw = FinancialAnalyticsEngine.scanDataQuality(uiState.transactions, uiState.accounts, uiState.loans)
         raw.copy(duplicateGroups = raw.duplicateGroups.filter { it.key !in uiState.dismissedDuplicateKeys })
     }
+    val dataHealthReport = remember(
+        uiState.transactions, uiState.accounts, uiState.loans, uiState.cards,
+        uiState.prefs.dismissedHealthKeys, uiState.dismissedDuplicateKeys,
+        uiState.prefs.lastDataHealthCheckAtMs, uiState.prefs.lastDataHealthTrigger
+    ) {
+        uiState.dataHealthAudit()
+    }
     val periodSummary = remember(uiState.transactions, uiState.transfers, uiState.accounts, uiState.loans, uiState.viewYear, uiState.viewMonth) {
         uiState.periodSummary()
     }
-    val healthDashboard = remember(periodSummary, uiState.accounts, uiState.loans, uiState.cards, uiState.insurances, uiState.transactions, dataQuality) {
+    val healthDashboard = remember(
+        periodSummary, uiState.accounts, uiState.loans, uiState.cards, uiState.insurances,
+        uiState.transactions, uiState.recurring, uiState.prefs.skippedRecurringKeys,
+        uiState.viewYear, uiState.viewMonth, uiState.currency, dataQuality
+    ) {
         FinancialAnalyticsEngine.computeFinancialHealthDashboard(
             summary = periodSummary,
             accounts = uiState.accounts,
@@ -107,7 +127,12 @@ fun FinancialToolsSheet(
             cards = uiState.cards,
             insurances = uiState.insurances,
             transactions = uiState.transactions,
-            dataQuality = dataQuality
+            dataQuality = dataQuality,
+            recurring = uiState.recurring,
+            skippedRecurringKeys = uiState.prefs.skippedRecurringKeys,
+            year = uiState.viewYear,
+            monthZeroBased = uiState.viewMonth,
+            currency = uiState.currency
         )
     }
     val cashFlowForecast = remember(uiState.accounts, uiState.recurring, uiState.loans, uiState.cards, uiState.insurances, uiState.transactions, uiState.viewYear, uiState.viewMonth) {
@@ -306,7 +331,7 @@ fun FinancialToolsSheet(
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 Text(
-                                                    text = "Live score from your real ledger & accounts",
+                                                    text = "5 core measures · tap any card for details & next steps",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = mc.mutedText
                                                 )
@@ -327,37 +352,107 @@ fun FinancialToolsSheet(
                                             color = scoreColor,
                                             trackColor = mc.surfacePill
                                         )
-                                        HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
-                                        ToolMetricRow(
-                                            "Savings Rate (${MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)})",
-                                            healthDashboard.savingsRatePercent?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "No income logged",
-                                            if ((healthDashboard.savingsRatePercent ?: 0.0) >= 20.0) mc.income else mc.warning
-                                        )
-                                        ToolMetricRow(
-                                            "Emergency Fund Runway",
-                                            "${String.format(Locale.US, "%.1f", healthDashboard.emergencyMonthsCovered)} months",
-                                            if (healthDashboard.emergencyMonthsCovered >= 6.0) mc.income else mc.warning
-                                        )
-                                        ToolMetricRow(
-                                            "Monthly EMI Burden",
-                                            buildString {
-                                                append(MoneyUtils.displayMoney(healthDashboard.monthlyEmiBurden, uiState.currency, uiState.hideBalances))
-                                                healthDashboard.emiToIncomePercent?.let { append(" (${String.format(Locale.US, "%.0f", it)}% of income)") }
+                                    }
+                                }
+                            }
+                            items(healthDashboard.measures, key = { "health_measure_${it.key}" }) { measure ->
+                                var expanded by remember(measure.key) { mutableStateOf(measure.light != HealthTrafficLight.GREEN) }
+                                val lightColor = when (measure.light) {
+                                    HealthTrafficLight.GREEN -> mc.income
+                                    HealthTrafficLight.AMBER -> mc.warning
+                                    HealthTrafficLight.RED -> mc.danger
+                                }
+                                FintechCard(
+                                    contentPadding = 16.dp,
+                                    cornerRadius = 18.dp,
+                                    borderColor = lightColor.copy(alpha = 0.35f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable { expanded = !expanded }
+                                        .testTag("health_measure_card_${measure.key}")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(12.dp)
+                                                        .clip(CircleShape)
+                                                        .background(lightColor)
+                                                )
+                                                Column {
+                                                    Text(
+                                                        text = measure.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = measure.statusLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = lightColor
+                                                    )
+                                                }
                                             }
-                                        )
-                                        ToolMetricRow(
-                                            "Credit Card Utilization",
-                                            healthDashboard.creditCardUtilizationPercent?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "No limits set"
-                                        )
-                                        ToolMetricRow(
-                                            "Active Insurance Policies",
-                                            "${healthDashboard.activeInsuranceCount} tracked"
-                                        )
-                                        ToolMetricRow(
-                                            "Data Quality Checks",
-                                            if (healthDashboard.dataQualityIssues == 0) "Clean" else "${healthDashboard.dataQualityIssues} to review",
-                                            if (healthDashboard.dataQualityIssues == 0) mc.income else mc.warning
-                                        )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = lightColor.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = measure.valueLabel,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = lightColor,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                    contentDescription = if (expanded) "Collapse ${measure.title}" else "Expand ${measure.title}",
+                                                    tint = mc.mutedText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        AnimatedVisibility(visible = expanded) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                HorizontalDivider(color = mc.dividerLine.copy(alpha = 0.45f))
+                                                Text(
+                                                    text = "What this means",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = mc.mutedText
+                                                )
+                                                Text(
+                                                    text = measure.whatThisMeans,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "What to do next",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = lightColor
+                                                )
+                                                Text(
+                                                    text = measure.whatToDo,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -598,29 +693,196 @@ fun FinancialToolsSheet(
                                 FintechCard(
                                     contentPadding = 16.dp,
                                     cornerRadius = 20.dp,
-                                    borderColor = if (dataQuality.totalIssues == 0) mc.income.copy(alpha = 0.4f) else mc.warning.copy(alpha = 0.45f)
+                                    borderColor = if (dataHealthReport.isHealthy && dataQuality.totalIssues == 0) mc.income.copy(alpha = 0.4f) else mc.warning.copy(alpha = 0.45f),
+                                    modifier = Modifier.testTag("data_health_status_card")
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (dataQuality.totalIssues == 0) Icons.Rounded.Verified else Icons.Rounded.HealthAndSafety,
-                                            contentDescription = null,
-                                            tint = if (dataQuality.totalIssues == 0) mc.income else mc.warning,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (dataQuality.totalIssues == 0) "Ledger looks clean!" else "${dataQuality.totalIssues} item(s) to review",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (dataHealthReport.isHealthy && dataQuality.totalIssues == 0) Icons.Rounded.Verified else Icons.Rounded.HealthAndSafety,
+                                                contentDescription = null,
+                                                tint = if (dataHealthReport.isHealthy && dataQuality.totalIssues == 0) mc.income else mc.warning,
+                                                modifier = Modifier.size(28.dp)
                                             )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (dataHealthReport.isHealthy && dataQuality.totalIssues == 0) {
+                                                        "Data Health: All ${dataHealthReport.invariantsChecked} checks passed"
+                                                    } else {
+                                                        "Data Health: ${dataHealthReport.issueCount.coerceAtLeast(dataQuality.totalIssues)} item(s) to review"
+                                                    },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "Last check: ${dataHealthReport.checkedAtDisplay()} (${dataHealthReport.triggerReason}). Auto-runs after migrations, restores, and weekly. Zero silent edits.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = mc.mutedText
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Text(
-                                                text = "Duplicates, misclassified investments, invalid records & unreconciled accounts. Nothing is ever auto-deleted.",
+                                                text = "Invariants: ${dataHealthReport.invariantsPassed}/${dataHealthReport.invariantsChecked}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (dataHealthReport.invariantsPassed == dataHealthReport.invariantsChecked) mc.income else mc.warning
+                                            )
+                                            FilledTonalButton(
+                                                onClick = onRunHealthCheck,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("data_health_run_btn")
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Run Health Check", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val latestUndo = uiState.dataHealthUndoStack.lastOrNull()
+                            if (latestUndo != null) {
+                                item(key = "dq_undo_banner") {
+                                    FintechCard(
+                                        contentPadding = 14.dp,
+                                        cornerRadius = 18.dp,
+                                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                        modifier = Modifier.testTag("data_health_undo_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Last repair applied",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = mc.mutedText
+                                                )
+                                                Text(
+                                                    text = latestUndo.description,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = onUndoHealthFix,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("data_health_undo_btn")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Undo", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (dataHealthReport.findings.isNotEmpty()) {
+                                item(key = "dq_v2_findings_header") {
+                                    FintechSectionHeader(
+                                        title = "Health Findings & Repair Previews (${dataHealthReport.findings.size})",
+                                        subtitle = "Every repair shows an exact preview first and can be undone"
+                                    )
+                                }
+                                items(dataHealthReport.findings, key = { "dh_${it.id}" }) { finding ->
+                                    val badgeColor = when (finding.severity) {
+                                        DataHealthSeverity.HIGH -> mc.danger
+                                        DataHealthSeverity.MEDIUM -> mc.warning
+                                        DataHealthSeverity.LOW -> MaterialTheme.colorScheme.primary
+                                    }
+                                    FintechCard(
+                                        contentPadding = 14.dp,
+                                        cornerRadius = 18.dp,
+                                        borderColor = badgeColor.copy(alpha = 0.35f)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = finding.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = badgeColor.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = finding.severity.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = badgeColor,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = finding.plainEnglishDetail,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = mc.mutedText
                                             )
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = mc.surfacePill,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "Preview: ${finding.fixPreview}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                TextButton(
+                                                    onClick = { onDismissHealthFinding(finding.id) },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Dismiss", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        if (finding.canApplyDirectFix) {
+                                                            pendingHealthFix = finding
+                                                        } else if (finding.kind == com.example.domain.DataHealthFindingKind.UNRECONCILED_ACCOUNT) {
+                                                            onAdjustBalances()
+                                                        } else {
+                                                            val tx = finding.primaryTxId?.let { id -> uiState.transactions.firstOrNull { it.id == id } }
+                                                            if (tx != null) onEditTransaction(tx)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text(finding.actionLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1409,6 +1671,41 @@ fun FinancialToolsSheet(
                 }
             }
         }
+    }
+
+    pendingHealthFix?.let { fixFinding ->
+        AlertDialog(
+            onDismissRequest = { pendingHealthFix = null },
+            title = { Text("Confirm Reversible Repair") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(fixFinding.title, fontWeight = FontWeight.Bold)
+                    Text(fixFinding.plainEnglishDetail, style = MaterialTheme.typography.bodySmall)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = mc.surfacePill
+                    ) {
+                        Text(
+                            text = fixFinding.fixPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onApplyHealthFix(fixFinding)
+                        pendingHealthFix = null
+                    },
+                    modifier = Modifier.testTag("confirm_health_fix_btn")
+                ) { Text("Apply Repair") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingHealthFix = null }) { Text("Cancel") }
+            }
+        )
     }
 
     pendingRemoveDuplicate?.let { dupTx ->

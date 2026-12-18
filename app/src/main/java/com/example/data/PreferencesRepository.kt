@@ -33,6 +33,8 @@ data class AppPreferences(
     val pinLockoutUntilMs: Long = 0L,
     val biometricEnabled: Boolean = false,
     val flagSecureEnabled: Boolean? = null,
+    val dbEncryptionEnabled: Boolean = false,
+    val lastDbSealedAtMs: Long = 0L,
     val lastBackupAt: Long = 0L,
     val hideBalances: Boolean = false,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
@@ -53,6 +55,7 @@ data class AppPreferences(
     val lastDailySummaryYmd: String = "",
     val lastReminderCheckAtMs: Long = 0L,
     val nextReminderAlarmAtMs: Long = 0L,
+    val exactAlarmPreferred: Boolean = false,
     val vaultPasscodeHash: String? = null,
     val vaultPasscodeSalt: String? = null,
     val vaultFailedAttempts: Int = 0,
@@ -68,7 +71,11 @@ data class AppPreferences(
     val nomineeReviewMonths: Int = 12,
     val propertyReviewMonths: Int = 24,
     val contactReviewMonths: Int = 6,
-    val savedSearchPresets: List<SavedSearchPreset> = emptyList()
+    val savedSearchPresets: List<SavedSearchPreset> = emptyList(),
+    val lastDataHealthCheckAtMs: Long = 0L,
+    val lastDataHealthDbVersion: Int = 0,
+    val lastDataHealthTrigger: String = "",
+    val dismissedHealthKeys: Set<String> = emptySet()
 ) {
     /**
      * Screen-capture protection (`FLAG_SECURE`): active by default whenever a PIN lock is configured,
@@ -90,6 +97,8 @@ class PreferencesRepository(private val context: Context) {
         val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val FLAG_SECURE_ENABLED = booleanPreferencesKey("flag_secure_enabled")
+        val DB_ENCRYPTION_ENABLED = booleanPreferencesKey("db_encryption_enabled")
+        val LAST_DB_SEALED_AT_MS = longPreferencesKey("last_db_sealed_at_ms")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
@@ -110,6 +119,7 @@ class PreferencesRepository(private val context: Context) {
         val LAST_DAILY_SUMMARY_YMD = stringPreferencesKey("last_daily_summary_ymd")
         val LAST_REMINDER_CHECK_AT_MS = longPreferencesKey("last_reminder_check_at_ms")
         val NEXT_REMINDER_ALARM_AT_MS = longPreferencesKey("next_reminder_alarm_at_ms")
+        val EXACT_ALARM_PREFERRED = booleanPreferencesKey("exact_alarm_preferred")
         val VAULT_PASSCODE_HASH = stringPreferencesKey("vault_passcode_hash")
         val VAULT_PASSCODE_SALT = stringPreferencesKey("vault_passcode_salt")
         val VAULT_FAILED_ATTEMPTS = intPreferencesKey("vault_failed_attempts")
@@ -126,6 +136,10 @@ class PreferencesRepository(private val context: Context) {
         val PROPERTY_REVIEW_MONTHS = intPreferencesKey("readiness_property_review_months")
         val CONTACT_REVIEW_MONTHS = intPreferencesKey("readiness_contact_review_months")
         val SAVED_SEARCH_PRESETS_JSON = stringPreferencesKey("saved_search_presets_json")
+        val LAST_DATA_HEALTH_CHECK_AT_MS = longPreferencesKey("last_data_health_check_at_ms")
+        val LAST_DATA_HEALTH_DB_VERSION = intPreferencesKey("last_data_health_db_version")
+        val LAST_DATA_HEALTH_TRIGGER = stringPreferencesKey("last_data_health_trigger")
+        val DISMISSED_HEALTH_KEYS_CSV = stringPreferencesKey("dismissed_health_keys_csv")
     }
 
     private fun parseCsvSet(raw: String?): Set<String> =
@@ -145,6 +159,8 @@ class PreferencesRepository(private val context: Context) {
             pinLockoutUntilMs = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             flagSecureEnabled = prefs[Keys.FLAG_SECURE_ENABLED],
+            dbEncryptionEnabled = prefs[Keys.DB_ENCRYPTION_ENABLED] ?: false,
+            lastDbSealedAtMs = (prefs[Keys.LAST_DB_SEALED_AT_MS] ?: 0L).coerceAtLeast(0L),
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             githubRepo = savedRepo.ifBlank { BuildConfig.GITHUB_REPO },
@@ -165,6 +181,7 @@ class PreferencesRepository(private val context: Context) {
             lastDailySummaryYmd = prefs[Keys.LAST_DAILY_SUMMARY_YMD] ?: "",
             lastReminderCheckAtMs = (prefs[Keys.LAST_REMINDER_CHECK_AT_MS] ?: 0L).coerceAtLeast(0L),
             nextReminderAlarmAtMs = (prefs[Keys.NEXT_REMINDER_ALARM_AT_MS] ?: 0L).coerceAtLeast(0L),
+            exactAlarmPreferred = prefs[Keys.EXACT_ALARM_PREFERRED] ?: false,
             vaultPasscodeHash = prefs[Keys.VAULT_PASSCODE_HASH],
             vaultPasscodeSalt = prefs[Keys.VAULT_PASSCODE_SALT],
             vaultFailedAttempts = (prefs[Keys.VAULT_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
@@ -180,7 +197,11 @@ class PreferencesRepository(private val context: Context) {
             nomineeReviewMonths = (prefs[Keys.NOMINEE_REVIEW_MONTHS] ?: 12).coerceIn(3, 36),
             propertyReviewMonths = (prefs[Keys.PROPERTY_REVIEW_MONTHS] ?: 24).coerceIn(6, 60),
             contactReviewMonths = (prefs[Keys.CONTACT_REVIEW_MONTHS] ?: 6).coerceIn(3, 24),
-            savedSearchPresets = SearchAndInsightsEngine.decodeSavedPresetsJson(prefs[Keys.SAVED_SEARCH_PRESETS_JSON])
+            savedSearchPresets = SearchAndInsightsEngine.decodeSavedPresetsJson(prefs[Keys.SAVED_SEARCH_PRESETS_JSON]),
+            lastDataHealthCheckAtMs = (prefs[Keys.LAST_DATA_HEALTH_CHECK_AT_MS] ?: 0L).coerceAtLeast(0L),
+            lastDataHealthDbVersion = (prefs[Keys.LAST_DATA_HEALTH_DB_VERSION] ?: 0).coerceAtLeast(0),
+            lastDataHealthTrigger = prefs[Keys.LAST_DATA_HEALTH_TRIGGER] ?: "",
+            dismissedHealthKeys = parseCsvSet(prefs[Keys.DISMISSED_HEALTH_KEYS_CSV])
         )
     }
 
@@ -386,6 +407,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setExactAlarmPreferred(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.EXACT_ALARM_PREFERRED] = enabled }
+    }
+
     suspend fun setLastSelection(category: String, paymentMode: String) {
         context.settingsDataStore.edit {
             it[Keys.LAST_CATEGORY] = category
@@ -425,6 +450,13 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.FLAG_SECURE_ENABLED] = enabled }
     }
 
+    suspend fun setDbEncryptionState(enabled: Boolean, sealedAtMs: Long) {
+        context.settingsDataStore.edit {
+            it[Keys.DB_ENCRYPTION_ENABLED] = enabled
+            it[Keys.LAST_DB_SEALED_AT_MS] = sealedAtMs.coerceAtLeast(0L)
+        }
+    }
+
     suspend fun markBackupNow() {
         context.settingsDataStore.edit { it[Keys.LAST_BACKUP_AT] = System.currentTimeMillis() }
     }
@@ -461,6 +493,30 @@ class PreferencesRepository(private val context: Context) {
             val current = SearchAndInsightsEngine.decodeSavedPresetsJson(it[Keys.SAVED_SEARCH_PRESETS_JSON])
                 .filterNot { existing -> existing.id == presetId }
             it[Keys.SAVED_SEARCH_PRESETS_JSON] = SearchAndInsightsEngine.encodeSavedPresetsJson(current)
+        }
+    }
+
+    suspend fun recordDataHealthCheck(checkedAtMs: Long, dbVersion: Int, triggerReason: String) {
+        context.settingsDataStore.edit {
+            it[Keys.LAST_DATA_HEALTH_CHECK_AT_MS] = checkedAtMs
+            it[Keys.LAST_DATA_HEALTH_DB_VERSION] = dbVersion
+            it[Keys.LAST_DATA_HEALTH_TRIGGER] = triggerReason.trim()
+        }
+    }
+
+    suspend fun dismissDataHealthKey(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit {
+            val set = parseCsvSet(it[Keys.DISMISSED_HEALTH_KEYS_CSV]).toMutableSet()
+            set.add(clean)
+            it[Keys.DISMISSED_HEALTH_KEYS_CSV] = set.toList().takeLast(200).joinToString(",")
+        }
+    }
+
+    suspend fun clearDismissedDataHealthKeys() {
+        context.settingsDataStore.edit {
+            it.remove(Keys.DISMISSED_HEALTH_KEYS_CSV)
         }
     }
 }

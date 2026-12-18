@@ -17,12 +17,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.AccountEntity
 import com.example.data.BackupPreviewSummary
 import com.example.data.CategoryEntity
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import com.example.domain.AppUpdateManager
 import com.example.domain.CrashLogManager
+import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.ItemReminderConfig
 import com.example.domain.MoneyUtils
 import com.example.domain.RecurringReminderManager
@@ -59,6 +62,7 @@ sealed class MoreSheetState {
     data class EditAccount(val account: AccountEntity?) : MoreSheetState()
     data object Transfer : MoreSheetState()
     data object RecurringAndReminders : MoreSheetState()
+    data object RemindersHealth : MoreSheetState()
     data object AddRecurring : MoreSheetState()
     data object CategorizationRules : MoreSheetState()
     data object DriveSync : MoreSheetState()
@@ -75,6 +79,8 @@ sealed class MoreSheetState {
     data object EditGitHubRepo : MoreSheetState()
     data object CrashLogs : MoreSheetState()
     data object ReleaseNotes : MoreSheetState()
+    data object HowNumbersCalculated : MoreSheetState()
+    data object PrivacyPolicy : MoreSheetState()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -106,7 +112,7 @@ fun MoreSettingsSheetHost(
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
     onVerifyBackup: ((String, String, (Result<BackupPreviewSummary>) -> Unit) -> Unit)? = null,
-    onRestoreBackup: (String, String, () -> Unit) -> Unit,
+    onRestoreBackup: (String, String, com.example.data.BackupRestoreMode, () -> Unit) -> Unit,
     onConnectDriveSync: () -> Unit,
     onSyncDriveNow: () -> Unit,
     onSetAutoDriveSync: (Boolean) -> Unit,
@@ -126,6 +132,7 @@ fun MoreSettingsSheetHost(
     onSetDailySummaryEnabled: (Boolean) -> Unit = {},
     onSetDailySummaryHour: (Int) -> Unit = {},
     onRescheduleAllReminders: () -> Unit = {},
+    onSetExactAlarmPreferred: (Boolean) -> Unit = {},
     onScanReceipt: () -> Unit = {},
     onSaveImportProfile: (com.example.data.ImportProfileEntity) -> Unit = {},
     onDeleteImportProfile: (Long) -> Unit = {},
@@ -493,6 +500,30 @@ fun MoreSettingsSheetHost(
                     )
                 }
 
+                is MoreSheetState.RemindersHealth -> {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val health = remember(
+                        notificationsGranted,
+                        batteryUnrestricted,
+                        uiState.prefs.nextReminderAlarmAtMs,
+                        uiState.prefs.lastReminderCheckAtMs,
+                        uiState.prefs.itemReminderConfigs,
+                        uiState.prefs.exactAlarmPreferred
+                    ) {
+                        RecurringReminderManager.getReminderHealthReport(context, uiState.prefs)
+                    }
+                    SheetTitleRow(title = "Reminders Health")
+                    RemindersHealthCheckCard(
+                        health = health,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                        onOpenChannelSettings = { RecurringReminderManager.openNotificationChannelSettings(context) },
+                        onSetExactAlarmPreferred = onSetExactAlarmPreferred,
+                        onOpenExactAlarmSettings = { RecurringReminderManager.openExactAlarmSettings(context) },
+                        onRescheduleAllReminders = onRescheduleAllReminders
+                    )
+                }
+
                 is MoreSheetState.RecurringAndReminders -> {
                     val recSummary = remember(
                         uiState.recurring, uiState.loans, uiState.cards,
@@ -505,11 +536,11 @@ fun MoreSettingsSheetHost(
                         batteryUnrestricted,
                         uiState.prefs.nextReminderAlarmAtMs,
                         uiState.prefs.lastReminderCheckAtMs,
-                        uiState.prefs.itemReminderConfigs
+                        uiState.prefs.itemReminderConfigs,
+                        uiState.prefs.exactAlarmPreferred
                     ) {
                         RecurringReminderManager.getReminderHealthReport(context, uiState.prefs)
                     }
-                    val healthTimeFmt = remember { SimpleDateFormat("dd-MM, h:mm a", Locale.getDefault()) }
                     var expandedItemKey by remember { mutableStateOf<String?>(null) }
 
                     SheetTitleRow(
@@ -519,102 +550,15 @@ fun MoreSettingsSheetHost(
                     )
 
                     // 1. Reminders Health Check Card
-                    FintechCard(
-                        contentPadding = 16.dp,
-                        cornerRadius = 18.dp,
-                        containerColor = mc.surfacePill,
-                        modifier = Modifier.testTag("reminders_health_check_card")
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Reminders Health Check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                val allGood = health.notificationsGranted && health.batteryUnrestricted && health.channels.all { it.enabled } && health.nextAlarmAtMs > 0L
-                                Surface(
-                                    shape = CircleShape,
-                                    color = (if (allGood) mc.income else mc.warning).copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = if (allGood) "Healthy" else "Needs attention",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (allGood) mc.income else mc.warning,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Notifications (Android 13+)", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
-                                if (health.notificationsGranted) {
-                                    Text("Granted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
-                                } else {
-                                    TextButton(onClick = onRequestNotificationPermission, modifier = Modifier.heightIn(min = 48.dp)) {
-                                        Text("Allow Now", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Battery Optimization", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
-                                if (health.batteryUnrestricted) {
-                                    Text("Unrestricted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
-                                } else {
-                                    TextButton(onClick = onOpenBatteryOptimizationSettings, modifier = Modifier.heightIn(min = 48.dp)) {
-                                        Text("Set Unrestricted", fontWeight = FontWeight.Bold, color = mc.warning)
-                                    }
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                health.channels.forEach { ch ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = (if (ch.enabled) mc.income else mc.danger).copy(alpha = 0.14f)
-                                    ) {
-                                        Text(
-                                            text = "${ch.label}: ${if (ch.enabled) "On" else "Off"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (ch.enabled) mc.income else mc.danger,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = buildString {
-                                    append("Next scheduled check: ")
-                                    append(if (health.nextAlarmAtMs > 0L) healthTimeFmt.format(Date(health.nextAlarmAtMs)) else "Not scheduled")
-                                    if (health.lastCheckAtMs > 0L) {
-                                        append(" · Last run ${healthTimeFmt.format(Date(health.lastCheckAtMs))}")
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = mc.mutedText
-                            )
-                            OutlinedButton(
-                                onClick = onRescheduleAllReminders,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("reschedule_reminders_btn")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Reschedule reminders", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reschedule All Alarms Now")
-                            }
-                        }
-                    }
+                    RemindersHealthCheckCard(
+                        health = health,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                        onOpenChannelSettings = { RecurringReminderManager.openNotificationChannelSettings(context) },
+                        onSetExactAlarmPreferred = onSetExactAlarmPreferred,
+                        onOpenExactAlarmSettings = { RecurringReminderManager.openExactAlarmSettings(context) },
+                        onRescheduleAllReminders = onRescheduleAllReminders
+                    )
 
                     // 2. Channels & Global Reminder Controls
                     FintechCard(contentPadding = 16.dp, cornerRadius = 18.dp, containerColor = mc.surfacePill) {
@@ -1048,11 +992,12 @@ fun MoreSettingsSheetHost(
                     var pass by remember { mutableStateOf("") }
                     var err by remember { mutableStateOf("") }
                     var preview by remember { mutableStateOf<BackupPreviewSummary?>(null) }
+                    var restoreMode by remember { mutableStateOf(com.example.data.BackupRestoreMode.REPLACE_ALL) }
                     val fmt = remember { SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()) }
 
                     Text("Verify & restore backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Decrypt and preview record counts first so you can confirm the archive before overwriting local data.",
+                        text = "Decrypt and verify SHA-256 checksum first, preview record counts, and choose Replace All or Merge Newer.",
                         style = MaterialTheme.typography.bodySmall,
                         color = mc.mutedText
                     )
@@ -1089,7 +1034,7 @@ fun MoreSettingsSheetHost(
                                 }
                             },
                             shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("verify_backup_preview_btn")
                         ) {
                             Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
@@ -1105,28 +1050,74 @@ fun MoreSettingsSheetHost(
                             borderColor = mc.income.copy(alpha = 0.4f)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Archive Verified (Schema v${p.schemaVersion})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                                Text(
+                                    text = "Archive Verified · Format v${p.backupFormatVersion} · Schema v${p.schemaVersion}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = mc.income
+                                )
+                                Text(
+                                    text = when (p.checksumValid) {
+                                        true -> "Integrity: SHA-256 checksum verified"
+                                        null -> "Integrity: Legacy archive (no checksum)"
+                                        false -> "Integrity check failed"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (p.checksumValid == false) mc.danger else mc.income
+                                )
                                 if (p.exportedAtMillis > 0L) {
                                     Text("Exported: ${fmt.format(Date(p.exportedAtMillis))}", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                                 }
                                 Text(
-                                    text = "${p.transactionsCount} transactions · ${p.accountsCount} accounts · ${p.loansCount} loans · ${p.cardsCount} cards · ${p.insurancesCount} policies",
+                                    text = "${p.transactionsCount} transactions · ${p.accountsCount} accounts · ${p.loansCount} loans · ${p.cardsCount} cards · ${p.assetsCount} assets · ${p.goalsCount} goals · ${p.insurancesCount} policies",
                                     style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "Restoring will replace your current local ledger with this archive.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = mc.warning
                                 )
                             }
                         }
                     }
 
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = mc.surfacePill,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Restore Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilterChip(
+                                    selected = restoreMode == com.example.data.BackupRestoreMode.REPLACE_ALL,
+                                    onClick = { restoreMode = com.example.data.BackupRestoreMode.REPLACE_ALL },
+                                    label = { Text("Replace all") },
+                                    modifier = Modifier.weight(1f).testTag("restore_mode_replace_chip")
+                                )
+                                FilterChip(
+                                    selected = restoreMode == com.example.data.BackupRestoreMode.MERGE_NEWER,
+                                    onClick = { restoreMode = com.example.data.BackupRestoreMode.MERGE_NEWER },
+                                    label = { Text("Merge newer") },
+                                    modifier = Modifier.weight(1f).testTag("restore_mode_merge_chip")
+                                )
+                            }
+                            Text(
+                                text = if (restoreMode == com.example.data.BackupRestoreMode.REPLACE_ALL)
+                                    "Replaces your current local ledger with the contents of this archive."
+                                else
+                                    "Keeps current entries and only imports missing or newer updated records without wiping local changes.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (restoreMode == com.example.data.BackupRestoreMode.REPLACE_ALL) mc.warning else mc.mutedText
+                            )
+                        }
+                    }
+
                     PrimaryActionButton(
-                        text = if (preview != null) "Confirm & Restore Backup" else "Restore Backup",
+                        text = if (preview != null) {
+                            if (restoreMode == com.example.data.BackupRestoreMode.MERGE_NEWER) "Confirm & Merge Backup"
+                            else "Confirm & Replace Ledger"
+                        } else {
+                            "Restore Backup"
+                        },
                         onClick = {
                             if (payload.isBlank() || pass.isBlank()) err = "Paste backup text and enter passphrase."
-                            else onRestoreBackup(payload.trim(), pass) { onNavigate(null) }
+                            else onRestoreBackup(payload.trim(), pass, restoreMode) { onNavigate(null) }
                         }
                     )
                 }
@@ -1277,6 +1268,14 @@ fun MoreSettingsSheetHost(
                             badgeText = if (batteryUnrestricted) "Unrestricted" else "Optimized",
                             badgeColor = if (batteryUnrestricted) mc.income else mc.warning,
                             onClick = onOpenBatteryOptimizationSettings
+                        )
+                        FintechHairlineDivider(horizontalInset = 14.dp)
+                        FintechSettingsRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Reminders Health Check",
+                            subtitle = "Channels, exact-time alarms & next trigger check",
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            onClick = { onNavigate(MoreSheetState.RemindersHealth) }
                         )
                     }
                 }
@@ -1809,6 +1808,14 @@ fun MoreSettingsSheetHost(
                         }
                     }
                 }
+
+                is MoreSheetState.HowNumbersCalculated -> {
+                    HowNumbersCalculatedSheetContent(uiState = uiState)
+                }
+
+                is MoreSheetState.PrivacyPolicy -> {
+                    PrivacyPolicySheetContent()
+                }
             }
         }
     }
@@ -1839,6 +1846,323 @@ private fun SheetTitleRow(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(actionLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RemindersHealthCheckCard(
+    health: com.example.domain.ReminderHealthReport,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
+    onOpenChannelSettings: () -> Unit,
+    onSetExactAlarmPreferred: (Boolean) -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
+    onRescheduleAllReminders: () -> Unit
+) {
+    val mc = LocalMoneyColors.current
+    val healthTimeFmt = remember { SimpleDateFormat("dd-MM, h:mm a", Locale.getDefault()) }
+    FintechCard(
+        contentPadding = 16.dp,
+        cornerRadius = 18.dp,
+        containerColor = mc.surfacePill,
+        modifier = Modifier.testTag("reminders_health_check_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Reminders Health Check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val allGood = health.notificationsGranted &&
+                    health.batteryUnrestricted &&
+                    health.channels.all { it.enabled } &&
+                    health.nextAlarmAtMs > 0L
+                Surface(
+                    shape = CircleShape,
+                    color = (if (allGood) mc.income else mc.warning).copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = if (allGood) "Healthy" else "Needs attention",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (allGood) mc.income else mc.warning,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Notifications (Android 13+)", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                if (health.notificationsGranted) {
+                    Text("Granted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                } else {
+                    TextButton(onClick = onRequestNotificationPermission, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Allow Now", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Battery Optimization", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                if (health.batteryUnrestricted) {
+                    Text("Unrestricted", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = mc.income)
+                } else {
+                    TextButton(onClick = onOpenBatteryOptimizationSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Set Unrestricted", fontWeight = FontWeight.Bold, color = mc.warning)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Notification Channels", style = MaterialTheme.typography.bodySmall, color = mc.mutedText)
+                TextButton(onClick = onOpenChannelSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Manage", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                health.channels.forEach { ch ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = (if (ch.enabled) mc.income else mc.danger).copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "${ch.label}: ${if (ch.enabled) "On" else "Off"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (ch.enabled) mc.income else mc.danger,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            FintechHairlineDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Exact-Time Alarms (Opt-in)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = when {
+                            health.exactAlarmActive -> "Active: reminders fire right on schedule."
+                            health.exactAlarmPreferred && !health.exactAlarmGranted ->
+                                "Permission needed: grant Alarms & reminders in Settings, or Android delays checks during Doze."
+                            else -> "Off: Android batches inexact alarms (10–60 min delay possible under Doze to save battery)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (health.exactAlarmPreferred && !health.exactAlarmGranted) mc.warning else mc.mutedText
+                    )
+                }
+                Switch(
+                    checked = health.exactAlarmPreferred,
+                    onCheckedChange = onSetExactAlarmPreferred,
+                    modifier = Modifier.testTag("toggle_exact_alarm")
+                )
+            }
+            if (health.exactAlarmPreferred && !health.exactAlarmGranted) {
+                OutlinedButton(
+                    onClick = onOpenExactAlarmSettings,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_exact_alarm_settings_btn")
+                ) {
+                    Text("Allow Alarms & Reminders in Settings")
+                }
+            }
+            Text(
+                text = buildString {
+                    append("Next scheduled check: ")
+                    append(if (health.nextAlarmAtMs > 0L) healthTimeFmt.format(Date(health.nextAlarmAtMs)) else "Not scheduled")
+                    if (health.lastCheckAtMs > 0L) {
+                        append(" · Last run ${healthTimeFmt.format(Date(health.lastCheckAtMs))}")
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = mc.mutedText
+            )
+            OutlinedButton(
+                onClick = onRescheduleAllReminders,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("reschedule_reminders_btn")
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Reschedule reminders", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Reschedule All Alarms Now")
+            }
+        }
+    }
+}
+
+@Composable
+fun HowNumbersCalculatedSheetContent(uiState: ExpenseUiState) {
+    val mc = LocalMoneyColors.current
+    val summary = remember(uiState.transactions, uiState.transfers, uiState.accounts, uiState.loans, uiState.viewYear, uiState.viewMonth) {
+        uiState.periodSummary()
+    }
+    val guides = remember(summary, uiState.netWorthBreakdown, uiState.currency, uiState.hideBalances) {
+        FinancialAnalyticsEngine.computeHowNumbersAreCalculatedExamples(
+            summary = summary,
+            netWorthBreakdown = uiState.netWorthBreakdown,
+            currency = uiState.currency,
+            hideBalances = uiState.hideBalances
+        )
+    }
+    val monthLabel = MoneyUtils.monthShortLabel(uiState.viewYear, uiState.viewMonth)
+
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("how_numbers_calculated_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "How Numbers Are Calculated",
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = OutfitDisplay,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            Text(
+                text = "Live worked examples for $monthLabel using your current numbers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = mc.mutedText
+            )
+        }
+        guides.forEach { guide ->
+            FintechCard(
+                contentPadding = 16.dp,
+                cornerRadius = 18.dp,
+                containerColor = mc.surfacePill,
+                modifier = Modifier.testTag("how_calculated_card_${guide.key}")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = guide.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = guide.liveResult,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = guide.formula,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = mc.income
+                    )
+                    Text(
+                        text = "Your numbers: ${guide.liveWorkedExample}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = guide.plainExplanation,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.mutedText
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PrivacyPolicySheetContent() {
+    val mc = LocalMoneyColors.current
+    val sections = listOf(
+        Triple(Icons.Rounded.Lock, stringResource(R.string.privacy_local_title), stringResource(R.string.privacy_local_body)),
+        Triple(Icons.Rounded.CloudOff, stringResource(R.string.privacy_backup_excl_title), stringResource(R.string.privacy_backup_excl_body)),
+        Triple(Icons.Rounded.Sync, stringResource(R.string.privacy_sync_ocr_title), stringResource(R.string.privacy_sync_ocr_body)),
+        Triple(Icons.Rounded.VerifiedUser, stringResource(R.string.privacy_permissions_title), stringResource(R.string.privacy_permissions_body)),
+        Triple(Icons.Rounded.SystemUpdate, stringResource(R.string.privacy_updates_title), stringResource(R.string.privacy_updates_body))
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("privacy_policy_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.privacy_sheet_title),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = OutfitDisplay,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            Text(
+                text = stringResource(R.string.privacy_sheet_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = mc.mutedText
+            )
+        }
+        sections.forEach { (icon, title, body) ->
+            FintechCard(
+                contentPadding = 16.dp,
+                cornerRadius = 18.dp,
+                containerColor = mc.surfacePill
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mc.mutedText
+                        )
+                    }
+                }
             }
         }
     }

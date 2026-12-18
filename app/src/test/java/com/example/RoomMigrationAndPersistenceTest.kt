@@ -214,7 +214,10 @@ class RoomMigrationAndPersistenceTest {
             assertTrue(indexNames.contains("index_split_shares_expenseId"))
             assertTrue(indexNames.contains("index_split_shares_groupId"))
             assertTrue(indexNames.contains("index_transactions_importBatchId"))
-            assertEquals(20, indexNames.size)
+            assertTrue(indexNames.contains("index_transactions_date_isIncome"))
+            assertTrue(indexNames.contains("index_transactions_category_date"))
+            assertTrue(indexNames.contains("index_transactions_paymentMode_date"))
+            assertEquals(23, indexNames.size)
         } finally {
             migratedDb.close()
         }
@@ -267,7 +270,7 @@ class RoomMigrationAndPersistenceTest {
 
             val json = repo.exportBackupJson()
             val root = JSONObject(json)
-            assertEquals(13, root.getInt("schemaVersion"))
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, root.getInt("schemaVersion"))
             assertEquals(-150.0, root.getJSONArray("cards").getJSONObject(0).getDouble("out"), 0.001)
             assertEquals(1, root.getJSONArray("assets").length())
 
@@ -361,7 +364,7 @@ class RoomMigrationAndPersistenceTest {
             // Verify ExpenseRepository createEncryptedBackup + verifyEncryptedBackup + wrong-passphrase failure
             val expBundle = repo.createEncryptedBackup("ExpensePass#2026")
             val expPreview = repo.verifyEncryptedBackup(expBundle, "ExpensePass#2026")
-            assertEquals(13, expPreview.schemaVersion)
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, expPreview.schemaVersion)
             assertEquals(1, expPreview.accountsCount)
             assertEquals(1, expPreview.loansCount)
             assertEquals(1, expPreview.cardsCount)
@@ -494,7 +497,7 @@ class RoomMigrationAndPersistenceTest {
             )
 
             val json = repo.exportBackupJson()
-            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, JSONObject(json).getInt("schemaVersion"))
             repo.restoreBackupJson(json)
 
             val restoredLoan = expDao.getAllLoans().single()
@@ -558,7 +561,7 @@ class RoomMigrationAndPersistenceTest {
 
             repo.setCategoryBudget("Food", 3500.0, rolloverEnabled = true, budgetPeriod = "WEEKLY")
             val json = repo.exportBackupJson()
-            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, JSONObject(json).getInt("schemaVersion"))
             repo.restoreBackupJson(json)
 
             val restoredCat = expDao.getAllCategories().single()
@@ -637,7 +640,7 @@ class RoomMigrationAndPersistenceTest {
 
             val json = repo.exportBackupJson()
             val root = JSONObject(json)
-            assertEquals(13, root.getInt("schemaVersion"))
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, root.getInt("schemaVersion"))
             assertEquals(1, root.getJSONArray("splitGroups").length())
             assertEquals(2, root.getJSONArray("splitExpenses").length())
 
@@ -707,7 +710,7 @@ class RoomMigrationAndPersistenceTest {
                 )
             )
             val json = repo.exportBackupJson()
-            assertEquals(13, JSONObject(json).getInt("schemaVersion"))
+            assertEquals(ExpenseDatabase.SCHEMA_VERSION, JSONObject(json).getInt("schemaVersion"))
             assertEquals(1, JSONObject(json).getJSONArray("importProfiles").length())
             repo.restoreBackupJson(json)
             assertEquals("SBI Classic", expDao.getAllImportProfiles().single().name)
@@ -717,20 +720,76 @@ class RoomMigrationAndPersistenceTest {
     }
 
     @Test
-    fun migrateFullChainFromVersion1ToLatestVersion13PreservesEverythingAndCreatesPreUpgradeBackup() = runTest {
-        val dbName = "migration_full_v1_v13_${System.nanoTime()}.db"
+    fun migrateFromVersion13ToVersion14AddsCompositeTransactionIndicesPreservingAllData() = runTest {
+        val dbName = "migration_v13_v14_${System.nanoTime()}.db"
+        tempDbFiles.add(dbName)
+        val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(13) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                        ExpenseDatabase.ALL_MIGRATIONS.take(12).forEach { it.migrate(db) }
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        sqDb.writableDatabase.use { db ->
+            db.execSQL("INSERT INTO accounts (id, name, balance, accountType, institutionName, accountLast4, lastReconciledAt) VALUES (1, 'HDFC Salary', 85000.0, 'Bank', 'HDFC', '4321', 0)")
+            db.execSQL("INSERT INTO transactions (id, amount, category, isIncome, note, tags, date, paymentMode, ref, txKind, principalPart, interestPart, chargesPart, receiptUri, createdAt, updatedAt, importBatchId) VALUES (901, 450.0, 'Food', 0, 'Tiffin', '', '2026-12-15', 'a:1', NULL, '', 0.0, 0.0, 0.0, '', 100, 100, 0)")
+        }
+        sqDb.close()
+
+        val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+            .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val expDao = migratedDb.expenseDao()
+            assertEquals(85000.0, expDao.getAccountById(1L)!!.balance, 0.001)
+            assertEquals("Tiffin", expDao.getAllTransactions().single().note)
+
+            val cursor = migratedDb.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'transactions' AND name LIKE 'index_%'"
+            )
+            val txIndices = mutableSetOf<String>()
+            cursor.use {
+                while (it.moveToNext()) txIndices.add(it.getString(0))
+            }
+            assertTrue(txIndices.contains("index_transactions_date_isIncome"))
+            assertTrue(txIndices.contains("index_transactions_category_date"))
+            assertTrue(txIndices.contains("index_transactions_paymentMode_date"))
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migrateFullChainFromVersion1ToLatestVersion14PreservesEverythingAndCreatesPreUpgradeBackup() = runTest {
+        val dbName = "migration_full_v1_v14_${System.nanoTime()}.db"
         tempDbFiles.add(dbName)
         createLegacyV1Db(dbName)
 
         val backupFile = ExpenseDatabase.createPreUpgradeBackupIfNeeded(
             context = context,
             dbName = dbName,
-            targetVersion = 13
+            targetVersion = ExpenseDatabase.SCHEMA_VERSION
         )
         assertNotNull(backupFile)
         assertTrue(backupFile!!.exists())
         assertTrue(backupFile.length() >= 64L)
-        assertTrue(backupFile.name.contains("_v1_to_v13_"))
+        assertTrue(backupFile.name.contains("_v1_to_v14_"))
 
         val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
             .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
@@ -763,13 +822,158 @@ class RoomMigrationAndPersistenceTest {
             cursor.use {
                 while (it.moveToNext()) indexNames.add(it.getString(0))
             }
-            assertEquals(20, indexNames.size)
+            assertEquals(23, indexNames.size)
 
-            // Subsequent pre-upgrade check on already-v13 DB must not create a redundant copy
-            assertEquals(null, ExpenseDatabase.createPreUpgradeBackupIfNeeded(context, dbName, 13))
+            // Subsequent pre-upgrade check on already-v14 DB must not create a redundant copy
+            assertEquals(null, ExpenseDatabase.createPreUpgradeBackupIfNeeded(context, dbName, ExpenseDatabase.SCHEMA_VERSION))
         } finally {
             migratedDb.close()
             backupFile.delete()
+        }
+    }
+
+    @Test
+    fun migrateFromEverySingleVersion1Through14MatchesExportedSchema14JsonAndPreservesRecords() = runTest {
+        val schemaFile = listOf(
+            File("schemas/com.example.data.ExpenseDatabase/14.json"),
+            File("app/schemas/com.example.data.ExpenseDatabase/14.json")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Expected exported Room schema 14.json to exist", schemaFile)
+
+        val schemaRoot = JSONObject(schemaFile!!.readText())
+        val schemaEntities = schemaRoot.getJSONObject("database").getJSONArray("entities")
+        val expectedTables = mutableMapOf<String, JSONObject>()
+        for (i in 0 until schemaEntities.length()) {
+            val e = schemaEntities.getJSONObject(i)
+            expectedTables[e.getString("tableName")] = e
+        }
+        assertTrue("Expected at least 30 tables in schema 14.json", expectedTables.size >= 30)
+
+        for (startVersion in 1..ExpenseDatabase.SCHEMA_VERSION) {
+            val dbName = "migration_exhaustive_v${startVersion}_to_v14_${System.nanoTime()}.db"
+            tempDbFiles.add(dbName)
+
+            val sqDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(startVersion) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `isIncome` INTEGER NOT NULL, `note` TEXT NOT NULL, `tags` TEXT NOT NULL, `date` TEXT NOT NULL, `paymentMode` TEXT NOT NULL, `ref` TEXT, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `categories` (`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `budgetLimit` REAL NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `balance` REAL NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `loans` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `originalAmount` REAL NOT NULL, `outstanding` REAL NOT NULL, `emi` REAL NOT NULL, `interestRate` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `credit_cards` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `last4` TEXT NOT NULL, `creditLimit` REAL NOT NULL, `outstanding` REAL NOT NULL, `dueDay` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `transfers` (`id` INTEGER NOT NULL, `amount` REAL NOT NULL, `fromAccount` TEXT NOT NULL, `toAccount` TEXT NOT NULL, `date` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `ious` (`id` INTEGER NOT NULL, `person` TEXT NOT NULL, `amount` REAL NOT NULL, `isLent` INTEGER NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `accountKey` TEXT NOT NULL, `isSettled` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `savedAmount` REAL NOT NULL, `targetDate` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `recurring_entries` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `amount` REAL NOT NULL, `category` TEXT NOT NULL, `dayOfMonth` INTEGER NOT NULL, `lastPostedYearMonth` INTEGER, PRIMARY KEY(`id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `category_rules` (`keyword` TEXT NOT NULL, `categoryName` TEXT NOT NULL, PRIMARY KEY(`keyword`))")
+                            if (startVersion > 1) {
+                                ExpenseDatabase.ALL_MIGRATIONS.take(startVersion - 1).forEach { it.migrate(db) }
+                            }
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    })
+                    .build()
+            )
+            sqDb.writableDatabase.use { db ->
+                db.execSQL("INSERT INTO accounts (id, name, balance) VALUES (1, 'Primary Bank v$startVersion', 77500.25)")
+                db.execSQL("INSERT INTO transactions (id, amount, category, isIncome, note, tags, date, paymentMode, ref) VALUES (10, 1250.50, 'Food', 0, 'Seed v$startVersion', 'tag1', '2026-10-01', 'a:1', 'R-$startVersion')")
+                if (startVersion >= 9) {
+                    db.execSQL("INSERT INTO assets (id, name, category, currentValue, lastUpdatedDate, linkedLoanId, notes, updatedAt) VALUES (50, 'Gold Bond', 'Gold', 120000.0, '2026-10-01', NULL, '', 100)")
+                }
+                if (startVersion >= 12) {
+                    db.execSQL("INSERT INTO split_groups (id, name, groupType, selfMemberName, membersCsv, isArchived, createdAt) VALUES (70, 'Split v$startVersion', 'TRIP', 'Me', 'Me,Sam', 0, 100)")
+                }
+            }
+            sqDb.close()
+
+            val backup = ExpenseDatabase.createPreUpgradeBackupIfNeeded(
+                context = context,
+                dbName = dbName,
+                targetVersion = ExpenseDatabase.SCHEMA_VERSION
+            )
+            if (startVersion < ExpenseDatabase.SCHEMA_VERSION) {
+                assertNotNull("Expected pre-upgrade backup for v$startVersion", backup)
+            } else {
+                assertEquals(null, backup)
+            }
+
+            val migratedDb = Room.databaseBuilder(context, ExpenseDatabase::class.java, dbName)
+                .addMigrations(*ExpenseDatabase.ALL_MIGRATIONS)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val expDao = migratedDb.expenseDao()
+                val acc = expDao.getAllAccounts().single()
+                assertEquals("Primary Bank v$startVersion", acc.name)
+                assertEquals(77500.25, acc.balance, 0.001)
+                val tx = expDao.getAllTransactions().single()
+                assertEquals("Seed v$startVersion", tx.note)
+                assertEquals(1250.50, tx.amount, 0.001)
+                if (startVersion >= 9) {
+                    assertEquals("Gold Bond", expDao.getAllAssets().single().name)
+                }
+                if (startVersion >= 12) {
+                    assertEquals("Split v$startVersion", expDao.getAllSplitGroups().single().name)
+                }
+
+                // Compare every table, column name, nullability, PK order, and index against schemas/13.json
+                val rawDb = migratedDb.openHelper.readableDatabase
+                for ((tableName, entityJson) in expectedTables) {
+                    val colCursor = rawDb.query("PRAGMA table_info(`$tableName`)")
+                    val actualCols = mutableMapOf<String, Triple<String, Boolean, Int>>()
+                    colCursor.use { c ->
+                        val nameIdx = c.getColumnIndexOrThrow("name")
+                        val typeIdx = c.getColumnIndexOrThrow("type")
+                        val notNullIdx = c.getColumnIndexOrThrow("notnull")
+                        val pkIdx = c.getColumnIndexOrThrow("pk")
+                        while (c.moveToNext()) {
+                            actualCols[c.getString(nameIdx)] = Triple(
+                                c.getString(typeIdx),
+                                c.getInt(notNullIdx) == 1,
+                                c.getInt(pkIdx)
+                            )
+                        }
+                    }
+                    assertTrue("Missing table $tableName after v$startVersion->13 migration", actualCols.isNotEmpty())
+
+                    val fields = entityJson.getJSONArray("fields")
+                    assertEquals("Column count mismatch for $tableName from v$startVersion", fields.length(), actualCols.size)
+                    for (fi in 0 until fields.length()) {
+                        val f = fields.getJSONObject(fi)
+                        val colName = f.getString("columnName")
+                        val expectedNotNull = f.optBoolean("notNull", false)
+                        val actual = actualCols[colName]
+                        assertNotNull("Missing column $tableName.$colName after v$startVersion->13", actual)
+                        assertEquals("Affinity mismatch on $tableName.$colName from v$startVersion", f.getString("affinity"), actual!!.first)
+                        assertEquals("NotNull mismatch on $tableName.$colName from v$startVersion", expectedNotNull, actual.second)
+                    }
+
+                    val expectedIndices = entityJson.optJSONArray("indices")
+                    if (expectedIndices != null && expectedIndices.length() > 0) {
+                        val idxCursor = rawDb.query(
+                            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?",
+                            arrayOf(tableName)
+                        )
+                        val actualIdxNames = mutableSetOf<String>()
+                        idxCursor.use { ic ->
+                            while (ic.moveToNext()) actualIdxNames.add(ic.getString(0))
+                        }
+                        for (ii in 0 until expectedIndices.length()) {
+                            val idxName = expectedIndices.getJSONObject(ii).getString("name")
+                            assertTrue(
+                                "Missing index $idxName on $tableName after v$startVersion->13",
+                                actualIdxNames.contains(idxName)
+                            )
+                        }
+                    }
+                }
+            } finally {
+                migratedDb.close()
+                backup?.delete()
+            }
         }
     }
 }

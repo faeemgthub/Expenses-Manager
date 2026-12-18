@@ -1,17 +1,23 @@
 package com.example
 
+import android.app.AlarmManager
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppPreferences
 import com.example.data.CategoryEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
 import com.example.data.LoanEntity
 import com.example.data.RecurringEntity
 import com.example.data.TransactionEntity
+import com.example.domain.AlarmSchedulingMode
 import com.example.domain.ItemReminderConfig
 import com.example.domain.RecurringReminderManager
+import com.example.domain.RecurringReminderReceiver
 import com.example.domain.ReminderItemType
 import com.example.domain.ReminderPlannerEngine
 import com.example.domain.TransactionKind
@@ -24,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.Calendar
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -217,5 +224,84 @@ class ReliableRemindersTest {
             assertEquals("Budget alerts", budget.name.toString())
             assertEquals("Daily summary", summary.name.toString())
         }
+    }
+
+    @Test
+    fun exactAlarmSchedulingRequiresOptInAndPermissionWithSafeInexactFallback() {
+        assertEquals(
+            AlarmSchedulingMode.INEXACT,
+            RecurringReminderManager.resolveAlarmSchedulingMode(exactAlarmPreferred = false, canScheduleExact = false)
+        )
+        assertEquals(
+            AlarmSchedulingMode.INEXACT,
+            RecurringReminderManager.resolveAlarmSchedulingMode(exactAlarmPreferred = false, canScheduleExact = true)
+        )
+        assertEquals(
+            AlarmSchedulingMode.INEXACT,
+            RecurringReminderManager.resolveAlarmSchedulingMode(exactAlarmPreferred = true, canScheduleExact = false)
+        )
+        assertEquals(
+            AlarmSchedulingMode.EXACT,
+            RecurringReminderManager.resolveAlarmSchedulingMode(exactAlarmPreferred = true, canScheduleExact = true)
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = PendingIntent.getBroadcast(
+            context,
+            9001,
+            Intent(context, RecurringReminderReceiver::class.java).apply { action = RecurringReminderManager.ACTION_CHECK_REMINDERS },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = System.currentTimeMillis() + 3_600_000L
+        assertEquals(
+            AlarmSchedulingMode.INEXACT,
+            RecurringReminderManager.scheduleWakeupAlarm(am, triggerAt, pi, exactAlarmPreferred = false, canScheduleExact = true)
+        )
+        assertEquals(
+            AlarmSchedulingMode.INEXACT,
+            RecurringReminderManager.scheduleWakeupAlarm(am, triggerAt, pi, exactAlarmPreferred = true, canScheduleExact = false)
+        )
+    }
+
+    @Test
+    fun snoozeOneDayAcrossMonthEndAndLeapYearFeb29WorksCleanly() {
+        assertEquals("2026-02-01", ReminderPlannerEngine.addDaysToYmd("2026-01-31", 1))
+        assertEquals("2024-02-29", ReminderPlannerEngine.addDaysToYmd("2024-02-28", 1))
+        assertEquals("2024-03-01", ReminderPlannerEngine.addDaysToYmd("2024-02-29", 1))
+        assertEquals("2025-03-01", ReminderPlannerEngine.addDaysToYmd("2025-02-28", 1))
+        assertEquals("2027-01-01", ReminderPlannerEngine.addDaysToYmd("2026-12-31", 1))
+    }
+
+    @Test
+    fun nextAlarmTriggerFollowsTimeZoneHourChanges() {
+        val originalTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"))
+            val nowMs = 1_775_800_000_000L // fixed epoch instant
+            val kolkataTrigger = ReminderPlannerEngine.nextAlarmTriggerMillis(nowMs, setOf(9))
+            val kolkataCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).apply { timeInMillis = kolkataTrigger }
+            assertEquals(9, kolkataCal.get(Calendar.HOUR_OF_DAY))
+
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            val utcTrigger = ReminderPlannerEngine.nextAlarmTriggerMillis(nowMs, setOf(9))
+            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = utcTrigger }
+            assertEquals(9, utcCal.get(Calendar.HOUR_OF_DAY))
+            assertTrue(kolkataTrigger != utcTrigger)
+        } finally {
+            TimeZone.setDefault(originalTz)
+        }
+    }
+
+    @Test
+    fun reminderHealthReportSurfacesChannelsAndExactAlarmOptInStatus() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val reportDefault = RecurringReminderManager.getReminderHealthReport(context, AppPreferences())
+        assertEquals(3, reportDefault.channels.size)
+        assertFalse(reportDefault.exactAlarmPreferred)
+        assertFalse(reportDefault.exactAlarmActive)
+
+        val reportOptIn = RecurringReminderManager.getReminderHealthReport(context, AppPreferences(exactAlarmPreferred = true))
+        assertTrue(reportOptIn.exactAlarmPreferred)
     }
 }

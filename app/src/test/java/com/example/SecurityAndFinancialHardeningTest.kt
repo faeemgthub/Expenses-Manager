@@ -602,9 +602,9 @@ class SecurityAndFinancialHardeningTest {
     // =========================================================================
 
     @Test
-    fun databaseMigrationsFormContiguousNonDestructiveChainFromV1ToV13() {
+    fun databaseMigrationsFormContiguousNonDestructiveChainFromV1ToLatest() {
         val migrations = ExpenseDatabase.ALL_MIGRATIONS
-        assertEquals(12, migrations.size)
+        assertEquals(ExpenseDatabase.SCHEMA_VERSION - 1, migrations.size)
         for (idx in migrations.indices) {
             assertEquals(idx + 1, migrations[idx].startVersion)
             assertEquals(idx + 2, migrations[idx].endVersion)
@@ -662,6 +662,12 @@ class SecurityAndFinancialHardeningTest {
             }
         )
         assertFalse(v13Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
+
+        // Verify v13 -> v14 statements are strictly additive CREATE INDEX IF NOT EXISTS
+        val v14Stmts = ExpenseDatabase.MIGRATION_13_14_STATEMENTS
+        assertEquals(3, v14Stmts.size)
+        assertTrue(v14Stmts.all { it.startsWith("CREATE INDEX IF NOT EXISTS ") })
+        assertFalse(v14Stmts.any { it.contains("DROP ", ignoreCase = true) || it.contains("DELETE ", ignoreCase = true) })
     }
 
     // Helper

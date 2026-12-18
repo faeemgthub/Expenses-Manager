@@ -29,11 +29,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.CreditCardEntity
 import com.example.data.LoanEntity
 import com.example.data.TransactionEntity
@@ -365,9 +367,40 @@ fun TransactionsScreen(
         filteredTransactions.filter { it.id in selectedIds }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Contextual Multi-Select Bar
-        AnimatedVisibility(visible = isMultiSelect) {
+    val needsReviewCount = remember(uiState.transactions, allPresets) {
+        val reviewPreset = allPresets.firstOrNull { it.onlyNeedsReview } ?: return@remember 0
+        uiState.transactions.count { tx ->
+            SearchAndInsightsEngine.matchesPreset(
+                tx = tx,
+                preset = reviewPreset,
+                accounts = uiState.accounts,
+                cards = uiState.cards,
+                currency = uiState.currency
+            )
+        }
+    }
+    val inspected = detailTx?.let { current ->
+        uiState.transactions.firstOrNull { it.id == current.id } ?: current
+    }
+    var widePaneState by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWidePane = maxWidth >= 840.dp
+        LaunchedEffect(isWidePane) { widePaneState = isWidePane }
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(if (isWidePane) 16.dp else 0.dp)
+        ) {
+            Column(
+                modifier = if (isWidePane) {
+                    Modifier.weight(1.12f).fillMaxHeight()
+                } else {
+                    Modifier.fillMaxSize()
+                }
+            ) {
+                // Contextual Multi-Select Bar
+                AnimatedVisibility(visible = isMultiSelect) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -466,7 +499,7 @@ fun TransactionsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Activity",
+                        text = stringResource(R.string.activity_title),
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontFamily = OutfitDisplay,
                             fontWeight = FontWeight.Bold,
@@ -611,7 +644,7 @@ fun TransactionsScreen(
                                 },
                                 placeholder = {
                                     Text(
-                                        text = "Search transactions",
+                                        text = stringResource(R.string.activity_search_placeholder),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = mc.mutedText,
                                         maxLines = 1,
@@ -621,7 +654,7 @@ fun TransactionsScreen(
                                 leadingIcon = {
                                     Icon(
                                         Icons.Rounded.Search,
-                                        contentDescription = "Search",
+                                        contentDescription = stringResource(R.string.activity_search_placeholder),
                                         tint = mc.mutedText,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -666,12 +699,12 @@ fun TransactionsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Ask your data",
+                                    contentDescription = stringResource(R.string.cd_ask_your_data),
                                     tint = if (showAskDataPanel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Ask",
+                                    text = stringResource(R.string.ask_data_short),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = if (showAskDataPanel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
@@ -690,8 +723,13 @@ fun TransactionsScreen(
                     ) {
                         allPresets.forEach { preset ->
                             val selected = activePreset?.id == preset.id
+                            val chipLabel = if (preset.onlyNeedsReview && needsReviewCount > 0) {
+                                "${preset.name} ($needsReviewCount)"
+                            } else {
+                                preset.name
+                            }
                             FilterPillChip(
-                                label = preset.name,
+                                label = chipLabel,
                                 selected = selected,
                                 onClick = {
                                     if (selected) {
@@ -742,7 +780,7 @@ fun TransactionsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Ask your data (On-device)",
+                                        text = stringResource(R.string.ask_data_title_on_device),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -758,7 +796,7 @@ fun TransactionsScreen(
                                 OutlinedTextField(
                                     value = askQuestionText,
                                     onValueChange = { askQuestionText = it },
-                                    placeholder = { Text("e.g. how much on food last month") },
+                                    placeholder = { Text(stringResource(R.string.ask_data_hint)) },
                                     singleLine = true,
                                     trailingIcon = if (askQuestionText.isNotBlank()) {
                                         {
@@ -1383,13 +1421,78 @@ fun TransactionsScreen(
                 }
             }
         }
+            }
+
+            if (isWidePane) {
+                val wideSelected = inspected ?: filteredTransactions.firstOrNull()
+                val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+                Box(
+                    modifier = Modifier
+                        .weight(0.88f)
+                        .fillMaxHeight()
+                        .padding(top = 8.dp, end = 18.dp, bottom = bottomClearance)
+                        .testTag("activity_wide_detail_pane")
+                ) {
+                    if (wideSelected == null) {
+                        FintechCard(contentPadding = 20.dp, cornerRadius = 24.dp) {
+                            EmptyStateBox(
+                                icon = Icons.Rounded.ReceiptLong,
+                                title = "Select an entry",
+                                subtitle = "Tap any transaction on the left to inspect how it is counted and manage EMI or loan links."
+                            )
+                        }
+                    } else {
+                        FintechCard(contentPadding = 0.dp, cornerRadius = 24.dp, modifier = Modifier.fillMaxHeight()) {
+                            Box(modifier = Modifier.padding(top = 16.dp)) {
+                                TransactionDetailAuditSheet(
+                                    tx = wideSelected,
+                                    uiState = uiState,
+                                    onReclassify = { newKind ->
+                                        onReclassifyTransaction(wideSelected, newKind)
+                                        if (newKind == TransactionKind.LOAN_EMI_REPAYMENT &&
+                                            uiState.loans.isNotEmpty() &&
+                                            FinancialAnalyticsEngine.extractLoanIdFromTags(wideSelected.tags) == null
+                                        ) {
+                                            pendingLinkLoanTx = wideSelected
+                                        } else if (newKind == TransactionKind.CREDIT_CARD_PAYMENT &&
+                                            uiState.cards.isNotEmpty() &&
+                                            MoneyUtils.extractCardIdFromTags(wideSelected.tags) == null
+                                        ) {
+                                            pendingLinkCardTx = wideSelected
+                                        }
+                                    },
+                                    onConfirmAutoClassification = { info ->
+                                        onConfirmAutoClassification(wideSelected, info.kind)
+                                        if (info.needsLoanLink && uiState.loans.isNotEmpty()) {
+                                            pendingLinkLoanTx = wideSelected
+                                        } else if (info.needsCardLink && uiState.cards.isNotEmpty()) {
+                                            pendingLinkCardTx = wideSelected
+                                        }
+                                    },
+                                    onChangeClassification = { pendingChangeTx = wideSelected },
+                                    onLinkLoan = { pendingLinkLoanTx = wideSelected },
+                                    onLinkCard = { pendingLinkCardTx = wideSelected },
+                                    onEnterEmiInterest = { interestVal -> onEnterEmiInterest(wideSelected, interestVal) },
+                                    onEstimateEmiInterest = { loan -> onEstimateEmiInterest(wideSelected, loan) },
+                                    onClearEmiSplit = { onClearEmiSplit(wideSelected) },
+                                    onEdit = { onEditTransaction(wideSelected) },
+                                    onDuplicate = { onDuplicateTransaction(wideSelected) },
+                                    onDelete = {
+                                        if (detailTx?.id == wideSelected.id) detailTx = null
+                                        onDeleteTransaction(wideSelected)
+                                    },
+                                    onClose = { detailTx = null }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // Transaction Detail & Audit Bottom Sheet
-    val inspected = detailTx?.let { current ->
-        uiState.transactions.firstOrNull { it.id == current.id } ?: current
-    }
-    if (inspected != null) {
+    // Transaction Detail & Audit Bottom Sheet (for compact phones)
+    if (!widePaneState && inspected != null) {
         ModalBottomSheet(
             onDismissRequest = { detailTx = null },
             containerColor = mc.cardBackground
@@ -1993,6 +2096,79 @@ fun TransactionDetailAuditSheet(
             }
         }
 
+        // How this is counted card (Phase 9 Step 0 gap closure)
+        val counting = remember(tx, uiState.loans, uiState.cards) {
+            FinancialAnalyticsEngine.explainTransactionCounting(tx, uiState.loans, uiState.cards)
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("tx_detail_how_counted_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, mc.dividerLine)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Calculate,
+                        contentDescription = stringResource(R.string.tx_detail_how_counted),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.tx_detail_how_counted),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                val lblIncome = stringResource(R.string.tx_bucket_monthly_income)
+                val lblSpent = stringResource(R.string.tx_bucket_spent)
+                val lblDebtRepaid = stringResource(R.string.tx_bucket_debt_repaid)
+                val lblLoanInterest = stringResource(R.string.tx_bucket_loan_interest)
+                val lblSaved = stringResource(R.string.tx_bucket_saved_invested)
+                val lblInsurance = stringResource(R.string.tx_bucket_insurance)
+                val lblCashOut = stringResource(R.string.tx_bucket_cash_out)
+                val lblNetWorth = stringResource(R.string.label_net_worth)
+                val impactPairs = remember(counting, uiState.currency, uiState.hideBalances, lblIncome, lblSpent, lblDebtRepaid, lblLoanInterest, lblSaved, lblInsurance, lblCashOut, lblNetWorth) {
+                    listOfNotNull(
+                        if (abs(counting.affectsIncome) > 0.005) lblIncome to counting.affectsIncome else null,
+                        if (abs(counting.affectsSpending) > 0.005) lblSpent to counting.affectsSpending else null,
+                        if (abs(counting.affectsDebtRepaid) > 0.005) lblDebtRepaid to counting.affectsDebtRepaid else null,
+                        if (abs(counting.affectsInterest) > 0.005) lblLoanInterest to counting.affectsInterest else null,
+                        if (abs(counting.affectsSavingsInvestments) > 0.005) lblSaved to counting.affectsSavingsInvestments else null,
+                        if (abs(counting.affectsInsurance) > 0.005) lblInsurance to counting.affectsInsurance else null,
+                        if (abs(counting.affectsCashOutflow) > 0.005) lblCashOut to counting.affectsCashOutflow else null,
+                        if (abs(counting.affectsNetWorth) > 0.005) lblNetWorth to counting.affectsNetWorth else null
+                    )
+                }
+                impactPairs.forEach { (bucket, delta) ->
+                    val sign = if (delta >= 0.0) "+" else "−"
+                    DetailRow(
+                        bucket,
+                        "$sign${MoneyUtils.displayMoney(abs(delta), uiState.currency, uiState.hideBalances)}"
+                    )
+                }
+                if (impactPairs.isEmpty()) {
+                    DetailRow("Report Totals", "${uiState.currency}0 (Transfer / Neutral)")
+                }
+                HorizontalDivider(thickness = 0.75.dp, color = mc.dividerLine.copy(alpha = 0.6f))
+                counting.explanationLines.forEach { line ->
+                    Text(
+                        text = "• $line",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mc.mutedText
+                    )
+                }
+            }
+        }
+
         // Step 1: EMI Interest Trust Controls
         if (!tx.isIncome && kind == TransactionKind.LOAN_EMI_REPAYMENT) {
             if (!hasStoredSplit) {
@@ -2019,14 +2195,14 @@ fun TransactionDetailAuditSheet(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "EMI interest split missing",
+                                text = stringResource(R.string.tx_emi_split_missing),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = mc.warning
                             )
                         }
                         Text(
-                            text = "Add the interest from your lender statement or estimate it from the loan rate and balance at that date.",
+                            text = stringResource(R.string.tx_emi_split_missing_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = mc.mutedText
                         )

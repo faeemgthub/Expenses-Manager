@@ -29,12 +29,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
 import com.example.domain.FinancialAnalyticsEngine
@@ -94,6 +96,7 @@ fun InsightsScreen(
     onDeleteGoal: (SavingsGoalEntity, String) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenFinancialTools: () -> Unit = {},
+    onOpenHowNumbersCalculated: () -> Unit = {},
     onAddAsset: () -> Unit = {},
     onSetCategoryBudget: (String, Double, Boolean?, String?) -> Unit = { _, _, _, _ -> },
     onApplyStarter503020Budgets: (com.example.domain.StarterBudget503020Suggestion) -> Unit = {},
@@ -111,6 +114,7 @@ fun InsightsScreen(
     var selectedTrendIdx by remember { mutableIntStateOf(5) }
     var reviewYear by remember(uiState.viewYear) { mutableIntStateOf(uiState.viewYear) }
     var showYearInReviewSheet by remember { mutableStateOf(false) }
+    var showAskDataSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(widgetReportFilter) {
         if (widgetReportFilter != null) {
@@ -245,14 +249,17 @@ fun InsightsScreen(
 
     val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("reports_screen_list"),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isTabletWidth = maxWidth >= 680.dp
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("reports_screen_list"),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
         // ============================================================
         // A. CLEAN REPORT HEADER (Month Selector First + Single Export Button)
         // ============================================================
@@ -266,7 +273,7 @@ fun InsightsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Reports",
+                        text = stringResource(R.string.reports_title),
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontFamily = OutfitDisplay,
                             fontWeight = FontWeight.Bold,
@@ -275,26 +282,60 @@ fun InsightsScreen(
                         ),
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Surface(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { showFilterSheet = true }
-                            .testTag("reports_filter_btn"),
-                        shape = CircleShape,
-                        color = if (hasCustomFilter) MaterialTheme.colorScheme.primary else mc.cardBackground,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasCustomFilter) MaterialTheme.colorScheme.primary else mc.dividerLine.copy(alpha = 0.8f)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.FilterList,
-                                contentDescription = "Tag and date range filter",
-                                tint = if (hasCustomFilter) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
-                                modifier = Modifier.size(20.dp)
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .clickable { showAskDataSheet = true }
+                                .testTag("reports_ask_data_btn"),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = stringResource(R.string.cd_ask_your_data),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.ask_data_short),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { showFilterSheet = true }
+                                .testTag("reports_filter_btn"),
+                            shape = CircleShape,
+                            color = if (hasCustomFilter) MaterialTheme.colorScheme.primary else mc.cardBackground,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasCustomFilter) MaterialTheme.colorScheme.primary else mc.dividerLine.copy(alpha = 0.8f)
                             )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FilterList,
+                                    contentDescription = "Tag and date range filter",
+                                    tint = if (hasCustomFilter) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -355,13 +396,13 @@ fun InsightsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.IosShare,
-                            contentDescription = "Export reports",
+                            contentDescription = stringResource(R.string.reports_export),
                             tint = mc.mutedText,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Export",
+                            text = stringResource(R.string.reports_export),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -382,7 +423,7 @@ fun InsightsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Reports & Export",
+                            text = stringResource(R.string.reports_and_export),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontFamily = OutfitDisplay,
                                 fontWeight = FontWeight.Bold
@@ -393,7 +434,7 @@ fun InsightsScreen(
                             FintechSettingsRow(
                                 icon = Icons.Rounded.AccountTree,
                                 iconTint = MaterialTheme.colorScheme.primary,
-                                title = "Spending Flow Diagram",
+                                title = stringResource(R.string.reports_spending_flow),
                                 subtitle = "Interactive Sankey flow from income to categories",
                                 onClick = {
                                     showExportSheet = false
@@ -405,7 +446,7 @@ fun InsightsScreen(
                             FintechSettingsRow(
                                 icon = Icons.Rounded.Description,
                                 iconTint = mc.danger,
-                                title = "PDF Financial Statement",
+                                title = stringResource(R.string.reports_pdf_statement),
                                 subtitle = "12 report templates with full paginated ledger",
                                 onClick = {
                                     showExportSheet = false
@@ -417,7 +458,7 @@ fun InsightsScreen(
                             FintechSettingsRow(
                                 icon = Icons.Rounded.TableChart,
                                 iconTint = mc.income,
-                                title = "Export Excel Workbook (.xls)",
+                                title = stringResource(R.string.reports_export_excel),
                                 subtitle = "Multi-sheet summary, accounts & transactions",
                                 onClick = {
                                     showExportSheet = false
@@ -429,7 +470,7 @@ fun InsightsScreen(
                             FintechSettingsRow(
                                 icon = Icons.Rounded.Download,
                                 iconTint = mc.transfer,
-                                title = "Export CSV Transactions",
+                                title = stringResource(R.string.reports_export_csv),
                                 subtitle = "Standard comma-separated file for spreadsheets",
                                 onClick = {
                                     showExportSheet = false
@@ -444,17 +485,18 @@ fun InsightsScreen(
         }
 
         // ============================================================
-        // B. MAIN FINANCIAL SUMMARY (ACCURATE SEPARATED CLASSIFICATION)
+        // B. MAIN FINANCIAL SUMMARY (SIDE-BY-SIDE ON TABLETS WITH BREAKDOWN)
         // ============================================================
         item(key = "reports_kpi_summary") {
-            FintechCard(contentPadding = 18.dp) {
+            val kpiCard: @Composable () -> Unit = {
+                FintechCard(contentPadding = 18.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$monthShort OVERVIEW",
+                        text = stringResource(R.string.reports_overview_suffix, monthShort),
                         style = MoneyTextStyles.sectionOverline,
                         color = mc.mutedText
                     )
@@ -490,13 +532,27 @@ fun InsightsScreen(
                         modifier = Modifier.testTag("reports_missing_interest_note")
                     )
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                TextButton(
+                    onClick = onOpenHowNumbersCalculated,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reports_how_calculated_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HelpOutline,
+                        contentDescription = stringResource(R.string.how_numbers_calculated),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.how_numbers_calculated))
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ReportKpiCol(
-                        label = "Income",
+                        label = stringResource(R.string.kpi_income),
                         amount = curIncome,
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
@@ -505,7 +561,7 @@ fun InsightsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     ReportKpiCol(
-                        label = "Real Expenses",
+                        label = stringResource(R.string.kpi_real_expenses),
                         amount = curExpense,
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
@@ -514,7 +570,7 @@ fun InsightsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     ReportKpiCol(
-                        label = if (curNet >= 0.0) "Net Savings" else "Net Deficit",
+                        label = stringResource(if (curNet >= 0.0) R.string.kpi_net_savings else R.string.kpi_net_deficit),
                         amount = curNet,
                         currency = uiState.currency,
                         hideBalances = uiState.hideBalances,
@@ -615,10 +671,99 @@ fun InsightsScreen(
                     Text("Planning Tools, Merchants, Calendar & Data Quality", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            }
+
+            if (isTabletWidth && monthSummary.totalCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("reports_tablet_overview_row"),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) { kpiCard() }
+                    Box(modifier = Modifier.weight(1f)) {
+                        val useBarFallback = remember(breakdownItems) {
+                            FinancialAnalyticsEngine.shouldUseBarFallback(breakdownItems.map { it.sharePct })
+                        }
+                        FintechCard(contentPadding = 18.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (showIncomeBreakdown) "Income Breakdown" else "Spending Breakdown",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(mc.surfacePill)
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    listOf(false to "Expense", true to "Income").forEach { (isInc, lbl) ->
+                                        val sel = showIncomeBreakdown == isInc
+                                        Surface(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { showIncomeBreakdown = isInc }
+                                                .testTag(if (isInc) "reports_mode_income" else "reports_mode_expense"),
+                                            shape = CircleShape,
+                                            color = if (sel) MaterialTheme.colorScheme.primary else Color.Transparent
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) MaterialTheme.colorScheme.onPrimary else mc.mutedText,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            if (breakdownItems.isEmpty()) {
+                                EmptyStateBox(
+                                    icon = Icons.Rounded.DonutLarge,
+                                    title = if (showIncomeBreakdown) "No income in $monthShort" else "No spending categories in $monthShort",
+                                    subtitle = if (showIncomeBreakdown) "Record credits to see income mix." else "Loan EMIs and investments are shown separately."
+                                )
+                            } else if (useBarFallback) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    breakdownItems.forEach { item ->
+                                        Text(
+                                            text = "${item.emoji} ${item.name} · ${MoneyUtils.displayMoney(item.total, uiState.currency, uiState.hideBalances)}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        AnimatedProgressBar(
+                                            fraction = (item.sharePct / 100.0).toFloat().coerceIn(0.02f, 1f),
+                                            color = item.color,
+                                            height = 8.dp
+                                        )
+                                    }
+                                }
+                            } else {
+                                LargeFintechDonutChart(
+                                    items = breakdownItems,
+                                    centerLabel = if (showIncomeBreakdown) "TOTAL INCOME" else "TOTAL SPENT",
+                                    centerAmount = MoneyUtils.displayMoney(breakdownTotal, uiState.currency, uiState.hideBalances, compact = abs(breakdownTotal) >= 100000),
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                kpiCard()
+            }
         }
 
         // ============================================================
-        // C. SPENDING BREAKDOWN (EMPTY MONTH OR DONUT / >90% BAR FALLBACK)
+        // C. SPENDING BREAKDOWN (PHONES OR EMPTY MONTH)
         // ============================================================
         if (monthSummary.totalCount == 0) {
             item(key = "reports_empty_month_card") {
@@ -633,7 +778,7 @@ fun InsightsScreen(
                     )
                 }
             }
-        } else {
+        } else if (!isTabletWidth) {
             item(key = "reports_spending_breakdown") {
                 val useBarFallback = remember(breakdownItems) {
                     FinancialAnalyticsEngine.shouldUseBarFallback(breakdownItems.map { it.sharePct })
@@ -1938,6 +2083,20 @@ fun InsightsScreen(
                     }
                 }
             }
+        }
+    }
+    }
+
+    if (showAskDataSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAskDataSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = mc.cardBackground
+        ) {
+            AskYourDataSheetContent(
+                uiState = uiState,
+                onClose = { showAskDataSheet = false }
+            )
         }
     }
 

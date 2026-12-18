@@ -1,5 +1,6 @@
 package com.example.domain
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,7 +12,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Reschedules recurring/commitment reminders and refreshes Home Screen Widgets
- * after device reboot, app update, time-zone change, or clock change.
+ * after device reboot, app update, time-zone change, clock change, or exact-alarm permission toggle.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -20,7 +21,8 @@ class BootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == Intent.ACTION_TIMEZONE_CHANGED ||
             action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_DATE_CHANGED
+            action == Intent.ACTION_DATE_CHANGED ||
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
         if (!handled) return
 
         val appContext = context.applicationContext

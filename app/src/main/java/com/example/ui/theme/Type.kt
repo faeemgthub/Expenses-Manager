@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.example.R
 
@@ -20,244 +21,254 @@ private fun variableFont(resId: Int, weight: FontWeight): Font = Font(
 )
 
 /**
- * Official Google Sans Flex variable font across all weights (Regular to Black)
- * for Google's latest Android Material 3 Expressive look across the entire app and reports.
+ * Bundled offline Roboto Flex variable font with Noto Sans Devanagari fallback
+ * for crisp rupee (U+20B9) rendering, English + Hindi legibility, and tabular figures.
  */
-val GoogleSansFlex = FontFamily(
-    variableFont(R.font.google_sans_flex, FontWeight.Normal),
-    variableFont(R.font.google_sans_flex, FontWeight.Medium),
-    variableFont(R.font.google_sans_flex, FontWeight.SemiBold),
-    variableFont(R.font.google_sans_flex, FontWeight.Bold),
-    variableFont(R.font.google_sans_flex, FontWeight.ExtraBold),
-    variableFont(R.font.google_sans_flex, FontWeight.Black)
+val RobotoFlex = FontFamily(
+    variableFont(R.font.roboto_flex, FontWeight.Normal),
+    variableFont(R.font.roboto_flex, FontWeight.Medium),
+    variableFont(R.font.roboto_flex, FontWeight.SemiBold),
+    variableFont(R.font.roboto_flex, FontWeight.Bold),
+    variableFont(R.font.roboto_flex, FontWeight.ExtraBold),
+    variableFont(R.font.roboto_flex, FontWeight.Black),
+    Font(R.font.noto_sans_devanagari, FontWeight.Normal),
+    Font(R.font.noto_sans_devanagari, FontWeight.Medium),
+    Font(R.font.noto_sans_devanagari, FontWeight.SemiBold),
+    Font(R.font.noto_sans_devanagari, FontWeight.Bold)
 )
 
-// Semantic & legacy aliases unified onto Google Sans Flex so every screen and report stays consistent
-val SoraDisplay = GoogleSansFlex
-val DMSansBody = GoogleSansFlex
-val OutfitDisplay = GoogleSansFlex
-val PlusJakartaSans = GoogleSansFlex
+// Unified font family aliases across all screens, cards, and widgets
+val GoogleSansFlex = RobotoFlex
+val SoraDisplay = RobotoFlex
+val DMSansBody = RobotoFlex
+val OutfitDisplay = RobotoFlex
+val PlusJakartaSans = RobotoFlex
 
 /**
- * Crisp monospaced tabular font for card numbers and aligned multi-column schedules.
+ * Crisp monospaced tabular font for card numbers, stack traces, and aligned multi-column schedules.
  */
 val JetBrainsMono = FontFamily(
     variableFont(R.font.jetbrains_mono, FontWeight.Normal),
     variableFont(R.font.jetbrains_mono, FontWeight.Medium),
     variableFont(R.font.jetbrains_mono, FontWeight.SemiBold),
-    variableFont(R.font.jetbrains_mono, FontWeight.Bold)
+    variableFont(R.font.jetbrains_mono, FontWeight.Bold),
+    Font(R.font.noto_sans_devanagari, FontWeight.Normal)
 )
 
 /**
- * Semantic element-specific text styles for financial UI elements using Google Sans Flex
- * with bold/black emphasis on primary monetary KPIs and tabular numerals ("tnum").
+ * Semantic text styles built on the unified Display 40 / Headline 28 / Title 20 / Body 16 / Label 13 scale
+ * with tabular numerals ("tnum") on every financial figure.
  */
 object MoneyTextStyles {
     val heroWhole = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
-        fontSize = 44.sp,
-        lineHeight = 48.sp,
-        letterSpacing = (-1.4).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 40.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     )
     val heroFraction = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.5).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.015).em,
         fontFeatureSettings = "tnum"
     )
     val kpiAmount = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
-        fontSize = 30.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = (-0.9).sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     )
     val loanCardAmount = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
         lineHeight = 28.sp,
-        letterSpacing = (-0.7).sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     )
     val metricTileAmount = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
-        lineHeight = 24.sp,
-        letterSpacing = (-0.5).sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.015).em,
         fontFeatureSettings = "tnum"
     )
     val loanMetricValue = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 16.5.sp,
-        lineHeight = 21.sp,
-        letterSpacing = (-0.3).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     )
     val rowAmount = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
-        lineHeight = 19.sp,
-        letterSpacing = (-0.2).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     )
     val loanTableNumber = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = (-0.1).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.01.em,
         fontFeatureSettings = "tnum"
     )
     val pctGaugeValue = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
-        fontSize = 16.5.sp,
-        lineHeight = 19.sp,
-        letterSpacing = (-0.3).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     )
     val monoBadge = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
-        fontSize = 12.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.02.em,
         fontFeatureSettings = "tnum"
     )
     val sectionOverline = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.7.sp
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.03.em
     )
 }
 
+/**
+ * Single unified Material 3 typography scale:
+ * Display 40 / Headline 28 / Title 20 / Body 16 / Label 13.
+ */
 val AppTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
-        fontSize = 46.sp,
-        lineHeight = 50.sp,
-        letterSpacing = (-1.4).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 40.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     ),
     displayMedium = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Black,
-        fontSize = 38.sp,
-        lineHeight = 42.sp,
-        letterSpacing = (-1.1).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 40.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     ),
     displaySmall = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 32.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.9).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     ),
     headlineLarge = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = (-0.7).sp,
+        letterSpacing = (-0.02).em,
         fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 25.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.5).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.015).em,
         fontFeatureSettings = "tnum"
     ),
     headlineSmall = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 22.sp,
-        lineHeight = 27.sp,
-        letterSpacing = (-0.4).sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.01).em,
         fontFeatureSettings = "tnum"
     ),
     titleLarge = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
-        lineHeight = 25.sp,
-        letterSpacing = (-0.3).sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     ),
     titleMedium = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        letterSpacing = (-0.15).sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     ),
     titleSmall = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.5.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.em,
         fontFeatureSettings = "tnum"
     ),
     bodyLarge = TextStyle(
-        fontFamily = GoogleSansFlex,
+        fontFamily = RobotoFlex,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
         fontFeatureSettings = "tnum"
     ),
     bodyMedium = TextStyle(
-        fontFamily = GoogleSansFlex,
+        fontFamily = RobotoFlex,
         fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
         fontFeatureSettings = "tnum"
     ),
     bodySmall = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.5.sp,
-        lineHeight = 17.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
         fontFeatureSettings = "tnum"
     ),
     labelLarge = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
         lineHeight = 18.sp,
-        letterSpacing = 0.sp,
+        letterSpacing = 0.02.em,
         fontFeatureSettings = "tnum"
     ),
     labelMedium = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 12.5.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.02.em,
         fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
-        fontFamily = GoogleSansFlex,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 11.5.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.15.sp,
+        fontFamily = RobotoFlex,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+        letterSpacing = 0.02.em,
         fontFeatureSettings = "tnum"
     )
 )

@@ -24,11 +24,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.AssetEntity
 import com.example.data.CreditCardEntity
 import com.example.data.InsuranceEntity
@@ -122,6 +124,7 @@ fun DebtsScreen(
     onDeleteSplitExpense: (com.example.data.SplitExpenseEntity) -> Unit = {},
     onExportSplitSettlementPdf: (com.example.data.SplitGroupEntity) -> Unit = {},
     onAdjustBalances: () -> Unit,
+    onOpenHowNumbersCalculated: () -> Unit = {},
     focusedAccountGroup: String? = null,
     onClearAccountGroupFocus: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -183,14 +186,17 @@ fun DebtsScreen(
 
     val bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 168.dp
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("accounts_screen_list"),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isTabletWidth = maxWidth >= 680.dp
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("accounts_screen_list"),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
         // ============================================================
         // CLEAN HEADER
         // ============================================================
@@ -201,7 +207,7 @@ fun DebtsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Accounts",
+                    text = stringResource(R.string.accounts_title),
                     style = MaterialTheme.typography.headlineMedium.copy(
                         fontFamily = OutfitDisplay,
                         fontWeight = FontWeight.Bold,
@@ -226,12 +232,12 @@ fun DebtsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Reconcile balances",
+                            contentDescription = stringResource(R.string.accounts_reconcile),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Reconcile",
+                            text = stringResource(R.string.accounts_reconcile),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -242,20 +248,21 @@ fun DebtsScreen(
         }
 
         // ============================================================
-        // SECTION 1: NET WORTH HERO
+        // SECTION 1: NET WORTH HERO (PAIRED WITH LIABILITIES ON TABLETS)
         // ============================================================
         item(key = "accounts_net_worth") {
             val accent = MaterialTheme.colorScheme.primary
             val cardBg = mc.cardBackground
             val heroDeep = mc.heroDeep
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("accounts_net_worth_card"),
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                border = BorderStroke(1.dp, accent.copy(alpha = if (mc.isDark) 0.28f else 0.18f))
-            ) {
+            val netWorthCard: @Composable () -> Unit = {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("accounts_net_worth_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, accent.copy(alpha = if (mc.isDark) 0.28f else 0.18f))
+                ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -280,7 +287,7 @@ fun DebtsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "NET WORTH",
+                                    text = stringResource(R.string.accounts_net_worth_overline),
                                     style = MoneyTextStyles.sectionOverline.copy(letterSpacing = 1.2.sp),
                                     color = mc.mutedText
                                 )
@@ -343,7 +350,7 @@ fun DebtsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("Assets", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                Text(stringResource(R.string.accounts_assets), style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                                 AdaptiveMoneyText(
                                     amount = totalAssets,
                                     currency = uiState.currency,
@@ -351,11 +358,11 @@ fun DebtsScreen(
                                     style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
                                     color = mc.income,
                                     compactThreshold = 1_000_000.0,
-                                    labelForDialog = "Total Assets"
+                                    labelForDialog = stringResource(R.string.accounts_assets)
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Liabilities", style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
+                                Text(stringResource(R.string.accounts_liabilities), style = MaterialTheme.typography.labelSmall, color = mc.mutedText)
                                 AdaptiveMoneyText(
                                     amount = totalLiabilities,
                                     currency = uiState.currency,
@@ -363,12 +370,86 @@ fun DebtsScreen(
                                     style = MoneyTextStyles.rowAmount.copy(fontSize = 15.sp),
                                     color = if (totalLiabilities > 0.0) mc.danger else mc.mutedText,
                                     compactThreshold = 1_000_000.0,
-                                    labelForDialog = "Total Liabilities"
+                                    labelForDialog = stringResource(R.string.accounts_liabilities)
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onOpenHowNumbersCalculated,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("accounts_how_calculated_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.HelpOutline,
+                                contentDescription = stringResource(R.string.how_numbers_calculated),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.how_numbers_calculated))
+                        }
+                    }
+                }
+            }
+            }
+
+            if (isTabletWidth) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("accounts_tablet_summary_row"),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1.1f)) { netWorthCard() }
+                    Box(modifier = Modifier.weight(0.9f)) {
+                        FintechCard(contentPadding = 16.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LIABILITIES SUMMARY",
+                                    style = MoneyTextStyles.sectionOverline,
+                                    color = mc.mutedText
+                                )
+                                if (monthlyEmi > 0.0) {
+                                    Text(
+                                        text = "EMI ${MoneyUtils.displayMoney(monthlyEmi, uiState.currency, uiState.hideBalances, compact = true)}/mo",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = mc.warning
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LiabilityStatCol(
+                                    label = "Loans",
+                                    amount = totalLoans,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
+                                    color = if (totalLoans > 0.0) mc.danger else mc.mutedText
+                                )
+                                LiabilityStatCol(
+                                    label = "Credit Cards",
+                                    amount = totalCards,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
+                                    color = if (totalCards > 0.0) mc.warning else mc.mutedText
+                                )
+                                LiabilityStatCol(
+                                    label = "Borrowed IOUs",
+                                    amount = toPay,
+                                    currency = uiState.currency,
+                                    hideBalances = uiState.hideBalances,
+                                    color = if (toPay > 0.0) mc.danger else mc.mutedText
                                 )
                             }
                         }
                     }
                 }
+            } else {
+                netWorthCard()
             }
         }
 
@@ -385,11 +466,13 @@ fun DebtsScreen(
                 "CASH" -> uiState.accounts.filter { isCashAccount(it) }.ifEmpty { uiState.accounts }
                 else -> uiState.accounts
             }
-            val sectionTitle = when (focusedAccountGroup) {
-                "BANK" -> "Bank Accounts"
-                "CASH" -> "Cash Accounts"
-                else -> "Assets"
-            }
+            val sectionTitle = stringResource(
+                when (focusedAccountGroup) {
+                    "BANK" -> R.string.accounts_bank_accounts
+                    "CASH" -> R.string.accounts_cash_accounts
+                    else -> R.string.accounts_assets
+                }
+            )
             val sectionTotal = when (focusedAccountGroup) {
                 "BANK", "CASH" -> MoneyUtils.round2(displayedAccounts.sumOf { it.balance })
                 else -> totalAssets
@@ -514,7 +597,7 @@ fun DebtsScreen(
             val loansById = remember(uiState.loans) { uiState.loans.associateBy { it.id } }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
-                    title = "Tracked Assets",
+                    title = stringResource(R.string.accounts_tracked_assets),
                     subtitle = if (uiState.assets.isEmpty()) {
                         "Property, gold, FD, PPF, EPF, NPS & mutual funds"
                     } else {
@@ -583,58 +666,60 @@ fun DebtsScreen(
         }
 
         // ============================================================
-        // SECTION 3: LIABILITIES SUMMARY STRIP
+        // SECTION 3: LIABILITIES SUMMARY STRIP (PHONES)
         // ============================================================
-        item(key = "accounts_liabilities_summary") {
-            FintechCard(contentPadding = 16.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "LIABILITIES SUMMARY",
-                        style = MoneyTextStyles.sectionOverline,
-                        color = mc.mutedText
-                    )
-                    if (monthlyEmi > 0.0) {
+        if (!isTabletWidth) {
+            item(key = "accounts_liabilities_summary") {
+                FintechCard(contentPadding = 16.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "EMI ${MoneyUtils.displayMoney(monthlyEmi, uiState.currency, uiState.hideBalances, compact = true)}/mo",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = mc.warning
+                            text = "LIABILITIES SUMMARY",
+                            style = MoneyTextStyles.sectionOverline,
+                            color = mc.mutedText
+                        )
+                        if (monthlyEmi > 0.0) {
+                            Text(
+                                text = "EMI ${MoneyUtils.displayMoney(monthlyEmi, uiState.currency, uiState.hideBalances, compact = true)}/mo",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = mc.warning
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiabilityStatCol(
+                            label = "Loans",
+                            amount = totalLoans,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
+                            color = if (totalLoans > 0.0) mc.danger else mc.mutedText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LiabilityStatCol(
+                            label = "Credit Cards",
+                            amount = totalCards,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
+                            color = if (totalCards > 0.0) mc.warning else mc.mutedText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LiabilityStatCol(
+                            label = "Borrowed IOUs",
+                            amount = toPay,
+                            currency = uiState.currency,
+                            hideBalances = uiState.hideBalances,
+                            color = if (toPay > 0.0) mc.danger else mc.mutedText,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LiabilityStatCol(
-                        label = "Loans",
-                        amount = totalLoans,
-                        currency = uiState.currency,
-                        hideBalances = uiState.hideBalances,
-                        color = if (totalLoans > 0.0) mc.danger else mc.mutedText,
-                        modifier = Modifier.weight(1f)
-                    )
-                    LiabilityStatCol(
-                        label = "Credit Cards",
-                        amount = totalCards,
-                        currency = uiState.currency,
-                        hideBalances = uiState.hideBalances,
-                        color = if (totalCards > 0.0) mc.warning else mc.mutedText,
-                        modifier = Modifier.weight(1f)
-                    )
-                    LiabilityStatCol(
-                        label = "Borrowed IOUs",
-                        amount = toPay,
-                        currency = uiState.currency,
-                        hideBalances = uiState.hideBalances,
-                        color = if (toPay > 0.0) mc.danger else mc.mutedText,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
         }
@@ -644,7 +729,7 @@ fun DebtsScreen(
         // ============================================================
         item(key = "loans_header") {
             FintechSectionHeader(
-                title = "Loans",
+                title = stringResource(R.string.accounts_loans),
                 subtitle = if (uiState.loans.isEmpty()) "Track EMIs & prepayment savings"
                 else "${uiState.loans.count { it.outstanding > 0.01 }} active · ${MoneyUtils.displayMoney(totalLoans, uiState.currency, uiState.hideBalances)} left",
                 actionLabel = "+ Add",
@@ -689,7 +774,7 @@ fun DebtsScreen(
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
-                    title = "Insurances",
+                    title = stringResource(R.string.accounts_insurances),
                     subtitle = if (uiState.insurances.isEmpty()) {
                         "Health, Term & Home Loan cover"
                     } else {
@@ -804,7 +889,7 @@ fun DebtsScreen(
         // ============================================================
         item(key = "cards_header") {
             FintechSectionHeader(
-                title = "Credit Cards",
+                title = stringResource(R.string.accounts_credit_cards),
                 subtitle = if (uiState.cards.isEmpty()) "Utilization & billing due dates"
                 else "${uiState.cards.size} ${if (uiState.cards.size == 1) "card" else "cards"} · ${MoneyUtils.displayMoney(totalCards, uiState.currency, uiState.hideBalances)} due",
                 actionLabel = "+ Add",
@@ -857,7 +942,7 @@ fun DebtsScreen(
         item(key = "ious_section") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
-                    title = "IOUs",
+                    title = stringResource(R.string.accounts_ious),
                     subtitle = "${unsettledIous.size} unsettled",
                     actionLabel = "+ Add IOU",
                     onAction = { onOpenSheet(DebtSheetState.AddIou) }
@@ -987,7 +1072,7 @@ fun DebtsScreen(
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FintechSectionHeader(
-                    title = "Trip & Household Splits",
+                    title = stringResource(R.string.accounts_split_groups),
                     subtitle = if (uiState.splitGroups.isEmpty()) {
                         "Split bills with friends or roommates"
                     } else {
@@ -1062,6 +1147,7 @@ fun DebtsScreen(
                 }
             }
         }
+    }
     }
 
     if (activeSheet != null) {

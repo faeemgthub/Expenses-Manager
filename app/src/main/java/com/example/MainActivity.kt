@@ -96,6 +96,15 @@ private data class ExportPayload(
     val mimeType: String
 )
 
+private data class PdfExportPromptRequest(
+    val isShare: Boolean,
+    val reportType: FinancialReportType,
+    val startYmd: String,
+    val endYmd: String,
+    val year: Int,
+    val month: Int
+)
+
 class MainActivity : ComponentActivity() {
     private val viewModel: ExpenseViewModel by viewModels()
     private val vaultViewModel: VaultViewModel by viewModels()
@@ -311,10 +320,15 @@ private fun ExpenseManagerApp(
     var showBudgetSheet by remember { mutableStateOf(false) }
     var debtSheet by remember { mutableStateOf<DebtSheetState?>(null) }
     var exportPayload by remember { mutableStateOf<ExportPayload?>(null) }
+    var pendingTextExportWrite by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var pdfReportTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var pendingPdfConfig by remember { mutableStateOf(Triple(FinancialReportType.MONTHLY_SUMMARY, "", "")) }
+    var pendingPdfPassword by remember { mutableStateOf<String?>(null) }
+    var pdfExportPrompt by remember { mutableStateOf<PdfExportPromptRequest?>(null) }
     var showSpendingFlow by remember { mutableStateOf(false) }
     var showFinancialTools by remember { mutableStateOf(false) }
+    var financialToolsInitialTab by remember { mutableStateOf(com.example.ui.screens.FinancialToolTab.DATA_QUALITY) }
+    var showHowNumbersSheet by remember { mutableStateOf(false) }
     var showFamilyVault by remember { mutableStateOf(false) }
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
@@ -615,17 +629,20 @@ private fun ExpenseManagerApp(
         }
     }
 
-    // SAF Create Document for Text/CSV Export
+    // SAF Create Document for Text/CSV/Encrypted Export
     val textSaverLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
-        val payload = exportPayload ?: return@rememberLauncherForActivityResult
+        val pending = pendingTextExportWrite ?: exportPayload?.let { Triple(it.content, it.fileName, it.mimeType) }
+        pendingTextExportWrite = null
+        val contentToWrite = pending?.first ?: return@rememberLauncherForActivityResult
+        val fileNameWritten = pending.second
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(payload.content.toByteArray(Charsets.UTF_8)) }
-                    if (payload.fileName.startsWith("expense")) viewModel.markBackupNow()
-                    viewModel.showToast("Saved ${payload.fileName}")
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(contentToWrite.toByteArray(Charsets.UTF_8)) }
+                    if (fileNameWritten.startsWith("expense")) viewModel.markBackupNow()
+                    viewModel.showToast("Saved $fileNameWritten")
                 } catch (_: Exception) {
                     viewModel.showToast("Could not save file")
                 }
@@ -639,6 +656,8 @@ private fun ExpenseManagerApp(
     ) { uri ->
         val target = pdfReportTarget ?: return@rememberLauncherForActivityResult
         val (rType, rStart, rEnd) = pendingPdfConfig
+        val pwd = pendingPdfPassword
+        pendingPdfPassword = null
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 try {
@@ -652,11 +671,13 @@ private fun ExpenseManagerApp(
                                 output = out,
                                 reportType = rType,
                                 customStartYmd = rStart,
-                                customEndYmd = rEnd
+                                customEndYmd = rEnd,
+                                password = pwd
                             )
                         }
                     }
-                    viewModel.showToast("Saved ${rType.title} PDF")
+                    val suffix = if (!pwd.isNullOrBlank()) " (AES-256 protected)" else ""
+                    viewModel.showToast("Saved ${rType.title} PDF$suffix")
                 } catch (_: Exception) {
                     viewModel.showToast("Could not save PDF")
                 }
@@ -843,7 +864,7 @@ private fun ExpenseManagerApp(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Add",
+                                    contentDescription = stringResource(R.string.action_add),
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -940,11 +961,21 @@ private fun ExpenseManagerApp(
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
                                         onGoToTransactions = { viewModel.selectTab(MainTab.TRANSACTIONS) },
                                         onScanReceipt = { launchReceiptScanner() },
-                                        onOpenFinancialTools = { showFinancialTools = true },
+                                        onOpenFinancialTools = {
+                                            financialToolsInitialTab = com.example.ui.screens.FinancialToolTab.DATA_QUALITY
+                                            showFinancialTools = true
+                                        },
+                                        onOpenFinancialHealth = {
+                                            financialToolsInitialTab = com.example.ui.screens.FinancialToolTab.HEALTH
+                                            showFinancialTools = true
+                                        },
+                                        onOpenHowNumbersCalculated = { showHowNumbersSheet = true },
                                         onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
                                         onConfirmAutoClassification = viewModel::confirmAutoClassification,
                                         onLinkTransactionToLoan = viewModel::linkTransactionToLoan,
                                         onLinkTransactionToCard = viewModel::linkTransactionToCard,
+                                        onEnterEmiInterest = viewModel::enterEmiStatementInterest,
+                                        onEstimateEmiInterest = viewModel::estimateEmiInterestFromLoan,
                                         onAddAsset = {
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.EditAsset(null)
@@ -1041,6 +1072,7 @@ private fun ExpenseManagerApp(
                                             shareBinaryFile(context, pdfFile, "application/pdf")
                                         },
                                         onAdjustBalances = { showAdjustBalancesSheet = true },
+                                        onOpenHowNumbersCalculated = { showHowNumbersSheet = true },
                                         focusedAccountGroup = focusedAccountGroup,
                                         onClearAccountGroupFocus = { focusedAccountGroup = null }
                                     )
@@ -1074,7 +1106,11 @@ private fun ExpenseManagerApp(
                                         onAddFundsToGoal = viewModel::addFundsToGoal,
                                         onDeleteGoal = viewModel::deleteGoal,
                                         onShowToast = viewModel::showToast,
-                                        onOpenFinancialTools = { showFinancialTools = true },
+                                        onOpenFinancialTools = {
+                                            financialToolsInitialTab = com.example.ui.screens.FinancialToolTab.DATA_QUALITY
+                                            showFinancialTools = true
+                                        },
+                                        onOpenHowNumbersCalculated = { showHowNumbersSheet = true },
                                         onAddAsset = {
                                             viewModel.selectTab(MainTab.DEBTS)
                                             debtSheet = DebtSheetState.EditAsset(null)
@@ -1131,6 +1167,7 @@ private fun ExpenseManagerApp(
                                         onUpdatePin = viewModel::updatePin,
                                         onSetBiometricEnabled = viewModel::setBiometricEnabled,
                                         onSetFlagSecureEnabled = viewModel::setFlagSecureEnabled,
+                                        onSetDbEncryptionEnabled = viewModel::setDbEncryptionEnabled,
                                         onCreateBackup = viewModel::createBackup,
                                         onShowExportText = { title, text, fn, mime ->
                                             exportPayload = ExportPayload(title, text, fn, mime)
@@ -1195,8 +1232,12 @@ private fun ExpenseManagerApp(
                                         },
                                         onSetDailySummaryHour = viewModel::setDailySummaryHour,
                                         onRescheduleAllReminders = viewModel::rescheduleAllReminders,
+                                        onSetExactAlarmPreferred = viewModel::setExactAlarmPreferred,
                                         onOpenFamilyVault = { showFamilyVault = true },
-                                        onOpenFinancialTools = { showFinancialTools = true },
+                                        onOpenFinancialTools = {
+                                            financialToolsInitialTab = com.example.ui.screens.FinancialToolTab.DATA_QUALITY
+                                            showFinancialTools = true
+                                        },
                                         onEditTransfer = { tr ->
                                             clearOcrPrefills()
                                             editingTx = null
@@ -1355,6 +1396,8 @@ private fun ExpenseManagerApp(
 
         // Export Text / CSV / Backup Sheet
         exportPayload?.let { payload ->
+            val isAlreadyEncrypted = payload.content.trimStart().startsWith("XPM1.") ||
+                com.example.domain.ExportEncryptionManager.isEncryptedTextExport(payload.content)
             ModalBottomSheet(
                 onDismissRequest = { exportPayload = null },
                 containerColor = mc.cardBackground
@@ -1362,15 +1405,21 @@ private fun ExpenseManagerApp(
                 ExportTextSheetContent(
                     title = payload.title,
                     text = payload.content,
-                    onSaveFile = { textSaverLauncher.launch(payload.fileName) },
-                    onShare = {
-                        if (payload.fileName.startsWith("expense")) viewModel.markBackupNow()
-                        shareTextFile(context, payload.content, payload.fileName, payload.mimeType)
+                    defaultFileName = payload.fileName,
+                    alreadyEncrypted = isAlreadyEncrypted,
+                    onSaveFile = { finalText, finalFileName ->
+                        pendingTextExportWrite = Triple(finalText, finalFileName, payload.mimeType)
+                        textSaverLauncher.launch(finalFileName.ifBlank { payload.fileName })
                     },
-                    onCopy = {
+                    onShare = { finalText, finalFileName ->
+                        if (finalFileName.startsWith("expense")) viewModel.markBackupNow()
+                        val shareMime = if (finalFileName.endsWith(".txt")) "text/plain" else payload.mimeType
+                        shareTextFile(context, finalText, finalFileName.ifBlank { payload.fileName }, shareMime)
+                    },
+                    onCopy = { finalText ->
                         if (payload.fileName.startsWith("expense")) viewModel.markBackupNow()
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText(payload.fileName, payload.content))
+                        cm.setPrimaryClip(ClipData.newPlainText(payload.fileName, finalText))
                         viewModel.showToast("Copied")
                     },
                     onClose = { exportPayload = null }
@@ -1390,6 +1439,7 @@ private fun ExpenseManagerApp(
         if (showFinancialTools) {
             FinancialToolsSheet(
                 uiState = uiState,
+                initialTab = financialToolsInitialTab,
                 onReclassifyTransaction = { tx, kind -> viewModel.reclassifyTransaction(tx, kind) },
                 onEditTransaction = { tx ->
                     showFinancialTools = false
@@ -1423,8 +1473,31 @@ private fun ExpenseManagerApp(
                         logHistoryWithoutBalanceChange = true
                     )
                 },
+                onRunHealthCheck = viewModel::runDataHealthCheckNow,
+                onApplyHealthFix = viewModel::applyDataHealthFix,
+                onUndoHealthFix = viewModel::undoLastDataHealthFix,
+                onDismissHealthFinding = viewModel::dismissDataHealthFinding,
                 onClose = { showFinancialTools = false }
             )
+        }
+
+        if (showHowNumbersSheet) {
+            val howSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showHowNumbersSheet = false },
+                sheetState = howSheetState,
+                containerColor = LocalMoneyColors.current.cardBackground
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 32.dp)
+                ) {
+                    com.example.ui.sheets.HowNumbersCalculatedSheetContent(uiState = uiState)
+                }
+            }
         }
 
         // Family Legacy Vault Full-Screen Overlay (single entry point from More screen)
@@ -1460,38 +1533,155 @@ private fun ExpenseManagerApp(
                 year = ry,
                 month = rm,
                 onSavePdf = {
-                    pendingPdfConfig = Triple(FinancialReportType.MONTHLY_SUMMARY, "", "")
-                    pdfSaverLauncher.launch("Report-${MoneyUtils.yearMonthKey(ry, rm)}.pdf")
+                    pdfExportPrompt = PdfExportPromptRequest(
+                        isShare = false,
+                        reportType = FinancialReportType.MONTHLY_SUMMARY,
+                        startYmd = "",
+                        endYmd = "",
+                        year = ry,
+                        month = rm
+                    )
                 },
                 onSharePdf = {
-                    scope.launch {
-                        val file = withContext(Dispatchers.IO) {
-                            PdfStatementGenerator.generatePdfFile(context, uiState, ry, rm)
-                        }
-                        shareBinaryFile(context, file, "application/pdf")
-                    }
+                    pdfExportPrompt = PdfExportPromptRequest(
+                        isShare = true,
+                        reportType = FinancialReportType.MONTHLY_SUMMARY,
+                        startYmd = "",
+                        endYmd = "",
+                        year = ry,
+                        month = rm
+                    )
                 },
                 onPrintPdf = {
                     PdfStatementGenerator.printStatement(context, uiState, ry, rm)
                 },
                 onSaveConfiguredPdf = { reportType, startYmd, endYmd ->
-                    pendingPdfConfig = Triple(reportType, startYmd, endYmd)
-                    val slug = reportType.name.lowercase().replace("_", "-")
-                    val suffix = if (reportType == FinancialReportType.YEARLY_FINANCIAL) "$ry" else MoneyUtils.yearMonthKey(ry, rm)
-                    pdfSaverLauncher.launch("Report-$slug-$suffix.pdf")
+                    pdfExportPrompt = PdfExportPromptRequest(
+                        isShare = false,
+                        reportType = reportType,
+                        startYmd = startYmd,
+                        endYmd = endYmd,
+                        year = ry,
+                        month = rm
+                    )
                 },
                 onShareConfiguredPdf = { reportType, startYmd, endYmd ->
-                    scope.launch {
-                        val file = withContext(Dispatchers.IO) {
-                            PdfStatementGenerator.generatePdfFile(context, uiState, ry, rm, reportType, startYmd, endYmd)
-                        }
-                        shareBinaryFile(context, file, "application/pdf")
-                    }
+                    pdfExportPrompt = PdfExportPromptRequest(
+                        isShare = true,
+                        reportType = reportType,
+                        startYmd = startYmd,
+                        endYmd = endYmd,
+                        year = ry,
+                        month = rm
+                    )
                 },
                 onPrintConfiguredPdf = { reportType, startYmd, endYmd ->
                     PdfStatementGenerator.printStatement(context, uiState, ry, rm, reportType, startYmd, endYmd)
                 },
                 onClose = { pdfReportTarget = null }
+            )
+        }
+
+        pdfExportPrompt?.let { req ->
+            var protectPdf by remember { mutableStateOf(true) }
+            var pdfPwd by remember { mutableStateOf("") }
+            var pdfPwdConfirm by remember { mutableStateOf("") }
+            var pdfErr by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { pdfExportPrompt = null },
+                title = { Text(stringResource(if (req.isShare) R.string.pdf_share_title else R.string.pdf_save_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilterChip(
+                                selected = protectPdf,
+                                onClick = { protectPdf = true; pdfErr = "" },
+                                label = { Text(stringResource(R.string.pdf_protect_aes)) },
+                                modifier = Modifier.weight(1f).testTag("pdf_protect_aes_chip")
+                            )
+                            FilterChip(
+                                selected = !protectPdf,
+                                onClick = { protectPdf = false; pdfErr = "" },
+                                label = { Text(stringResource(R.string.export_unencrypted)) },
+                                modifier = Modifier.weight(1f).testTag("pdf_unencrypted_chip")
+                            )
+                        }
+                        if (!protectPdf) {
+                            Text(
+                                text = stringResource(R.string.pdf_unencrypted_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mc.warning
+                            )
+                        } else {
+                            MoneyTextField(
+                                value = pdfPwd,
+                                onValueChange = { pdfPwd = it; pdfErr = "" },
+                                label = "PDF password (8+ characters)",
+                                isPassword = true
+                            )
+                            MoneyTextField(
+                                value = pdfPwdConfirm,
+                                onValueChange = { pdfPwdConfirm = it; pdfErr = "" },
+                                label = "Confirm PDF password",
+                                isPassword = true
+                            )
+                        }
+                        if (pdfErr.isNotEmpty()) {
+                            Text(pdfErr, color = mc.danger, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val chosenPassword: String? = if (protectPdf) {
+                                val clean = pdfPwd.trim()
+                                if (clean.length < com.example.domain.ExportEncryptionManager.MIN_PASSWORD_LENGTH) {
+                                    pdfErr = "Password must be at least ${com.example.domain.ExportEncryptionManager.MIN_PASSWORD_LENGTH} characters."
+                                    return@TextButton
+                                }
+                                if (clean != pdfPwdConfirm.trim()) {
+                                    pdfErr = "Passwords do not match."
+                                    return@TextButton
+                                }
+                                clean
+                            } else {
+                                null
+                            }
+                            pdfExportPrompt = null
+                            if (req.isShare) {
+                                scope.launch {
+                                    val file = withContext(Dispatchers.IO) {
+                                        PdfStatementGenerator.generatePdfFile(
+                                            context = context,
+                                            state = uiState,
+                                            year = req.year,
+                                            month = req.month,
+                                            reportType = req.reportType,
+                                            customStartYmd = req.startYmd,
+                                            customEndYmd = req.endYmd,
+                                            password = chosenPassword
+                                        )
+                                    }
+                                    shareBinaryFile(context, file, "application/pdf")
+                                }
+                            } else {
+                                pendingPdfConfig = Triple(req.reportType, req.startYmd, req.endYmd)
+                                pendingPdfPassword = chosenPassword
+                                val slug = req.reportType.name.lowercase().replace("_", "-")
+                                val suffix = if (req.reportType == FinancialReportType.YEARLY_FINANCIAL) "${req.year}" else MoneyUtils.yearMonthKey(req.year, req.month)
+                                pdfSaverLauncher.launch("Report-$slug-$suffix.pdf")
+                            }
+                        }
+                    ) {
+                        Text(if (req.isShare) "Share" else "Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pdfExportPrompt = null }) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
 

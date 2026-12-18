@@ -87,6 +87,12 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    create("benchmark") {
+      initWith(buildTypes.getByName("release"))
+      signingConfig = signingConfigs.getByName("debugConfig")
+      matchingFallbacks += listOf("release")
+      isDebuggable = false
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -119,7 +125,10 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
+val detekt by configurations.creating
+
 dependencies {
+  detekt("io.gitlab.arturbosch.detekt:detekt-cli:1.23.8")
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
@@ -179,4 +188,16 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+tasks.register<JavaExec>("detekt") {
+  group = "verification"
+  description = "Runs detekt static code analysis and fails on errors."
+  classpath = detekt
+  mainClass.set("io.gitlab.arturbosch.detekt.cli.Main")
+  args(
+    "--input", "${projectDir}/src/main/java",
+    "--config", "${rootDir}/config/detekt/detekt.yml",
+    "--report", "html:${layout.buildDirectory.get().asFile}/reports/detekt/detekt.html"
+  )
 }

@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Expense Manager"
 
 include(":app")
+include(":benchmark")

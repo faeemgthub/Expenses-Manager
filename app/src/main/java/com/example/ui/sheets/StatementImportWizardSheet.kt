@@ -211,10 +211,9 @@ fun StatementImportWizardContent(
                     ) {
                         Text(prof.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         IconButton(
-                            onClick = { onDeleteImportProfile(prof.id) },
-                            modifier = Modifier.size(28.dp)
+                            onClick = { onDeleteImportProfile(prof.id) }
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Delete profile ${prof.name}", modifier = Modifier.size(14.dp), tint = mc.mutedText)
+                            Icon(Icons.Rounded.Close, contentDescription = "Delete profile ${prof.name}", modifier = Modifier.size(16.dp), tint = mc.mutedText)
                         }
                     }
                 }

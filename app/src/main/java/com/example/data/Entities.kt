@@ -10,7 +10,10 @@ import androidx.room.PrimaryKey
         Index(value = ["date"], name = "index_transactions_date"),
         Index(value = ["paymentMode"], name = "index_transactions_paymentMode"),
         Index(value = ["category"], name = "index_transactions_category"),
-        Index(value = ["importBatchId"], name = "index_transactions_importBatchId")
+        Index(value = ["importBatchId"], name = "index_transactions_importBatchId"),
+        Index(value = ["date", "isIncome"], name = "index_transactions_date_isIncome"),
+        Index(value = ["category", "date"], name = "index_transactions_category_date"),
+        Index(value = ["paymentMode", "date"], name = "index_transactions_paymentMode_date")
     ]
 )
 data class TransactionEntity(

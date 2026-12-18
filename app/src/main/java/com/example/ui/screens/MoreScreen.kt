@@ -30,6 +30,7 @@ import com.example.domain.BatteryOptimizationHelper
 import com.example.domain.BiometricAuthHelper
 import com.example.domain.CrashLogManager
 import com.example.domain.FinancialAnalyticsEngine
+import com.example.domain.MoneyUtils
 import com.example.ui.AlertBannerItem
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -70,9 +71,10 @@ fun MoreScreen(
     onUpdatePin: (String) -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit = {},
     onSetFlagSecureEnabled: (Boolean) -> Unit = {},
+    onSetDbEncryptionEnabled: (Boolean) -> Unit = {},
     onCreateBackup: (String, (String) -> Unit) -> Unit,
     onShowExportText: (String, String, String, String) -> Unit,
-    onRestoreBackup: (String, String, () -> Unit) -> Unit,
+    onRestoreBackup: (String, String, com.example.data.BackupRestoreMode, () -> Unit) -> Unit,
     onConnectDriveSync: () -> Unit,
     onSyncDriveNow: () -> Unit,
     onSetAutoDriveSync: (Boolean) -> Unit,
@@ -95,6 +97,7 @@ fun MoreScreen(
     onSetDailySummaryEnabled: (Boolean) -> Unit = {},
     onSetDailySummaryHour: (Int) -> Unit = {},
     onRescheduleAllReminders: () -> Unit = {},
+    onSetExactAlarmPreferred: (Boolean) -> Unit = {},
     onOpenFamilyVault: () -> Unit = {},
     onOpenFinancialTools: () -> Unit = {},
     onEditTransfer: (TransferEntity) -> Unit = {},
@@ -174,7 +177,7 @@ fun MoreScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "More",
+                    text = stringResource(R.string.more_title),
                     style = MaterialTheme.typography.headlineMedium.copy(
                         fontFamily = OutfitDisplay,
                         fontWeight = FontWeight.Bold,
@@ -248,20 +251,20 @@ fun MoreScreen(
                     ) {
                         Icon(
                             Icons.Rounded.VerifiedUser,
-                            contentDescription = "Family Legacy Vault",
+                            contentDescription = stringResource(R.string.more_family_vault_title),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(10.dp).size(22.dp)
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Family Legacy Vault",
+                            text = stringResource(R.string.more_family_vault_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Everything your family needs to know, securely organised for the future.",
+                            text = stringResource(R.string.more_family_vault_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = mc.mutedText,
                             maxLines = 2,
@@ -270,7 +273,7 @@ fun MoreScreen(
                     }
                     Icon(
                         Icons.Rounded.ChevronRight,
-                        contentDescription = "Open Family Legacy Vault",
+                        contentDescription = stringResource(R.string.more_family_vault_title),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -281,10 +284,10 @@ fun MoreScreen(
         // 1. MANAGE
         // ============================================================
         item(key = "section_manage") {
-            FintechGroupedSection(overline = "Manage") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_manage)) {
                 FintechSettingsRow(
                     icon = Icons.Rounded.Category,
-                    title = "Categories & Budgets",
+                    title = stringResource(R.string.more_categories_title),
                     subtitle = "${uiState.categories.size} categories configured",
                     iconTint = MaterialTheme.colorScheme.primary,
                     onClick = { sheet = MoreSheetState.Categories },
@@ -293,7 +296,7 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.AccountBalance,
-                    title = "Accounts & Transfers",
+                    title = stringResource(R.string.more_accounts_title),
                     subtitle = "${uiState.accounts.size} accounts · ${uiState.transfers.size} transfers",
                     iconTint = mc.income,
                     onClick = { sheet = MoreSheetState.AccountsAndTransfers },
@@ -302,11 +305,22 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.EventRepeat,
-                    title = "Recurring & Reminders",
+                    title = stringResource(R.string.more_recurring_title),
                     subtitle = "${uiState.recurring.size} bills · ${if (uiState.prefs.recurringRemindersEnabled) "Daily ${uiState.prefs.recurringReminderHour}:00" else "Reminders off"}",
                     iconTint = mc.warning,
                     onClick = { sheet = MoreSheetState.RecurringAndReminders },
                     modifier = Modifier.testTag("more_row_recurring")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = stringResource(R.string.more_reminders_health_title),
+                    subtitle = stringResource(R.string.more_reminders_health_subtitle),
+                    iconTint = if (notificationsGranted && batteryUnrestricted) mc.income else mc.warning,
+                    badgeText = if (notificationsGranted && batteryUnrestricted) "Ready" else "Check",
+                    badgeColor = if (notificationsGranted && batteryUnrestricted) mc.income else mc.warning,
+                    onClick = { sheet = MoreSheetState.RemindersHealth },
+                    modifier = Modifier.testTag("more_row_reminders_health")
                 )
             }
         }
@@ -315,11 +329,11 @@ fun MoreScreen(
         // 2. SMART TOOLS
         // ============================================================
         item(key = "section_automation") {
-            FintechGroupedSection(overline = "Smart Tools") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_smart_tools)) {
                 FintechSettingsRow(
                     icon = Icons.Rounded.HealthAndSafety,
-                    title = "Planning Tools & Data Quality",
-                    subtitle = "Duplicates, calendar, debt-free, emergency fund & net worth",
+                    title = stringResource(R.string.more_planning_tools_title),
+                    subtitle = stringResource(R.string.more_planning_tools_subtitle),
                     iconTint = if (dataQuality.totalIssues > 0) mc.warning else mc.income,
                     badgeText = if (dataQuality.totalIssues > 0) "${dataQuality.totalIssues} review" else "Clean",
                     badgeColor = if (dataQuality.totalIssues > 0) mc.warning else mc.income,
@@ -328,9 +342,18 @@ fun MoreScreen(
                 )
                 FintechHairlineDivider()
                 FintechSettingsRow(
+                    icon = Icons.Rounded.HelpOutline,
+                    title = stringResource(R.string.how_numbers_calculated),
+                    subtitle = stringResource(R.string.more_how_calc_subtitle),
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { sheet = MoreSheetState.HowNumbersCalculated },
+                    modifier = Modifier.testTag("more_row_how_calculated")
+                )
+                FintechHairlineDivider()
+                FintechSettingsRow(
                     icon = Icons.Rounded.DocumentScanner,
-                    title = "Receipt Scanner (OCR)",
-                    subtitle = "On-device scan · OCR may send anonymous usage metrics to Google",
+                    title = stringResource(R.string.more_ocr_title),
+                    subtitle = stringResource(R.string.more_ocr_subtitle),
                     iconTint = mc.income,
                     onClick = onScanReceipt,
                     modifier = Modifier.testTag("more_row_ocr")
@@ -338,7 +361,7 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Auto-Categorization Rules",
+                    title = stringResource(R.string.more_rules_title),
                     subtitle = "${uiState.rules.size} merchant rules learned",
                     iconTint = mc.warning,
                     onClick = { sheet = MoreSheetState.CategorizationRules },
@@ -351,10 +374,10 @@ fun MoreScreen(
         // 3. DATA
         // ============================================================
         item(key = "section_data") {
-            FintechGroupedSection(overline = "Data") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_data)) {
                 FintechSettingsRow(
                     icon = if (isDriveLinked) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
-                    title = "Google Drive Sync",
+                    title = stringResource(R.string.more_drive_title),
                     subtitle = if (isDriveLinked) uiState.prefs.driveSyncFileName.ifBlank { "Connected" } else "Automatic cloud backup",
                     iconTint = if (isDriveLinked) mc.income else MaterialTheme.colorScheme.primary,
                     badgeText = if (isDriveLinked) "Linked" else "Off",
@@ -365,8 +388,8 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.EnhancedEncryption,
-                    title = "Encrypted Backup & Restore",
-                    subtitle = "AES-256 passphrase archive",
+                    title = stringResource(R.string.more_backup_title),
+                    subtitle = stringResource(R.string.more_backup_subtitle),
                     iconTint = MaterialTheme.colorScheme.primary,
                     onClick = { sheet = MoreSheetState.BackupAndRestore },
                     modifier = Modifier.testTag("more_row_backup")
@@ -374,8 +397,8 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.ImportExport,
-                    title = "Import & Export",
-                    subtitle = "CSV, Excel (.xls), PDF statement",
+                    title = stringResource(R.string.more_import_export_title),
+                    subtitle = stringResource(R.string.more_import_export_subtitle),
                     iconTint = mc.income,
                     onClick = { sheet = MoreSheetState.ImportExport },
                     modifier = Modifier.testTag("more_row_export")
@@ -387,10 +410,10 @@ fun MoreScreen(
         // 4. SECURITY
         // ============================================================
         item(key = "section_security") {
-            FintechGroupedSection(overline = "Security") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_security)) {
                 FintechSettingsRow(
                     icon = Icons.Rounded.Fingerprint,
-                    title = "Biometric Lock",
+                    title = stringResource(R.string.more_biometric_title),
                     subtitle = when {
                         !biometricAvailable -> "Not available on this device"
                         !hasPin -> "Set an App PIN first"
@@ -410,7 +433,7 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.Pin,
-                    title = "App PIN Lock",
+                    title = stringResource(R.string.more_pin_title),
                     subtitle = if (hasPin) "4–8 digit PIN active" else "Protect app with a PIN",
                     iconTint = if (hasPin) mc.income else MaterialTheme.colorScheme.primary,
                     badgeText = if (hasPin) "On" else "Off",
@@ -422,7 +445,7 @@ fun MoreScreen(
                 val flagSecureActive = uiState.prefs.isFlagSecureActive()
                 FintechSettingsRow(
                     icon = Icons.Rounded.EnhancedEncryption,
-                    title = "Screen Capture Protection",
+                    title = stringResource(R.string.more_flag_secure_title),
                     subtitle = when {
                         flagSecureActive && hasPin -> "FLAG_SECURE active (on by default with PIN)"
                         flagSecureActive -> "FLAG_SECURE blocks screenshots & screen recordings"
@@ -439,9 +462,30 @@ fun MoreScreen(
                     }
                 )
                 FintechHairlineDivider()
+                val dbSealed = uiState.prefs.dbEncryptionEnabled
+                FintechSettingsRow(
+                    icon = Icons.Rounded.Lock,
+                    title = stringResource(R.string.more_db_encryption_title),
+                    subtitle = if (dbSealed && uiState.prefs.lastDbSealedAtMs > 0L)
+                        "Keystore AES-256-GCM sealed copy · Last updated ${MoneyUtils.formatTimestampDmyTime(uiState.prefs.lastDbSealedAtMs)}"
+                    else if (dbSealed)
+                        "Keystore AES-256-GCM sealed ledger copy active"
+                    else
+                        "Maintain an Android Keystore AES-256-GCM sealed ledger copy with rollback safety",
+                    iconTint = if (dbSealed) mc.income else mc.mutedText,
+                    showChevron = false,
+                    trailingContent = {
+                        Switch(
+                            checked = dbSealed,
+                            onCheckedChange = onSetDbEncryptionEnabled,
+                            modifier = Modifier.testTag("toggle_db_encryption")
+                        )
+                    }
+                )
+                FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.AdminPanelSettings,
-                    title = "Permissions",
+                    title = stringResource(R.string.more_permissions_title),
                     subtitle = "Notifications & battery status",
                     iconTint = mc.warning,
                     onClick = { sheet = MoreSheetState.Permissions },
@@ -454,10 +498,10 @@ fun MoreScreen(
         // 5. APPEARANCE
         // ============================================================
         item(key = "section_appearance") {
-            FintechGroupedSection(overline = "Appearance") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_appearance)) {
                 FintechSettingsRow(
                     icon = Icons.Rounded.Palette,
-                    title = "Appearance & Theme",
+                    title = stringResource(R.string.more_appearance_title),
                     subtitle = "Switch between dark, light, or system theme and accent palette",
                     valueText = "$currentThemeModeLabel · $currentPaletteName",
                     iconTint = MaterialTheme.colorScheme.primary,
@@ -506,10 +550,10 @@ fun MoreScreen(
         // 6. ABOUT
         // ============================================================
         item(key = "section_about") {
-            FintechGroupedSection(overline = "About") {
+            FintechGroupedSection(overline = stringResource(R.string.more_section_about)) {
                 FintechSettingsRow(
                     icon = if (hasUpdate) Icons.Rounded.SystemUpdate else Icons.Rounded.Verified,
-                    title = "App Version & Updates",
+                    title = stringResource(R.string.more_updates_title),
                     subtitle = if (uiState.prefs.githubRepo.isNotBlank()) "GitHub: ${uiState.prefs.githubRepo}" else "Build ${BuildConfig.VERSION_CODE}",
                     iconTint = if (hasUpdate) MaterialTheme.colorScheme.primary else mc.income,
                     badgeText = if (hasUpdate) "Update" else "v${BuildConfig.VERSION_NAME}",
@@ -520,7 +564,7 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.NewReleases,
-                    title = "What's New & Release Notes",
+                    title = stringResource(R.string.more_release_notes_title),
                     subtitle = "Version highlights, build info, and signing fingerprint",
                     iconTint = MaterialTheme.colorScheme.primary,
                     onClick = { sheet = MoreSheetState.ReleaseNotes },
@@ -529,7 +573,7 @@ fun MoreScreen(
                 FintechHairlineDivider()
                 FintechSettingsRow(
                     icon = Icons.Rounded.BugReport,
-                    title = "Crash Logs & Diagnostics",
+                    title = stringResource(R.string.more_crash_logs_title),
                     subtitle = "Offline sanitized crash history with sensitive data redacted",
                     iconTint = if (crashLogCount > 0) mc.warning else mc.income,
                     badgeText = if (crashLogCount > 0) "$crashLogCount logged" else "Clean",
@@ -541,32 +585,41 @@ fun MoreScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { sheet = MoreSheetState.PrivacyPolicy }
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("more_privacy_telemetry_notice"),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shield,
-                        contentDescription = "Privacy and telemetry notice",
+                        contentDescription = stringResource(R.string.more_privacy_title),
                         tint = mc.mutedText,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(20.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         Text(
-                            text = "Privacy & OCR Telemetry",
+                            text = stringResource(R.string.more_privacy_title),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Your database and PIN preferences stay on-device and are excluded from cloud backup. Receipt OCR runs on-device, but ML Kit may send anonymous usage metrics to Google.",
+                            text = stringResource(R.string.more_privacy_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = mc.mutedText
                         )
                     }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = stringResource(R.string.more_privacy_title),
+                        tint = mc.mutedText,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -619,6 +672,7 @@ fun MoreScreen(
         onSetDailySummaryEnabled = onSetDailySummaryEnabled,
         onSetDailySummaryHour = onSetDailySummaryHour,
         onRescheduleAllReminders = onRescheduleAllReminders,
+        onSetExactAlarmPreferred = onSetExactAlarmPreferred,
         onScanReceipt = onScanReceipt,
         onSaveImportProfile = onSaveImportProfile,
         onDeleteImportProfile = onDeleteImportProfile,

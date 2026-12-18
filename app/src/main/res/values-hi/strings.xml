@@ -8,11 +8,105 @@
     <string name="tab_more">अधिक</string>
     <string name="action_add">जोड़ें</string>
     <string name="action_close">बंद करें</string>
+    <string name="action_cancel">रद्द करें</string>
+    <string name="action_view_all">सभी देखें</string>
     <string name="nav_back">वापस</string>
     <string name="search_hint">नोट, श्रेणी, मोड या #टैग खोजें</string>
     <string name="spent_this_month">इस महीने का खर्च</string>
     <string name="privacy_notice">डेटा इसी डिवाइस पर रहता है। कोई विज्ञापन या ट्रैकिंग नहीं।</string>
     <string name="pdf_footer">खर्च प्रबंधक द्वारा ऑफ़लाइन निर्मित · 100% निजी स्थानीय डेटा</string>
+
+    <!-- Greetings & Home -->
+    <string name="greeting_morning">सुप्रभात</string>
+    <string name="greeting_afternoon">नमस्कार</string>
+    <string name="greeting_evening">शुभ संध्या</string>
+    <string name="cd_profile_settings">प्रोफ़ाइल और सेटिंग्स</string>
+    <string name="accounts_count_one">%d खाता</string>
+    <string name="accounts_count_many">%d खाते</string>
+    <string name="cd_prev_month">पिछला महीना</string>
+    <string name="cd_next_month">अगला महीना</string>
+    <string name="cd_notifications_alerts">सूचनाएं और अलर्ट</string>
+    <string name="cd_ask_your_data">अपने डेटा से पूछें</string>
+    <string name="ask_data_short">पूछें</string>
+    <string name="home_available_balance">उपलब्ध शेष</string>
+    <string name="cd_show_balances">राशि दिखाएं</string>
+    <string name="cd_hide_balances">राशि छिपाएं</string>
+    <string name="home_net_in_month">%1$s में शुद्ध: %2$s</string>
+    <string name="label_bank">बैंक</string>
+    <string name="label_cash">नकद</string>
+    <string name="label_net_worth">कुल संपत्ति</string>
+    <string name="home_add_assets_prompt">सटीक कुल संपत्ति के लिए संपत्ति जोड़ें</string>
+    <string name="kpi_income">आय</string>
+    <string name="kpi_expenses">खर्च</string>
+    <string name="kpi_real_expenses">वास्तविक खर्च</string>
+    <string name="kpi_net_savings">शुद्ध बचत</string>
+    <string name="kpi_net_deficit">शुद्ध घाटा</string>
+    <string name="quick_expense">खर्च</string>
+    <string name="quick_income">आय</string>
+    <string name="quick_transfer">स्थानांतरण</string>
+    <string name="quick_recurring">नियमित</string>
+    <string name="home_monthly_spending">मासिक खर्च</string>
+    <string name="home_upcoming_commitments">आगामी देय बिल</string>
+    <string name="home_all_commitments_paid">%s के सभी बिल पूरे</string>
+    <string name="home_financial_health">वित्तीय स्वास्थ्य</string>
+    <string name="home_financial_health_tap">अपनी 5 स्वास्थ्य जांच देखने के लिए टैप करें</string>
+    <string name="home_needs_review_inbox">समीक्षा इनबॉक्स</string>
+    <string name="home_needs_review_one">%d प्रविष्टि वर्गीकरण या ब्याज समीक्षा चाहती है</string>
+    <string name="home_needs_review_many">%d प्रविष्टियाँ वर्गीकरण या ब्याज समीक्षा चाहती हैं</string>
+    <string name="home_data_quality_ready">%d खाता गुणवत्ता जांच समीक्षा के लिए तैयार</string>
+    <string name="home_recent_activity">हाल की गतिविधि</string>
+
+    <!-- Activity & Transaction Detail -->
+    <string name="activity_title">गतिविधि</string>
+    <string name="activity_search_placeholder">लेन-देन खोजें</string>
+    <string name="activity_today">आज</string>
+    <string name="activity_month">महीना</string>
+    <string name="activity_all_time">सभी समय</string>
+    <string name="activity_all">सभी</string>
+    <string name="activity_expenses">खर्च</string>
+    <string name="activity_income">आय</string>
+    <string name="activity_transfers">स्थानांतरण</string>
+    <string name="ask_data_title_on_device">अपने डेटा से पूछें (डिवाइस पर)</string>
+    <string name="ask_data_hint">जैसे: पिछले महीने खाने पर कितना खर्च हुआ</string>
+    <string name="tx_detail_how_counted">यह कैसे गिना जाता है</string>
+    <string name="tx_bucket_monthly_income">मासिक आय</string>
+    <string name="tx_bucket_spent">खर्च</string>
+    <string name="tx_bucket_debt_repaid">ऋण चुकाया</string>
+    <string name="tx_bucket_loan_interest">ऋण ब्याज</string>
+    <string name="tx_bucket_saved_invested">बचत / निवेश</string>
+    <string name="tx_bucket_insurance">बीमा</string>
+    <string name="tx_bucket_cash_out">नकद निकासी</string>
+    <string name="tx_emi_split_missing">ईएमआई ब्याज विभाजन अनुपस्थित</string>
+    <string name="tx_emi_split_missing_desc">अपने ऋण विवरण से ब्याज जोड़ें या उस तिथि की शेष राशि और ब्याज दर से अनुमान लगाएं।</string>
+
+    <!-- Accounts & Debts -->
+    <string name="accounts_title">खाते</string>
+    <string name="accounts_reconcile">मिलान करें</string>
+    <string name="accounts_net_worth_overline">कुल संपत्ति</string>
+    <string name="accounts_liabilities_overline">देनदारी सारांश</string>
+    <string name="accounts_assets">संपत्तियां</string>
+    <string name="accounts_liabilities">देनदारियां</string>
+    <string name="how_numbers_calculated">संख्याओं की गणना कैसे होती है</string>
+    <string name="accounts_bank_accounts">बैंक खाते</string>
+    <string name="accounts_cash_accounts">नकद खाते</string>
+    <string name="accounts_savings_goals">बचत लक्ष्य</string>
+    <string name="accounts_tracked_assets">पंजीकृत संपत्तियां</string>
+    <string name="accounts_loans">ऋण</string>
+    <string name="accounts_insurances">बीमा पॉलिसियां</string>
+    <string name="accounts_credit_cards">क्रेडिट कार्ड</string>
+    <string name="accounts_ious">लेना-देना</string>
+    <string name="accounts_split_groups">यात्रा और घरेलू विभाजन</string>
+
+    <!-- Reports / Insights -->
+    <string name="reports_title">रिपोर्ट</string>
+    <string name="reports_export">निर्यात</string>
+    <string name="reports_and_export">रिपोर्ट और निर्यात</string>
+    <string name="reports_spending_flow">खर्च प्रवाह आरेख</string>
+    <string name="reports_pdf_statement">PDF वित्तीय विवरण</string>
+    <string name="reports_export_excel">एक्सेल वर्कबुक निर्यात (.xls)</string>
+    <string name="reports_export_csv">CSV लेन-देन निर्यात</string>
+    <string name="reports_overview_suffix">%s सारांश</string>
+    <string name="reports_net_worth_trend">कुल संपत्ति और रुझान</string>
 
     <!-- App Shortcuts & Quick Settings Tile -->
     <string name="shortcut_add_expense_short">खर्च जोड़ें</string>
@@ -47,12 +141,75 @@
     <string name="widget_upcoming_dues_view_all">सभी देय देखें</string>
     <string name="widget_upcoming_dues_quick_add">त्वरित जोड़ें</string>
 
-    <!-- More / Settings & Widget Pinning -->
+    <!-- More / Settings & Security -->
     <string name="more_title">अधिक</string>
+    <string name="more_family_vault_title">परिवार विरासत तिजोरी</string>
+    <string name="more_family_vault_subtitle">भविष्य के लिए आपके परिवार की सभी जरूरी वित्तीय जानकारी सुरक्षित रूप से व्यवस्थित।</string>
+    <string name="more_section_manage">प्रबंधन</string>
+    <string name="more_section_smart_tools">स्मार्ट उपकरण</string>
+    <string name="more_section_data">डेटा</string>
+    <string name="more_section_security">सुरक्षा</string>
+    <string name="more_section_appearance">रूप और रंग</string>
+    <string name="more_section_about">ऐप जानकारी</string>
+    <string name="more_categories_title">श्रेणियां और बजट</string>
+    <string name="more_accounts_title">खाते और स्थानांतरण</string>
+    <string name="more_recurring_title">नियमित बिल और अनुस्मारक</string>
+    <string name="more_reminders_health_title">अनुस्मारक स्वास्थ्य</string>
+    <string name="more_reminders_health_subtitle">सूचना अनुमति, चैनल, बैटरी और सटीक अलार्म</string>
+    <string name="more_planning_tools_title">योजना उपकरण और डेटा गुणवत्ता</string>
+    <string name="more_planning_tools_subtitle">डुप्लिकेट, कैलेंडर, ऋण-मुक्ति, आपातकालीन निधि और कुल संपत्ति</string>
+    <string name="more_how_calc_subtitle">खर्च, ऋण भुगतान, बचत, नकद निकासी और कुल संपत्ति के लाइव उदाहरण</string>
+    <string name="more_ocr_title">रसीद स्कैनर (OCR)</string>
+    <string name="more_ocr_subtitle">डिवाइस पर स्कैन · OCR गूगल को अनाम उपयोग आँकड़े भेज सकता है</string>
+    <string name="more_rules_title">स्वतः-वर्गीकरण नियम</string>
+    <string name="more_drive_title">गूगल ड्राइव सिंक</string>
+    <string name="more_backup_title">एन्क्रिप्टेड बैकअप और पुनर्स्थापना</string>
+    <string name="more_backup_subtitle">AES-256 पासफ़्रेज़ संग्रह</string>
+    <string name="more_import_export_title">आयात और निर्यात</string>
+    <string name="more_import_export_subtitle">CSV, Excel (.xls), PDF विवरण</string>
+    <string name="more_biometric_title">बायोमेट्रिक लॉक</string>
+    <string name="more_pin_title">ऐप PIN लॉक</string>
+    <string name="more_flag_secure_title">स्क्रीन कैप्चर सुरक्षा</string>
+    <string name="more_db_encryption_title">डेटाबेस संग्रहण एन्क्रिप्शन (AES-256)</string>
+    <string name="more_permissions_title">अनुमतियां</string>
+    <string name="more_appearance_title">रूप और थीम</string>
     <string name="more_widget_overview_title">धन सारांश विजेट</string>
     <string name="more_widget_overview_subtitle">आज का खर्च और त्वरित जोड़ें पिन करें</string>
     <string name="more_widget_dues_title">आगामी देय विजेट</string>
     <string name="more_widget_dues_subtitle">ईएमआई, कार्ड बिल और नवीनीकरण पिन करें</string>
     <string name="more_language_title">ऐप की भाषा</string>
     <string name="more_language_subtitle">English / हिन्दी · सिस्टम या ऐप भाषा चुनें</string>
+    <string name="more_updates_title">ऐप संस्करण और अपडेट</string>
+    <string name="more_release_notes_title">नया क्या है और रिलीज़ नोट्स</string>
+    <string name="more_crash_logs_title">क्रैश लॉग और निदान</string>
+    <string name="more_privacy_title">गोपनीयता और OCR टेलीमेट्री</string>
+    <string name="more_privacy_subtitle">आपका डेटाबेस और PIN प्राथमिकताएं इसी डिवाइस पर रहती हैं और क्लाउड बैकअप में शामिल नहीं होतीं। रसीद OCR डिवाइस पर चलता है, पर ML Kit गूगल को अनाम उपयोग आँकड़े भेज सकता है।</string>
+
+    <!-- PIN Lock & Export Encryption -->
+    <string name="pin_enter_title">PIN दर्ज करें</string>
+    <string name="pin_unlock_btn">अनलॉक करें</string>
+    <string name="pin_use_biometrics">बायोमेट्रिक्स का उपयोग करें</string>
+    <string name="pin_forgot_reset">PIN भूल गए? सुरक्षित रूप से रीसेट करें</string>
+    <string name="export_protection_title">निर्यात सुरक्षा</string>
+    <string name="export_protect_aes">पासवर्ड सुरक्षा (AES-256)</string>
+    <string name="export_unencrypted">असुरक्षित (बिना एन्क्रिप्शन)</string>
+    <string name="export_unencrypted_warning">चेतावनी: बिना एन्क्रिप्शन का निर्यात। इस फ़ाइल को खोलने वाला कोई भी व्यक्ति आपके लेन-देन और शेष पढ़ सकता है।</string>
+    <string name="pdf_share_title">PDF विवरण साझा करें</string>
+    <string name="pdf_save_title">PDF विवरण सहेजें</string>
+    <string name="pdf_protect_aes">पासवर्ड (AES-256)</string>
+    <string name="pdf_unencrypted_warning">चेतावनी: बिना पासवर्ड वाली PDF कोई भी व्यक्ति पढ़ सकता है।</string>
+
+    <!-- In-App Privacy & Data Handling Sheet -->
+    <string name="privacy_sheet_title">गोपनीयता और डेटा प्रबंधन</string>
+    <string name="privacy_sheet_subtitle">Expense Manager आपके वित्तीय डेटा को कैसे संग्रहीत और सुरक्षित रखता है।</string>
+    <string name="privacy_local_title">डिवाइस पर बहीखाता और Keystore सुरक्षा</string>
+    <string name="privacy_local_body">सभी लेन-देन, खाते, ऋण, कार्ड, संपत्ति और परिवार वॉल्ट रिकॉर्ड आपके डिवाइस के Room SQLite डेटाबेस में रहते हैं। संग्रहण एन्क्रिप्शन Android Keystore की मदद से AES-256-GCM द्वारा बहीखाते की रक्षा करता है और बैकअप PBKDF2-HMAC-SHA256 से एन्क्रिप्ट होते हैं।</string>
+    <string name="privacy_backup_excl_title">क्लाउड ऑटो-बैकअप से बहिष्करण</string>
+    <string name="privacy_backup_excl_body">Android ऑटो बैकअप और बिना एन्क्रिप्शन वाले डिवाइस ट्रांसफर से डेटाबेस, PIN प्राथमिकताएं, SharedPreferences और वॉल्ट दस्तावेज़ बाहर रखे जाते हैं। केवल पासफ़्रेज़-सुरक्षित बैकअप फ़ाइल ही पोर्टेबल है।</string>
+    <string name="privacy_sync_ocr_title">ऐच्छिक गूगल ड्राइव सिंक और रसीद OCR</string>
+    <string name="privacy_sync_ocr_body">गूगल ड्राइव सिंक केवल आपके खाते को जोड़ने और अनुमति देने पर चलता है। रसीद OCR डिवाइस पर ML Kit से पाठ पढ़ता है; हम कोई फोटो या बहीखाता डेटा अपलोड नहीं करते, हालांकि ML Kit गूगल को अनाम उपयोग आँकड़े भेज सकता है।</string>
+    <string name="privacy_permissions_title">न्यूनतम अनुमतियां और सुरक्षित निदान</string>
+    <string name="privacy_permissions_body">ऐप कभी भी SMS पढ़ने या नोटिफिकेशन सुनने की अनुमति नहीं मांगता; फ़ोटो व फ़ाइलों के लिए सिस्टम पिकर का उपयोग होता है। PIN, पासवर्ड, CVV और कुंजियां क्रैश लॉग से हटाई जाती हैं।</string>
+    <string name="privacy_updates_title">सत्यापित ऐप अपडेट</string>
+    <string name="privacy_updates_body">ऐप अपडेटर केवल सत्यापित GitHub रिपॉजिटरी से HTTPS द्वारा जाँच करता है और इंस्टॉल करने से पहले APK SHA-256 तथा साइनिंग प्रमाणपत्र फ़िंगरप्रिंट का मिलान करता है।</string>
 </resources>

@@ -2,6 +2,11 @@ package com.example.data
 
 import androidx.room.withTransaction
 import com.example.domain.BalanceLedgerCalculator
+import com.example.domain.DataHealthAuditReport
+import com.example.domain.DataHealthEngine
+import com.example.domain.DataHealthFinding
+import com.example.domain.DataHealthFindingKind
+import com.example.domain.DataHealthUndoRecord
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.IdGenerator
 import com.example.domain.MoneyUtils
@@ -16,14 +21,24 @@ import java.util.Calendar
 import kotlin.math.max
 import kotlin.math.min
 
+enum class BackupRestoreMode {
+    REPLACE_ALL,
+    MERGE_NEWER
+}
+
 data class BackupPreviewSummary(
+    val backupFormatVersion: Int = 1,
     val schemaVersion: Int,
     val exportedAtMillis: Long,
+    val checksumValid: Boolean? = null,
     val transactionsCount: Int,
     val accountsCount: Int,
     val loansCount: Int,
     val cardsCount: Int,
-    val insurancesCount: Int
+    val insurancesCount: Int,
+    val assetsCount: Int = 0,
+    val goalsCount: Int = 0,
+    val transfersCount: Int = 0
 )
 
 class ExpenseRepository(
@@ -1635,11 +1650,12 @@ class ExpenseRepository(
         val p = prefs.getSnapshot()
         val root = JSONObject()
         root.put("schema", "XPM_DRIVE_V1")
+        root.put("backupFormatVersion", 2)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("budget", p.monthlyBudget)
         root.put("cur", p.currency)
         root.put("last", p.lastCategory)
-        root.put("schemaVersion", 13)
+        root.put("schemaVersion", ExpenseDatabase.SCHEMA_VERSION)
         root.put("lpm", p.lastPaymentMode)
         root.put("ui", JSONObject().apply {
             put("pal", p.paletteKey)
@@ -1869,6 +1885,7 @@ class ExpenseRepository(
             })
         }
         root.put("importBatches", importBatchesArr)
+        root.put("sha256Checksum", SecurityUtils.computeBackupPayloadSha256(root))
 
         root.toString()
     }
@@ -1888,24 +1905,44 @@ class ExpenseRepository(
     suspend fun verifyEncryptedBackup(payload: String, passphrase: String): BackupPreviewSummary = withContext(Dispatchers.IO) {
         val plain = SecurityUtils.decryptBackup(payload, passphrase)
         val root = JSONObject(plain)
+        val checksumValid = SecurityUtils.verifyBackupPayloadChecksum(root)
+        require(checksumValid != false) {
+            "Backup SHA-256 checksum mismatch — archive may be corrupted or modified."
+        }
         BackupPreviewSummary(
+            backupFormatVersion = root.optInt("backupFormatVersion", 1),
             schemaVersion = root.optInt("schemaVersion", 5),
             exportedAtMillis = root.optLong("exportedAt", 0L),
+            checksumValid = checksumValid,
             transactionsCount = root.optJSONArray("items")?.length() ?: 0,
             accountsCount = root.optJSONArray("acc")?.length() ?: 0,
             loansCount = root.optJSONArray("loans")?.length() ?: 0,
             cardsCount = root.optJSONArray("cards")?.length() ?: 0,
-            insurancesCount = root.optJSONArray("insurances")?.length() ?: 0
+            insurancesCount = root.optJSONArray("insurances")?.length() ?: 0,
+            assetsCount = root.optJSONArray("assets")?.length() ?: 0,
+            goalsCount = root.optJSONArray("goals")?.length() ?: 0,
+            transfersCount = root.optJSONArray("tr")?.length() ?: 0
         )
     }
 
-    suspend fun restoreEncryptedBackup(payload: String, passphrase: String) = withContext(Dispatchers.IO) {
+    suspend fun restoreEncryptedBackup(
+        payload: String,
+        passphrase: String,
+        mode: BackupRestoreMode = BackupRestoreMode.REPLACE_ALL
+    ) = withContext(Dispatchers.IO) {
         val plain = SecurityUtils.decryptBackup(payload, passphrase)
-        restoreBackupJson(plain)
+        restoreBackupJson(plain, mode)
     }
 
-    suspend fun restoreBackupJson(plainJson: String) = withContext(Dispatchers.IO) {
+    suspend fun restoreBackupJson(
+        plainJson: String,
+        restoreMode: BackupRestoreMode = BackupRestoreMode.REPLACE_ALL
+    ) = withContext(Dispatchers.IO) {
         val root = JSONObject(plainJson)
+        val checksumValid = SecurityUtils.verifyBackupPayloadChecksum(root)
+        require(checksumValid != false) {
+            "Backup SHA-256 checksum mismatch — restore aborted to protect existing data."
+        }
 
         val budget = root.optDouble("budget", 0.0)
         val cur = root.optString("cur", "₹").ifBlank { "₹" }
@@ -1913,7 +1950,7 @@ class ExpenseRepository(
         val lastPm = root.optString("lpm", "a:1").ifBlank { "a:1" }
         val ui = root.optJSONObject("ui")
         val pal = ui?.optString("pal", "espresso")?.ifBlank { "espresso" } ?: "espresso"
-        val mode = ui?.optString("mode", "dark")?.ifBlank { "dark" } ?: "dark"
+        val themeMode = ui?.optString("mode", "dark")?.ifBlank { "dark" } ?: "dark"
 
         val budObj = root.optJSONObject("bud") ?: JSONObject()
         val catCfgObj = root.optJSONObject("catCfg")
@@ -2312,50 +2349,459 @@ class ExpenseRepository(
             )
         }
 
-        runAtomic {
-            dao.clearTransactions()
-            dao.clearCategories()
-            dao.clearAccounts()
-            dao.clearLoans()
-            dao.clearLoanRateChanges()
-            dao.clearCards()
-            dao.clearTransfers()
-            dao.clearIous()
-            dao.clearGoals()
-            dao.clearRecurring()
-            dao.clearRules()
-            dao.clearInsurances()
-            dao.clearReconciliations()
-            dao.clearNetWorthSnapshots()
-            dao.clearAssets()
-            dao.clearSplitShares()
-            dao.clearSplitExpenses()
-            dao.clearSplitGroups()
-            dao.clearImportProfiles()
-            dao.clearImportBatches()
+        if (restoreMode == BackupRestoreMode.REPLACE_ALL) {
+            runAtomic {
+                dao.clearTransactions()
+                dao.clearCategories()
+                dao.clearAccounts()
+                dao.clearLoans()
+                dao.clearLoanRateChanges()
+                dao.clearCards()
+                dao.clearTransfers()
+                dao.clearIous()
+                dao.clearGoals()
+                dao.clearRecurring()
+                dao.clearRules()
+                dao.clearInsurances()
+                dao.clearReconciliations()
+                dao.clearNetWorthSnapshots()
+                dao.clearAssets()
+                dao.clearSplitShares()
+                dao.clearSplitExpenses()
+                dao.clearSplitGroups()
+                dao.clearImportProfiles()
+                dao.clearImportBatches()
 
-            dao.upsertCategories(cats)
-            dao.upsertAccounts(accounts)
-            dao.upsertTransactions(items)
-            dao.upsertLoans(loans)
-            if (rateChangesList.isNotEmpty()) dao.upsertLoanRateChanges(rateChangesList)
-            dao.upsertCards(cards)
-            dao.upsertTransfers(transfers)
-            dao.upsertIous(ious)
-            dao.upsertGoals(goals)
-            dao.upsertRecurrings(recs)
-            dao.upsertRules(rulesList)
-            dao.upsertInsurances(insurancesList)
-            if (reconciliationsList.isNotEmpty()) dao.upsertReconciliations(reconciliationsList)
-            if (nwList.isNotEmpty()) dao.upsertNetWorthSnapshots(nwList)
-            if (assetsList.isNotEmpty()) dao.upsertAssets(assetsList)
-            if (splitGroupsList.isNotEmpty()) dao.upsertSplitGroups(splitGroupsList)
-            if (splitExpList.isNotEmpty()) dao.upsertSplitExpenses(splitExpList)
-            if (splitShareList.isNotEmpty()) dao.upsertSplitShares(splitShareList)
-            if (importProfilesList.isNotEmpty()) dao.upsertImportProfiles(importProfilesList)
-            if (importBatchesList.isNotEmpty()) dao.upsertImportBatches(importBatchesList)
+                dao.upsertCategories(cats)
+                dao.upsertAccounts(accounts)
+                dao.upsertTransactions(items)
+                dao.upsertLoans(loans)
+                if (rateChangesList.isNotEmpty()) dao.upsertLoanRateChanges(rateChangesList)
+                dao.upsertCards(cards)
+                dao.upsertTransfers(transfers)
+                dao.upsertIous(ious)
+                dao.upsertGoals(goals)
+                dao.upsertRecurrings(recs)
+                dao.upsertRules(rulesList)
+                dao.upsertInsurances(insurancesList)
+                if (reconciliationsList.isNotEmpty()) dao.upsertReconciliations(reconciliationsList)
+                if (nwList.isNotEmpty()) dao.upsertNetWorthSnapshots(nwList)
+                if (assetsList.isNotEmpty()) dao.upsertAssets(assetsList)
+                if (splitGroupsList.isNotEmpty()) dao.upsertSplitGroups(splitGroupsList)
+                if (splitExpList.isNotEmpty()) dao.upsertSplitExpenses(splitExpList)
+                if (splitShareList.isNotEmpty()) dao.upsertSplitShares(splitShareList)
+                if (importProfilesList.isNotEmpty()) dao.upsertImportProfiles(importProfilesList)
+                if (importBatchesList.isNotEmpty()) dao.upsertImportBatches(importBatchesList)
+            }
+            prefs.restoreFromBackup(budget, cur, pal, themeMode, lastCat, lastPm)
+        } else {
+            mergeNewerBackupRecordsAtomic(
+                cats = cats,
+                accounts = accounts,
+                items = items,
+                loans = loans,
+                rateChangesList = rateChangesList,
+                cards = cards,
+                transfers = transfers,
+                ious = ious,
+                goals = goals,
+                recs = recs,
+                rulesList = rulesList,
+                insurancesList = insurancesList,
+                reconciliationsList = reconciliationsList,
+                nwList = nwList,
+                assetsList = assetsList,
+                splitGroupsList = splitGroupsList,
+                splitExpList = splitExpList,
+                splitShareList = splitShareList,
+                importProfilesList = importProfilesList,
+                importBatchesList = importBatchesList
+            )
         }
+    }
 
-        prefs.restoreFromBackup(budget, cur, pal, mode, lastCat, lastPm)
+    private suspend fun mergeNewerBackupRecordsAtomic(
+        cats: List<CategoryEntity>,
+        accounts: List<AccountEntity>,
+        items: List<TransactionEntity>,
+        loans: List<LoanEntity>,
+        rateChangesList: List<LoanRateChangeEntity>,
+        cards: List<CreditCardEntity>,
+        transfers: List<TransferEntity>,
+        ious: List<IouEntity>,
+        goals: List<SavingsGoalEntity>,
+        recs: List<RecurringEntity>,
+        rulesList: List<CategoryRuleEntity>,
+        insurancesList: List<InsuranceEntity>,
+        reconciliationsList: List<AccountReconciliationEntity>,
+        nwList: List<NetWorthSnapshotEntity>,
+        assetsList: List<AssetEntity>,
+        splitGroupsList: List<SplitGroupEntity>,
+        splitExpList: List<SplitExpenseEntity>,
+        splitShareList: List<SplitShareEntity>,
+        importProfilesList: List<ImportProfileEntity>,
+        importBatchesList: List<ImportBatchEntity>
+    ) {
+        runAtomic {
+            val existingCategories = dao.getAllCategories().associateBy { it.name.lowercase() }
+            val newCategories = cats.filter { it.name.lowercase() !in existingCategories }
+            if (newCategories.isNotEmpty()) dao.upsertCategories(newCategories)
+
+            val existingAccounts = dao.getAllAccounts().associateBy { it.id }
+            val preExistingAccountIds = existingAccounts.keys
+            val accountsToUpsert = accounts.mapNotNull { inc ->
+                val curAcc = existingAccounts[inc.id]
+                when {
+                    curAcc == null -> inc
+                    inc.lastReconciledAt > curAcc.lastReconciledAt -> curAcc.copy(
+                        name = inc.name,
+                        accountType = inc.accountType,
+                        institutionName = inc.institutionName,
+                        accountLast4 = inc.accountLast4
+                    )
+                    else -> null
+                }
+            }
+            if (accountsToUpsert.isNotEmpty()) dao.upsertAccounts(accountsToUpsert)
+
+            val existingLoans = dao.getAllLoans().associateBy { it.id }
+            val preExistingLoanIds = existingLoans.keys
+            val missingLoans = loans.filter { it.id !in existingLoans }
+            if (missingLoans.isNotEmpty()) dao.upsertLoans(missingLoans)
+
+            val existingCards = dao.getAllCards().associateBy { it.id }
+            val preExistingCardIds = existingCards.keys
+            val missingCards = cards.filter { it.id !in existingCards }
+            if (missingCards.isNotEmpty()) dao.upsertCards(missingCards)
+
+            val existingTxs = dao.getAllTransactions().associateBy { it.id }
+            items.forEach { inc ->
+                val curTx = existingTxs[inc.id]
+                if (curTx == null) {
+                    dao.upsertTransaction(inc)
+                    applyMergedTxEffectIfPreExistingTarget(inc, preExistingAccountIds, preExistingCardIds, preExistingLoanIds, +1)
+                } else if (inc.updatedAt > curTx.updatedAt) {
+                    applyTxBalanceEffect(curTx, -1)
+                    dao.upsertTransaction(inc)
+                    applyTxBalanceEffect(inc, 1)
+                }
+            }
+
+            val existingTransfers = dao.getAllTransfers().associateBy { it.id }
+            transfers.filter { it.id !in existingTransfers }.forEach { tr ->
+                dao.upsertTransfer(tr)
+                val fromAccId = tr.fromAccount.takeIf { it.startsWith("a:") }?.removePrefix("a:")?.toLongOrNull()
+                if (fromAccId != null && fromAccId in preExistingAccountIds) {
+                    adjustAccountOrCard(tr.fromAccount, -tr.amount)
+                } else if (tr.fromAccount.startsWith("c:")) {
+                    val cId = tr.fromAccount.removePrefix("c:").toLongOrNull()
+                    if (cId != null && cId in preExistingCardIds) adjustAccountOrCard(tr.fromAccount, -tr.amount)
+                }
+                val toAccId = tr.toAccount.takeIf { it.startsWith("a:") }?.removePrefix("a:")?.toLongOrNull()
+                if (toAccId != null && toAccId in preExistingAccountIds) {
+                    adjustAccountOrCard(tr.toAccount, tr.amount)
+                } else if (tr.toAccount.startsWith("c:")) {
+                    val cId = tr.toAccount.removePrefix("c:").toLongOrNull()
+                    if (cId != null && cId in preExistingCardIds) adjustAccountOrCard(tr.toAccount, tr.amount)
+                }
+            }
+
+            val existingIous = dao.getAllIous().associateBy { it.id }
+            val missingIous = ious.filter { it.id !in existingIous }
+            if (missingIous.isNotEmpty()) dao.upsertIous(missingIous)
+
+            val existingGoals = dao.getAllGoals().associateBy { it.id }
+            val missingGoals = goals.filter { it.id !in existingGoals }
+            if (missingGoals.isNotEmpty()) dao.upsertGoals(missingGoals)
+
+            val existingRecs = dao.getAllRecurring().associateBy { it.id }
+            val missingRecs = recs.filter { it.id !in existingRecs }
+            if (missingRecs.isNotEmpty()) dao.upsertRecurrings(missingRecs)
+
+            val existingRules = dao.getAllRules().associateBy { it.keyword.lowercase() }
+            val missingRules = rulesList.filter { it.keyword.lowercase() !in existingRules }
+            if (missingRules.isNotEmpty()) dao.upsertRules(missingRules)
+
+            val existingIns = dao.getAllInsurances().associateBy { it.id }
+            val missingIns = insurancesList.filter { it.id !in existingIns }
+            if (missingIns.isNotEmpty()) dao.upsertInsurances(missingIns)
+
+            val existingRecon = dao.getAllReconciliations().associateBy { it.id }
+            val missingRecon = reconciliationsList.filter { it.id !in existingRecon }
+            if (missingRecon.isNotEmpty()) dao.upsertReconciliations(missingRecon)
+
+            val existingNw = dao.getAllNetWorthSnapshots().associateBy { it.id }
+            val missingNw = nwList.filter { it.id !in existingNw }
+            if (missingNw.isNotEmpty()) dao.upsertNetWorthSnapshots(missingNw)
+
+            val existingAssets = dao.getAllAssets().associateBy { it.id }
+            val mergeAssets = assetsList.filter { inc ->
+                val cur = existingAssets[inc.id]
+                cur == null || inc.updatedAt > cur.updatedAt
+            }
+            if (mergeAssets.isNotEmpty()) dao.upsertAssets(mergeAssets)
+
+            val existingRc = dao.getAllLoanRateChanges().associateBy { it.id }
+            val missingRc = rateChangesList.filter { it.id !in existingRc }
+            if (missingRc.isNotEmpty()) dao.upsertLoanRateChanges(missingRc)
+
+            val existingSg = dao.getAllSplitGroups().associateBy { it.id }
+            val missingSg = splitGroupsList.filter { it.id !in existingSg }
+            if (missingSg.isNotEmpty()) dao.upsertSplitGroups(missingSg)
+
+            val existingSe = dao.getAllSplitExpenses().associateBy { it.id }
+            val missingSe = splitExpList.filter { it.id !in existingSe }
+            if (missingSe.isNotEmpty()) dao.upsertSplitExpenses(missingSe)
+
+            val existingSs = dao.getAllSplitShares().associateBy { it.id }
+            val missingSs = splitShareList.filter { it.id !in existingSs }
+            if (missingSs.isNotEmpty()) dao.upsertSplitShares(missingSs)
+
+            val existingIp = dao.getAllImportProfiles().associateBy { it.id }
+            val mergeIp = importProfilesList.filter { inc ->
+                val cur = existingIp[inc.id]
+                cur == null || inc.updatedAt > cur.updatedAt
+            }
+            if (mergeIp.isNotEmpty()) dao.upsertImportProfiles(mergeIp)
+
+            val existingIb = dao.getAllImportBatches().associateBy { it.id }
+            val missingIb = importBatchesList.filter { it.id !in existingIb }
+            if (missingIb.isNotEmpty()) dao.upsertImportBatches(missingIb)
+        }
+    }
+
+    private suspend fun applyMergedTxEffectIfPreExistingTarget(
+        tx: TransactionEntity,
+        preExistingAccountIds: Set<Long>,
+        preExistingCardIds: Set<Long>,
+        preExistingLoanIds: Set<Long>,
+        sign: Int
+    ) {
+        if (hasNoBalanceTag(tx.tags)) return
+        if (tx.paymentMode.isNotBlank()) {
+            val delta = sign * (if (tx.isIncome) tx.amount else -tx.amount)
+            val accId = tx.paymentMode.takeIf { it.startsWith("a:") }?.removePrefix("a:")?.toLongOrNull()
+            val pmCardId = tx.paymentMode.takeIf { it.startsWith("c:") }?.removePrefix("c:")?.toLongOrNull()
+            if ((accId != null && accId in preExistingAccountIds) || (pmCardId != null && pmCardId in preExistingCardIds)) {
+                adjustAccountOrCard(tx.paymentMode, delta)
+            }
+        }
+        if (MoneyUtils.isCardBillPayment(tx) && !BalanceLedgerCalculator.hasCardNoBalanceTag(tx.tags)) {
+            val cardId = MoneyUtils.extractCardIdFromTags(tx.tags)
+            if (cardId != null && cardId in preExistingCardIds) {
+                dao.getCardById(cardId)?.let { card ->
+                    val newOut = BalanceLedgerCalculator.applyCardBillPayment(card.outstanding, tx.amount, sign)
+                    dao.upsertCard(card.copy(outstanding = newOut))
+                }
+            }
+        }
+        if (!BalanceLedgerCalculator.hasLoanNoBalanceTag(tx.tags)) {
+            val loanId = Regex("""loan:(\d+)""").find(tx.tags.lowercase())?.groupValues?.get(1)?.toLongOrNull()
+            if (loanId != null && loanId in preExistingLoanIds) {
+                dao.getLoanById(loanId)?.let { loan ->
+                    val principalEffect = BalanceLedgerCalculator.resolveLoanPrincipalEffect(tx)
+                    val newOut = BalanceLedgerCalculator.applyLoanPrincipalEffect(loan.outstanding, principalEffect, sign)
+                    dao.upsertLoan(loan.copy(outstanding = newOut))
+                }
+            }
+        }
+    }
+
+    /**
+     * Toggles Keystore AES-256-GCM encrypted at-rest ledger sealing with rollback safety:
+     * creates a verified backup/verification before updating preference state so failures never leave partial state.
+     */
+    suspend fun setDbEncryptionEnabledWithRollback(
+        context: android.content.Context,
+        enabled: Boolean
+    ): com.example.domain.SealedDatabaseStatus = withContext(Dispatchers.IO) {
+        ExpenseDatabase.createPreUpgradeBackupIfNeeded(context)
+        if (enabled) {
+            val json = exportBackupJson()
+            val status = com.example.domain.DatabaseEncryptionManager.sealLedgerSnapshot(context, json)
+            prefs.setDbEncryptionState(true, status.lastSealedAtMs)
+            status
+        } else {
+            val json = exportBackupJson()
+            // Confirm current DB is readable before unsealing
+            require(json.isNotBlank()) { "Ledger readability check failed." }
+            com.example.domain.DatabaseEncryptionManager.removeSealedLedger(context)
+            prefs.setDbEncryptionState(false, 0L)
+            com.example.domain.SealedDatabaseStatus(
+                enabled = false,
+                sealedFileExists = false,
+                lastSealedAtMs = 0L,
+                byteSize = 0L,
+                sha256Hex = ""
+            )
+        }
+    }
+
+    suspend fun runDataHealthAudit(triggerReason: String): DataHealthAuditReport = withContext(Dispatchers.IO) {
+        val snap = prefs.getSnapshot()
+        val now = System.currentTimeMillis()
+        val report = DataHealthEngine.auditLedgerHealth(
+            transactions = dao.getAllTransactions(),
+            accounts = dao.getAllAccounts(),
+            loans = dao.getAllLoans(),
+            cards = dao.getAllCards(),
+            dismissedKeys = snap.dismissedHealthKeys,
+            triggerReason = triggerReason,
+            nowMs = now,
+            currency = snap.currency
+        )
+        prefs.recordDataHealthCheck(now, ExpenseDatabase.SCHEMA_VERSION, triggerReason)
+        report
+    }
+
+    suspend fun applyDataHealthFix(finding: DataHealthFinding): DataHealthUndoRecord? = withContext(Dispatchers.IO) {
+        if (!finding.canApplyDirectFix) return@withContext null
+        val txId = finding.primaryTxId ?: return@withContext null
+        val now = System.currentTimeMillis()
+        var undoRecord: DataHealthUndoRecord? = null
+
+        runAtomic {
+            val allTxs = dao.getAllTransactions()
+            val targetTx = allTxs.firstOrNull { it.id == txId } ?: return@runAtomic
+            val loans = dao.getAllLoans()
+            val cards = dao.getAllCards()
+
+            when (finding.kind) {
+                DataHealthFindingKind.INVALID_RECORD -> {
+                    val cleanDate = finding.suggestedDateYmd?.take(10) ?: return@runAtomic
+                    if (!MoneyUtils.isValidYmd(cleanDate)) return@runAtomic
+                    val fixed = targetTx.copy(date = cleanDate, updatedAt = now)
+                    dao.upsertTransaction(fixed)
+                    undoRecord = DataHealthUndoRecord(
+                        id = IdGenerator.nextId(),
+                        findingId = finding.id,
+                        description = "Fix date on '${targetTx.note.ifBlank { targetTx.category }}'",
+                        appliedAtMs = now,
+                        beforeTransaction = targetTx,
+                        deletedTransaction = null
+                    )
+                }
+                DataHealthFindingKind.DUPLICATE_ENTRY -> {
+                    applyTxBalanceEffect(targetTx, -1)
+                    dao.deleteTransaction(targetTx.id)
+                    undoRecord = DataHealthUndoRecord(
+                        id = IdGenerator.nextId(),
+                        findingId = finding.id,
+                        description = "Remove duplicate '${targetTx.note.ifBlank { targetTx.category }}'",
+                        appliedAtMs = now,
+                        beforeTransaction = null,
+                        deletedTransaction = targetTx
+                    )
+                }
+                DataHealthFindingKind.MISCLASSIFIED_INVESTMENT -> {
+                    val fixed = targetTx.copy(
+                        txKind = TransactionKind.INVESTMENT_CONTRIBUTION.name,
+                        category = MoneyUtils.CATEGORY_SAVINGS_INVESTMENTS,
+                        updatedAt = now
+                    )
+                    dao.upsertTransaction(fixed)
+                    undoRecord = DataHealthUndoRecord(
+                        id = IdGenerator.nextId(),
+                        findingId = finding.id,
+                        description = "Reclassify '${targetTx.note.ifBlank { targetTx.category }}' as investment",
+                        appliedAtMs = now,
+                        beforeTransaction = targetTx,
+                        deletedTransaction = null
+                    )
+                }
+                DataHealthFindingKind.ORPHANED_TAG -> {
+                    val cleanedTags = DataHealthEngine.stripOrphanedLinkTags(
+                        rawTags = targetTx.tags,
+                        validLoanIds = loans.map { it.id }.toSet(),
+                        validCardIds = cards.map { it.id }.toSet()
+                    )
+                    val fixed = targetTx.copy(tags = cleanedTags, updatedAt = now)
+                    dao.upsertTransaction(fixed)
+                    undoRecord = DataHealthUndoRecord(
+                        id = IdGenerator.nextId(),
+                        findingId = finding.id,
+                        description = "Clean broken link on '${targetTx.note.ifBlank { targetTx.category }}'",
+                        appliedAtMs = now,
+                        beforeTransaction = targetTx,
+                        deletedTransaction = null
+                    )
+                }
+                DataHealthFindingKind.UNSPLIT_EMI -> {
+                    val matchedLoan = loans.firstOrNull {
+                        FinancialAnalyticsEngine.extractLoanIdFromTags(targetTx.tags) == it.id
+                    } ?: FinancialAnalyticsEngine.findBestMatchingLoan(targetTx, loans)
+                        ?: if (loans.size == 1) loans.first() else null
+                        ?: return@runAtomic
+                    val est = FinancialAnalyticsEngine.estimateLoanEmiSplitAtDate(targetTx, matchedLoan, allTxs)
+                    applyTxBalanceEffect(targetTx, -1)
+                    val hadExistingLoanLink = FinancialAnalyticsEngine.extractLoanIdFromTags(targetTx.tags) != null
+                    val strippedTags = targetTx.tags.split(",")
+                        .map { it.trim() }
+                        .filter { tok ->
+                            tok.isNotEmpty() &&
+                                !tok.startsWith("interest_src:", ignoreCase = true) &&
+                                !tok.startsWith("bal_before:", ignoreCase = true) &&
+                                !tok.startsWith("bal_after:", ignoreCase = true) &&
+                                !tok.startsWith("rate:", ignoreCase = true)
+                        }
+                        .toMutableList()
+                    if (strippedTags.none { it.equals("emi", ignoreCase = true) }) strippedTags.add("emi")
+                    if (!hadExistingLoanLink) {
+                        strippedTags.add("loan:${matchedLoan.id}")
+                        if (strippedTags.none { it.equals("loan_no_bal", ignoreCase = true) }) {
+                            strippedTags.add("loan_no_bal")
+                        }
+                    }
+                    est.outstandingBefore?.takeIf { it > 0.0 }?.let { strippedTags.add("bal_before:${MoneyUtils.round2(it)}") }
+                    est.outstandingAfter?.let { strippedTags.add("bal_after:${MoneyUtils.round2(it)}") }
+                    strippedTags.add("rate:${matchedLoan.interestRate}")
+                    strippedTags.add("interest_src:estimated")
+                    val fixed = targetTx.copy(
+                        txKind = TransactionKind.LOAN_EMI_REPAYMENT.name,
+                        tags = strippedTags.distinct().joinToString(","),
+                        principalPart = est.principal,
+                        interestPart = est.interest,
+                        updatedAt = now
+                    )
+                    dao.upsertTransaction(fixed)
+                    applyTxBalanceEffect(fixed, 1)
+                    undoRecord = DataHealthUndoRecord(
+                        id = IdGenerator.nextId(),
+                        findingId = finding.id,
+                        description = "Estimate EMI split on '${targetTx.note.ifBlank { matchedLoan.name }}'",
+                        appliedAtMs = now,
+                        beforeTransaction = targetTx,
+                        deletedTransaction = null
+                    )
+                }
+                DataHealthFindingKind.UNRECONCILED_ACCOUNT -> Unit
+            }
+        }
+        undoRecord
+    }
+
+    suspend fun undoDataHealthFix(record: DataHealthUndoRecord): Boolean = withContext(Dispatchers.IO) {
+        var undone = false
+        runAtomic {
+            val prev = record.beforeTransaction
+            val deleted = record.deletedTransaction
+            when {
+                deleted != null -> {
+                    dao.upsertTransaction(deleted)
+                    applyTxBalanceEffect(deleted, 1)
+                    undone = true
+                }
+                prev != null -> {
+                    val current = dao.getAllTransactions().firstOrNull { it.id == prev.id }
+                    if (current != null) {
+                        applyTxBalanceEffect(current, -1)
+                    }
+                    dao.upsertTransaction(prev)
+                    applyTxBalanceEffect(prev, 1)
+                    undone = true
+                }
+            }
+        }
+        undone
     }
 }

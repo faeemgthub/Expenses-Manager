@@ -8,6 +8,10 @@ import com.example.BuildConfig
 import com.example.data.*
 import com.example.domain.AppUpdateInfo
 import com.example.domain.AppUpdateManager
+import com.example.domain.DataHealthAuditReport
+import com.example.domain.DataHealthEngine
+import com.example.domain.DataHealthFinding
+import com.example.domain.DataHealthUndoRecord
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.GoogleDriveSyncManager
 import com.example.domain.InsuranceUtils
@@ -178,10 +182,26 @@ data class ExpenseUiState(
     val vaultAssets: List<VaultAsset> = emptyList(),
     val vaultLiabilities: List<VaultLiability> = emptyList(),
     val netWorthBreakdown: NetWorthBreakdown = NetWorthBreakdown.EMPTY,
-    val dismissedDuplicateKeys: Set<String> = emptySet()
+    val dismissedDuplicateKeys: Set<String> = emptySet(),
+    val dataHealthUndoStack: List<DataHealthUndoRecord> = emptyList()
 ) {
     val currency: String get() = prefs.currency
     val hideBalances: Boolean get() = prefs.hideBalances
+
+    fun dataHealthAudit(nowMs: Long = System.currentTimeMillis()): DataHealthAuditReport {
+        val lastChecked = prefs.lastDataHealthCheckAtMs
+        val effectiveTime = if (lastChecked > 0L) lastChecked else nowMs
+        return DataHealthEngine.auditLedgerHealth(
+            transactions = transactions,
+            accounts = accounts,
+            loans = loans,
+            cards = cards,
+            dismissedKeys = prefs.dismissedHealthKeys + dismissedDuplicateKeys,
+            triggerReason = prefs.lastDataHealthTrigger.ifBlank { "Live check" },
+            nowMs = effectiveTime,
+            currency = currency
+        )
+    }
 
     /** Single shared period summary used by Home, Activity, Reports, and PDF. */
     fun periodSummary(year: Int = viewYear, month: Int = viewMonth): PeriodFinancialSummary {
@@ -664,6 +684,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _pinError = MutableStateFlow("")
     private val _isInitialized = MutableStateFlow(false)
     private val _dismissedDuplicateKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _dataHealthUndoStack = MutableStateFlow<List<DataHealthUndoRecord>>(emptyList())
 
     private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
     private val _isCheckingUpdate = MutableStateFlow(false)
@@ -816,7 +837,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val investments: List<VaultInvestment>,
         val assets: List<VaultAsset>,
         val liabilities: List<VaultLiability>,
-        val dismissedDupKeys: Set<String>
+        val dismissedDupKeys: Set<String>,
+        val undoStack: List<DataHealthUndoRecord>
     )
 
     private val vaultNetWorthFlow: Flow<VaultNetWorthBundle> = combine(
@@ -824,9 +846,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         vaultRepo.investmentsFlow,
         vaultRepo.assetsFlow,
         vaultRepo.liabilitiesFlow,
-        _dismissedDuplicateKeys
-    ) { vb, vi, va, vl, dd ->
-        VaultNetWorthBundle(vb, vi, va, vl, dd)
+        combine(_dismissedDuplicateKeys, _dataHealthUndoStack) { dd, undo -> dd to undo }
+    ) { vb, vi, va, vl, healthPair ->
+        VaultNetWorthBundle(vb, vi, va, vl, healthPair.first, healthPair.second)
     }
 
     val uiState: StateFlow<ExpenseUiState> = combine(
@@ -892,7 +914,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             vaultAssets = vn.assets,
             vaultLiabilities = vn.liabilities,
             netWorthBreakdown = nwBreakdown,
-            dismissedDuplicateKeys = vn.dismissedDupKeys
+            dismissedDuplicateKeys = vn.dismissedDupKeys,
+            dataHealthUndoStack = vn.undoStack
         )
     }.stateIn(
         scope = viewModelScope,
@@ -913,8 +936,20 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             _isInitialized.value = true
             TodaySpendWidgetProvider.updateAllWidgets(getApplication())
             if (prefs.recurringRemindersEnabled) {
-                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.scheduleNextDailyCheck(
+                    getApplication(),
+                    prefs.recurringReminderHour,
+                    prefs.exactAlarmPreferred
+                )
                 RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
+            }
+            val autoTrigger = DataHealthEngine.shouldRunAutoHealthCheck(
+                lastCheckedAtMs = prefs.lastDataHealthCheckAtMs,
+                lastDbVersion = prefs.lastDataHealthDbVersion,
+                currentDbVersion = ExpenseDatabase.SCHEMA_VERSION
+            )
+            if (autoTrigger != null) {
+                runCatching { repo.runDataHealthAudit(autoTrigger) }
             }
         }
         startAutoDriveSyncObserver()
@@ -1006,6 +1041,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                         return@collect
                     }
                     val snap = prefsRepo.getSnapshot()
+                    if (snap.dbEncryptionEnabled) {
+                        runCatching {
+                            val json = repo.exportBackupJson()
+                            val status = com.example.domain.DatabaseEncryptionManager.sealLedgerSnapshot(getApplication(), json)
+                            prefsRepo.setDbEncryptionState(true, status.lastSealedAtMs)
+                        }
+                    }
                     if (snap.autoDriveSync && snap.driveSyncUri.isNotBlank()) {
                         syncToDriveNow(silent = true)
                     }
@@ -1137,6 +1179,22 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 if (enabled) "Screen capture protection enabled"
                 else "Screen capture protection disabled"
             )
+        }
+    }
+
+    fun setDbEncryptionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val res = runCatching {
+                repo.setDbEncryptionEnabledWithRollback(getApplication(), enabled)
+            }
+            res.onSuccess {
+                showToast(
+                    if (enabled) "Database sealed at rest with AES-256 Keystore"
+                    else "At-rest ledger seal removed safely"
+                )
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not toggle database encryption")
+            }
         }
     }
 
@@ -1441,7 +1499,55 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissDuplicateGroup(groupKey: String) {
         _dismissedDuplicateKeys.value = _dismissedDuplicateKeys.value + groupKey
+        viewModelScope.launch {
+            prefsRepo.dismissDataHealthKey("dup_$groupKey")
+        }
         showToast("Marked entries as intentional — kept both")
+    }
+
+    fun runDataHealthCheckNow() {
+        viewModelScope.launch {
+            val report = repo.runDataHealthAudit("Manual check")
+            showToast(
+                if (report.isHealthy) "Data Health clean (${report.invariantsPassed}/${report.invariantsChecked} checks passed)"
+                else "Data Health found ${report.issueCount} item(s) to review"
+            )
+        }
+    }
+
+    fun applyDataHealthFix(finding: DataHealthFinding) {
+        viewModelScope.launch {
+            val undoRecord = repo.applyDataHealthFix(finding)
+            if (undoRecord != null) {
+                _dataHealthUndoStack.value = (_dataHealthUndoStack.value + undoRecord).takeLast(10)
+                repo.runDataHealthAudit("Post-fix verification")
+                showToast("Applied: ${undoRecord.description} (Undo available)")
+            } else {
+                showToast("No changes applied")
+            }
+        }
+    }
+
+    fun undoLastDataHealthFix() {
+        val stack = _dataHealthUndoStack.value
+        val latest = stack.lastOrNull() ?: return
+        viewModelScope.launch {
+            val ok = repo.undoDataHealthFix(latest)
+            if (ok) {
+                _dataHealthUndoStack.value = stack.dropLast(1)
+                repo.runDataHealthAudit("Undo fix")
+                showToast("Undid: ${latest.description}")
+            } else {
+                showToast("Could not undo fix")
+            }
+        }
+    }
+
+    fun dismissDataHealthFinding(findingId: String) {
+        viewModelScope.launch {
+            prefsRepo.dismissDataHealthKey(findingId)
+            showToast("Dismissed finding")
+        }
     }
 
     fun recordNetWorthSnapshot() {
@@ -1859,7 +1965,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             )
             val prefs = prefsRepo.getSnapshot()
             if (prefs.recurringRemindersEnabled) {
-                RecurringReminderManager.scheduleNextDailyCheck(getApplication(), prefs.recurringReminderHour)
+                RecurringReminderManager.scheduleNextDailyCheck(
+                    getApplication(),
+                    prefs.recurringReminderHour,
+                    prefs.exactAlarmPreferred
+                )
                 RecurringReminderManager.checkAndNotifyDueRecurring(getApplication())
             }
             val toastMsg = when {
@@ -1999,6 +2109,20 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setExactAlarmPreferred(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setExactAlarmPreferred(enabled)
+            RecurringReminderManager.rescheduleAllReminders(getApplication())
+            val granted = RecurringReminderManager.canScheduleExactAlarms(getApplication())
+            val msg = when {
+                enabled && granted -> "Exact-time reminder alarms active"
+                enabled -> "Exact alarms opted in — allow Alarms & reminders in Settings"
+                else -> "Using battery-friendly inexact reminder alarms"
+            }
+            showToast(msg)
+        }
+    }
+
     fun triggerTestRecurringReminder() {
         viewModelScope.launch {
             val count = RecurringReminderManager.checkAndNotifyDueRecurring(
@@ -2035,14 +2159,24 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun restoreBackup(payload: String, passphrase: String, onSuccess: () -> Unit) {
+    fun restoreBackup(
+        payload: String,
+        passphrase: String,
+        mode: com.example.data.BackupRestoreMode = com.example.data.BackupRestoreMode.REPLACE_ALL,
+        onSuccess: () -> Unit
+    ) {
         viewModelScope.launch {
             try {
-                repo.restoreEncryptedBackup(payload, passphrase)
-                showToast("Backup restored")
+                repo.restoreEncryptedBackup(payload, passphrase, mode)
+                val report = repo.runDataHealthAudit("Post-restore check")
+                val modeLabel = if (mode == com.example.data.BackupRestoreMode.MERGE_NEWER) "merged" else "restored"
+                showToast(
+                    if (report.isHealthy) "Backup $modeLabel · Data Health OK"
+                    else "Backup $modeLabel · ${report.issueCount} health item(s) flagged"
+                )
                 onSuccess()
-            } catch (_: Exception) {
-                showToast("Wrong passphrase or damaged backup")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Wrong passphrase or damaged backup")
             }
         }
     }
@@ -2362,7 +2496,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 } else if (raw.startsWith("{")) {
                     suppressNextAutoSync = true
                     repo.restoreBackupJson(raw)
-                    showToast("Restored from Google Drive")
+                    val report = repo.runDataHealthAudit("Post-restore check")
+                    showToast(
+                        if (report.isHealthy) "Restored from Google Drive · Data Health OK"
+                        else "Restored · ${report.issueCount} health item(s) flagged"
+                    )
                     delay(3000L)
                     suppressNextAutoSync = false
                 } else {

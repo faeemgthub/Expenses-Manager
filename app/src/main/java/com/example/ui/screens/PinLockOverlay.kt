@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -24,7 +27,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.BiometricAuthHelper
+import com.example.ui.components.MoneyTextField
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.theme.LocalMoneyColors
 import kotlinx.coroutines.delay
@@ -99,7 +104,7 @@ fun PinLockOverlay(
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "Enter PIN",
+                text = stringResource(R.string.pin_enter_title),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -152,7 +157,7 @@ fun PinLockOverlay(
             )
             Spacer(modifier = Modifier.height(8.dp))
             PrimaryActionButton(
-                text = if (isLockedOut) "Locked (${remainingLockoutSeconds}s)" else "Unlock",
+                text = if (isLockedOut) "Locked (${remainingLockoutSeconds}s)" else stringResource(R.string.pin_unlock_btn),
                 enabled = !isLockedOut,
                 onClick = {
                     onUnlock(pin)
@@ -173,9 +178,9 @@ fun PinLockOverlay(
                         .heightIn(min = 48.dp)
                         .testTag("pin_biometric_button")
                 ) {
-                    Icon(Icons.Rounded.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = stringResource(R.string.pin_use_biometrics), modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Use Biometrics", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.pin_use_biometrics), fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -185,9 +190,9 @@ fun PinLockOverlay(
                     .heightIn(min = 48.dp)
                     .testTag("pin_forgot_button")
             ) {
-                Icon(Icons.Rounded.LockReset, contentDescription = "Forgot PIN", modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.LockReset, contentDescription = stringResource(R.string.pin_forgot_reset), modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Forgot PIN? Reset safely")
+                Text(stringResource(R.string.pin_forgot_reset))
             }
         }
     }
@@ -234,26 +239,129 @@ fun PinLockOverlay(
 fun ExportTextSheetContent(
     title: String,
     text: String,
-    onSaveFile: () -> Unit,
-    onShare: () -> Unit,
-    onCopy: () -> Unit,
+    defaultFileName: String = "",
+    alreadyEncrypted: Boolean = false,
+    onSaveFile: (finalText: String, finalFileName: String) -> Unit,
+    onShare: (finalText: String, finalFileName: String) -> Unit,
+    onCopy: (finalText: String) -> Unit,
     onClose: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
+    var protectWithPassword by remember(alreadyEncrypted) { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf("") }
+
+    fun resolveExportPayload(): Pair<String, String>? {
+        if (alreadyEncrypted || !protectWithPassword) {
+            errorMsg = ""
+            return text to defaultFileName
+        }
+        val clean = password.trim()
+        if (clean.length < com.example.domain.ExportEncryptionManager.MIN_PASSWORD_LENGTH) {
+            errorMsg = "Use at least ${com.example.domain.ExportEncryptionManager.MIN_PASSWORD_LENGTH} characters."
+            return null
+        }
+        if (clean != confirmPassword.trim()) {
+            errorMsg = "Passwords do not match."
+            return null
+        }
+        errorMsg = ""
+        val encrypted = com.example.domain.ExportEncryptionManager.encryptTextExport(text, clean)
+        val encName = if (defaultFileName.isNotBlank()) "${defaultFileName}.enc.txt" else "protected-export.enc.txt"
+        return encrypted to encName
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (alreadyEncrypted) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = mc.income.copy(alpha = 0.14f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = mc.income, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "AES-256 encrypted backup archive with SHA-256 verification.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mc.income,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = mc.surfacePill,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.export_protection_title), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(
+                            selected = protectWithPassword,
+                            onClick = { protectWithPassword = true; errorMsg = "" },
+                            label = { Text(stringResource(R.string.export_protect_aes)) },
+                            modifier = Modifier.weight(1f).testTag("export_protect_aes_chip")
+                        )
+                        FilterChip(
+                            selected = !protectWithPassword,
+                            onClick = { protectWithPassword = false; errorMsg = "" },
+                            label = { Text(stringResource(R.string.export_unencrypted)) },
+                            modifier = Modifier.weight(1f).testTag("export_unencrypted_chip")
+                        )
+                    }
+                    if (!protectWithPassword) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = mc.warning.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.export_unencrypted_warning),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mc.warning,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        MoneyTextField(
+                            value = password,
+                            onValueChange = { password = it; errorMsg = "" },
+                            label = "Export passphrase (8+ characters)",
+                            isPassword = true
+                        )
+                        MoneyTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it; errorMsg = "" },
+                            label = "Confirm passphrase",
+                            isPassword = true
+                        )
+                    }
+                    if (errorMsg.isNotEmpty()) {
+                        Text(errorMsg, color = mc.danger, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
         TextField(
             value = text,
             onValueChange = {},
             readOnly = true,
-            minLines = 5,
-            maxLines = 8,
+            minLines = 4,
+            maxLines = 6,
             shape = RoundedCornerShape(16.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = mc.surfacePill,
@@ -263,21 +371,25 @@ fun ExportTextSheetContent(
             ),
             modifier = Modifier.fillMaxWidth()
         )
-        PrimaryActionButton(text = "Download / Save file", onClick = onSaveFile)
+        PrimaryActionButton(
+            text = if (!alreadyEncrypted && protectWithPassword) "Save Encrypted File" else "Download / Save file",
+            onClick = { resolveExportPayload()?.let { (txt, name) -> onSaveFile(txt, name) } }
+        )
         OutlinedButton(
-            onClick = onShare,
+            onClick = { resolveExportPayload()?.let { (txt, name) -> onShare(txt, name) } },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         ) {
-            Text("Share")
+            Text(if (!alreadyEncrypted && protectWithPassword) "Share Encrypted File" else "Share")
         }
         OutlinedButton(
-            onClick = onCopy,
+            onClick = { resolveExportPayload()?.let { (txt, _) -> onCopy(txt) } },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         ) {
-            Text("Copy text")
+            Text(if (!alreadyEncrypted && protectWithPassword) "Copy Encrypted Text" else "Copy text")
         }
         TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
-            Text("Close", color = mc.mutedText)
+            Text(stringResource(R.string.action_close), color = mc.mutedText)
         }
     }
 }
+

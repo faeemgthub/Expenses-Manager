@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   quality:
-    name: Lint & Full Unit Test Suite
+    name: Detekt, Lint & Full Unit Test Suite
     runs-on: ubuntu-latest
 
     steps:
@@ -37,6 +37,15 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Run Detekt static analysis
+        run: ./gradlew :app:detekt --no-daemon --stacktrace
+
+      - name: Run Localization parity check
+        run: |
+          if [ -f scripts/check_localization.py ]; then
+            python3 scripts/check_localization.py
+          fi
+
       - name: Run full unit & Robolectric UI test suite
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
@@ -54,7 +63,6 @@ jobs:
   instrumentation-tests:
     name: Android Emulator Instrumentation Tests
     runs-on: ubuntu-latest
-    continue-on-error: true
 
     steps:
       - name: Checkout repository
@@ -83,14 +91,16 @@ jobs:
           script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
 
   build:
-    name: Build & Publish Signed Release APK
-    needs: [ quality ]
+    name: Build, Verify & Publish Signed Release APK
+    needs: [ quality, instrumentation-tests ]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with commit history
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -133,15 +143,30 @@ jobs:
           echo "sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
           echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
 
-      - name: Compute auto-incrementing version metadata
+      - name: Compute & validate monotonically increasing versionCode
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          PREV_VERSION_CODE=0
+          PREV_COMMIT_SHA=""
+          if gh release download latest -p update-manifest.json -O prev-manifest.json >/dev/null 2>&1; then
+            PREV_VERSION_CODE=$(python3 -c 'import json; d=json.load(open("prev-manifest.json")); print(int(d.get("versionCode", 0)))')
+            PREV_COMMIT_SHA=$(python3 -c 'import json; d=json.load(open("prev-manifest.json")); print(d.get("commitSha", ""))')
+            rm -f prev-manifest.json
+          fi
+          CANDIDATE_CODE=$((100 + GITHUB_RUN_NUMBER))
+          if [ "$CANDIDATE_CODE" -le "$PREV_VERSION_CODE" ]; then
+            echo "::error::Computed versionCode ($CANDIDATE_CODE) is not strictly greater than previous release versionCode ($PREV_VERSION_CODE)."
+            exit 1
+          fi
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           SHORT_SHA="${GITHUB_SHA::7}"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${CANDIDATE_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "prev_version_code=${PREV_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "prev_commit_sha=${PREV_COMMIT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Build Signed Release APK (arm64-v8a, R8 minified)
         id: apk
@@ -158,37 +183,106 @@ jobs:
             --no-daemon --stacktrace
           cp app/build/outputs/apk/release/app-release.apk ExpenseManager.apk
           APK_SHA256=$(sha256sum ExpenseManager.apk | awk '{print toupper($1)}')
+          echo "${APK_SHA256}  ExpenseManager.apk" > ExpenseManager.apk.sha256
           echo "Release APK SHA256: ${APK_SHA256}"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Generate in-app update manifest
+      - name: Verify Signed APK with apksigner & aapt2
+        env:
+          EXPECTED_SIGNING_SHA256: ${{ steps.sign.outputs.sha256 }}
+          EXPECTED_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          PREV_VERSION_CODE: ${{ steps.meta.outputs.prev_version_code }}
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR=$(ls -1d "${SDK_ROOT}/build-tools/"* | sort -V | tail -n 1)
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
+          if [ ! -x "$APKSIGNER" ] || [ ! -x "$AAPT2" ]; then
+            echo "::error::Could not locate apksigner or aapt2 in ${BUILD_TOOLS_DIR}."
+            exit 1
+          fi
+
+          # 1. Verify signature and extract certificate SHA-256
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs ExpenseManager.apk)
+          echo "$VERIFY_OUT"
+          ACTUAL_SHA256=$(echo "$VERIFY_OUT" | awk '/Signer #1 certificate SHA-256 digest:/ {print toupper($NF); exit}')
+          EXPECTED_NORM=$(echo "$EXPECTED_SIGNING_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          if [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_NORM" ]; then
+            echo "::error::APK signing certificate SHA-256 mismatch! Expected $EXPECTED_NORM, got $ACTUAL_SHA256."
+            exit 1
+          fi
+
+          # 2. Verify debuggable is false and versionCode > previous release
+          BADGING_OUT=$("$AAPT2" dump badging ExpenseManager.apk)
+          if echo "$BADGING_OUT" | grep -q "application-debuggable"; then
+            echo "::error::Release APK must NOT be debuggable (application-debuggable flag found)."
+            exit 1
+          fi
+          ACTUAL_VCODE=$(echo "$BADGING_OUT" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          if [ -z "$ACTUAL_VCODE" ] || [ "$ACTUAL_VCODE" != "$EXPECTED_VERSION_CODE" ] || [ "$ACTUAL_VCODE" -le "$PREV_VERSION_CODE" ]; then
+            echo "::error::APK versionCode validation failed. actual=$ACTUAL_VCODE expected=$EXPECTED_VERSION_CODE prev=$PREV_VERSION_CODE"
+            exit 1
+          fi
+          echo "Verified ExpenseManager.apk: SHA256=$ACTUAL_SHA256, debuggable=false, versionCode=$ACTUAL_VCODE (> $PREV_VERSION_CODE)."
+
+      - name: Generate in-app update manifest & commit-based release notes
+        id: notes
         env:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           SIGNING_SHA256: ${{ steps.sign.outputs.sha256 }}
           APK_SHA256: ${{ steps.apk.outputs.apk_sha256 }}
+          PREV_COMMIT_SHA: ${{ steps.meta.outputs.prev_commit_sha }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
           python3 - <<'PY'
-          import json, os, datetime
+          import json, os, datetime, subprocess
+
+          prev_sha = os.environ.get("PREV_COMMIT_SHA", "").strip()
+          log_cmd = ["git", "log", "--pretty=format:- %s (%h)", "-n", "20"]
+          if prev_sha:
+              check = subprocess.run(["git", "cat-file", "-e", f"{prev_sha}^{{commit}}"], capture_output=True)
+              if check.returncode == 0:
+                  log_cmd = ["git", "log", "--pretty=format:- %s (%h)", f"{prev_sha}..HEAD"]
+          commits_out = subprocess.check_output(log_cmd, text=True).strip() or "- Maintenance and stability release"
+
+          short_key = os.environ.get("SIGNING_SHA256", "")[:17]
+          apk_sha = os.environ.get("APK_SHA256", "")
+          notes_md = (
+              f"### Expense Manager v{os.environ['VERSION_NAME']} (build {os.environ['VERSION_CODE']})\n\n"
+              f"- **Commit**: `{os.environ['SHORT_SHA']}`\n"
+              f"- **ABI**: `arm64-v8a` (R8 minified, non-debuggable)\n"
+              f"- **Signing Cert SHA-256**: `{short_key}...`\n"
+              f"- **APK SHA-256**: `{apk_sha}`\n\n"
+              f"#### Changes\n{commits_out}\n"
+          )
+          with open("RELEASE_NOTES.md", "w", encoding="utf-8") as f:
+              f.write(notes_md)
+
           msg = (os.environ.get("COMMIT_MSG") or "Latest release build from GitHub").splitlines()[0][:140]
           manifest = {
-              "versionCode": int("${{ steps.meta.outputs.version_code }}"),
-              "versionName": "${{ steps.meta.outputs.version_name }}",
-              "commitSha": "${{ steps.meta.outputs.short_sha }}",
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "commitSha": os.environ["SHORT_SHA"],
               "commitMessage": msg,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "apkName": "ExpenseManager.apk",
               "signingSha256": os.environ.get("SIGNING_SHA256", ""),
-              "apkSha256": os.environ.get("APK_SHA256", "")
+              "apkSha256": apk_sha
           }
           with open("update-manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
           PY
 
-      - name: Upload Release APK artifact
+      - name: Upload Release APK & Checksum artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ExpenseManager-Release-APK
-          path: ExpenseManager.apk
+          path: |
+            ExpenseManager.apk
+            ExpenseManager.apk.sha256
+            RELEASE_NOTES.md
           if-no-files-found: error
 
       - name: Upload R8 ProGuard mapping artifact
@@ -198,20 +292,17 @@ jobs:
           path: app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
 
-      - name: Publish Release APK & Update Manifest to Latest Release
-        continue-on-error: true
+      - name: Publish Release APK, Checksum & Manifest to Latest Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          SHORT_KEY=$(echo "${{ steps.sign.outputs.sha256 }}" | cut -c1-17)
-          NOTES="Signed Release v${{ steps.meta.outputs.version_name }} (build ${{ steps.meta.outputs.version_code }}, commit ${{ steps.meta.outputs.short_sha }}, arm64-v8a, key ${SHORT_KEY})."
           if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "Expense Manager v${{ steps.meta.outputs.version_name }}" --notes "$NOTES"
-            gh release upload latest ExpenseManager.apk update-manifest.json --clobber
+            gh release edit latest --title "Expense Manager v${{ steps.meta.outputs.version_name }}" --notes-file RELEASE_NOTES.md
+            gh release upload latest ExpenseManager.apk ExpenseManager.apk.sha256 update-manifest.json --clobber
           else
-            gh release create latest ExpenseManager.apk update-manifest.json \
+            gh release create latest ExpenseManager.apk ExpenseManager.apk.sha256 update-manifest.json \
               --title "Expense Manager v${{ steps.meta.outputs.version_name }}" \
-              --notes "$NOTES"
+              --notes-file RELEASE_NOTES.md
           fi
 
       - name: Shred temporary release keystore

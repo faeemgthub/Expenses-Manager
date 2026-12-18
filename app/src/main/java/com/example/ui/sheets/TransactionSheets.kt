@@ -34,6 +34,7 @@ import com.example.data.TransactionEntity
 import com.example.data.TransferEntity
 import com.example.domain.FinancialAnalyticsEngine
 import com.example.domain.MoneyUtils
+import com.example.domain.QuickTextEntryParser
 import com.example.domain.TransactionKind
 import com.example.ui.ExpenseUiState
 import com.example.ui.components.*
@@ -196,7 +197,7 @@ fun AddEditTransactionSheetContent(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { mode = m }
                             .testTag("mode_${m.name.lowercase()}"),
@@ -245,6 +246,9 @@ fun AddEditTransactionSheetContent(
                         onDismiss()
                     },
                     onQuickAddCard = onQuickAddCard,
+                    onSwitchIncomeMode = { targetIncome ->
+                        mode = if (targetIncome) AddSheetMode.INCOME else AddSheetMode.EXPENSE
+                    },
                     onDismiss = onDismiss
                 )
             }
@@ -293,6 +297,7 @@ private fun ExpenseIncomeForm(
     onDuplicate: (TransactionEntity) -> Unit,
     onDelete: (TransactionEntity) -> Unit,
     onQuickAddCard: () -> Unit,
+    onSwitchIncomeMode: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val mc = LocalMoneyColors.current
@@ -367,6 +372,65 @@ private fun ExpenseIncomeForm(
                 }
             }
             out
+        }
+    }
+
+    if (editing == null) {
+        var quickText by remember { mutableStateOf("") }
+        val applyQuickText: () -> Unit = {
+            val parsed = QuickTextEntryParser.parse(
+                raw = quickText,
+                categories = uiState.categories,
+                rules = uiState.rules,
+                accounts = uiState.accounts,
+                cards = uiState.cards
+            )
+            if (parsed != null) {
+                parsed.amount?.let { amt ->
+                    amountExpr = if (amt % 1.0 == 0.0) amt.toLong().toString() else amt.toString()
+                }
+                if (parsed.note.isNotBlank()) note = parsed.note
+                parsed.categoryName?.let { cat ->
+                    if (uiState.categories.any { it.name == cat }) selectedCategory = cat
+                }
+                if (parsed.tags.isNotBlank()) {
+                    tags = parsed.tags
+                    showTagsField = true
+                }
+                parsed.paymentModeKey?.let { pm ->
+                    paymentMode = pm
+                }
+                onSwitchIncomeMode(parsed.isIncome)
+                quickText = ""
+                errorMsg = ""
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = quickText,
+                onValueChange = { quickText = it },
+                placeholder = { Text("Quick entry: e.g. Lunch 250 upi") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("quick_text_entry_input")
+            )
+            FilledTonalButton(
+                onClick = applyQuickText,
+                enabled = quickText.isNotBlank(),
+                shape = CircleShape,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("quick_text_apply_btn")
+            ) {
+                Text("Fill", fontWeight = FontWeight.Bold)
+            }
         }
     }
 
@@ -759,12 +823,18 @@ private fun ExpenseIncomeForm(
                 errorMsg = "Statement interest must be between 0 and the EMI amount."
                 return@PrimaryActionButton
             }
+            val hasExistingSplit = editing != null &&
+                (editing.principalPart > 0.0 || editing.interestPart > 0.0 || editing.chargesPart > 0.0)
             val finalInterestPart = when {
                 isLoanEmiSave && manualIntParsed != null -> MoneyUtils.round2(manualIntParsed)
+                isLoanEmiSave && hasExistingSplit -> MoneyUtils.round2(
+                    (editing?.interestPart ?: 0.0).coerceIn(0.0, netEmiForSplit)
+                )
                 else -> editing?.interestPart ?: 0.0
             }
             val finalPrincipalPart = when {
                 isLoanEmiSave && manualIntParsed != null -> MoneyUtils.subMoney(netEmiForSplit, finalInterestPart)
+                isLoanEmiSave && hasExistingSplit -> MoneyUtils.subMoney(netEmiForSplit, finalInterestPart)
                 else -> editing?.principalPart ?: 0.0
             }
             val finalTags = run {

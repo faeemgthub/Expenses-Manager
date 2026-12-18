@@ -210,4 +210,69 @@ object SecurityUtils {
         '/', '_' -> 63
         else -> throw IllegalArgumentException("Invalid Base64 character: '$ch'")
     }
+
+    fun computeBackupPayloadSha256(root: org.json.JSONObject): String {
+        val canonical = canonicalizeJsonObject(root, excludeKey = "sha256Checksum")
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Returns:
+     * - `true` when `sha256Checksum` is present and matches canonical payload SHA-256.
+     * - `false` when `sha256Checksum` is present and does NOT match (tampered or corrupt).
+     * - `null` for legacy v1 archives that do not carry a checksum field.
+     */
+    fun verifyBackupPayloadChecksum(root: org.json.JSONObject): Boolean? {
+        if (!root.has("sha256Checksum") || root.isNull("sha256Checksum")) return null
+        val stored = root.optString("sha256Checksum", "").trim().lowercase()
+        if (stored.isEmpty()) return false
+        val expected = computeBackupPayloadSha256(root)
+        return MessageDigest.isEqual(stored.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun canonicalizeJsonValue(value: Any?): String = when (value) {
+        null, org.json.JSONObject.NULL -> "null"
+        is org.json.JSONObject -> canonicalizeJsonObject(value)
+        is org.json.JSONArray -> buildString {
+            append('[')
+            for (i in 0 until value.length()) {
+                if (i > 0) append(',')
+                append(canonicalizeJsonValue(value.opt(i)))
+            }
+            append(']')
+        }
+        is String -> org.json.JSONObject.quote(value)
+        is Number -> {
+            val d = value.toDouble()
+            if (d % 1.0 == 0.0 && d in Long.MIN_VALUE.toDouble()..Long.MAX_VALUE.toDouble()) {
+                value.toLong().toString()
+            } else {
+                d.toString()
+            }
+        }
+        is Boolean -> value.toString()
+        else -> org.json.JSONObject.quote(value.toString())
+    }
+
+    private fun canonicalizeJsonObject(obj: org.json.JSONObject, excludeKey: String? = null): String {
+        val sortedKeys = buildList {
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k != excludeKey) add(k)
+            }
+        }.sorted()
+        return buildString {
+            append('{')
+            sortedKeys.forEachIndexed { idx, key ->
+                if (idx > 0) append(',')
+                append(org.json.JSONObject.quote(key))
+                append(':')
+                append(canonicalizeJsonValue(obj.opt(key)))
+            }
+            append('}')
+        }
+    }
 }
+
